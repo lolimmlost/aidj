@@ -6,12 +6,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ---
 
-## [1.6.0] — 2026-11-27
+## [1.6.0] — 2026-11-28
 
-> **Final 1.6.0.** Everything in rc.2 and rc.3, plus the changes below. The glass design is still opt-in (☰ → Glass design).
+> **Final 1.6.0.** Everything in rc.2 and rc.3, plus the changes below. **The glass design is now the default** on every device. A device that switched it off keeps the classic look, and Settings › Appearance switches either way.
 
 ### ✨ Highlights
 
+- 🫧 **Glass by default** (#491). New devices, and any device that never touched the switch, open in glass. The server renders the glass pages too, so they no longer draw the classic layout first and swap after loading.
 - ⚙️ **Settings, redrawn.**
   - The main page is a control centre (#482): your profile card, quick switches for AI DJ, Glass, Low motion and theme, and every page's current value at a glance.
   - Every page opens with a card that shows what it controls (the crossfade as two overlapping waveforms, the AI DJ's picks in your queue, your devices, your services' health), then iOS-style rows, switches, pill choices and steppers.
@@ -37,6 +38,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **Settings split view** on iPad and desktop.
 - **Glass on iPad and desktop** (#479).
 - **Transition Lab › Your sets** lists every set saved on the server, not just this device's, and any of them can be replayed (#481).
+- **Link previews say what AIDJ is** (#495): shared links read "AIDJ 1.6: The glass update / Your own music, mixed like a DJ." Song, album and artist links keep their own cover and title.
 
 ### Changed
 
@@ -46,9 +48,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **DJ Tools › DJ Settings** now opens Settings › AI DJ; it repeated that page word for word (#484).
 - **AI DJ settings** reorganised into: how it picks, DJ mixing, queue seeding, and low-queue fallback.
 - **CI:** Node 26, and an empty security allowlist. Any new high or critical advisory fails the build.
+- **Glass pages share their pieces** (#492): one set of song rows, covers and the song ⋯ sheet; one frame under every glass sheet; artist and album pages build only the glass layout.
 
 ### Fixed
 
+- **Fonts:** the app's fonts never actually loaded in production, so phones showed the system font. They're now bundled with the app (#490).
+- **More like this** on a song gave random songs when Last.fm's similar artists were collaborations ("NERO × Taiki Nulight"). It now looks up each artist in the credit, and falls back to the same artist last, never to random picks (#493).
 - **Artists:** names with a comma ("Tyler, The Creator") are no longer cut to the first part (#424, #453).
 - **Dashboard:** section headings, gutters, cards and colours line up with the design system (#457).
 - **Search on iPhone:** the keyboard couldn't be put away except by leaving the page. Dragging the results or pressing Search now lowers it, in every find box (#485).
