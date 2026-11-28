@@ -1,4 +1,5 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
+import { AuthShell } from "~/components/auth/AuthShell";
 import { safeRedirectPath } from "~/lib/auth/safe-redirect";
 
 export const Route = createFileRoute("/(auth)")({
@@ -22,10 +23,8 @@ export const Route = createFileRoute("/(auth)")({
 
 function RouteComponent() {
   return (
-    <div className="bg-background flex min-h-svh flex-col items-center justify-center p-6 md:p-10">
-      <div className="w-full">
-        <Outlet />
-      </div>
-    </div>
+    <AuthShell>
+      <Outlet />
+    </AuthShell>
   );
 }

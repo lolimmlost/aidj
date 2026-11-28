@@ -1401,3 +1401,21 @@ html[data-glass-ui] {
     box-shadow: 0 18px 50px rgb(0 0 0 / 0.45);
   }
 }
+
+/* Signed-out pages (AuthShell): fields and buttons in the glass card (`.border` = the outline
+   button). Unlayered on purpose so it wins over the shadcn defaults; only shape and tint, so
+   per-field type (the 2FA code) stays. */
+.auth-card [data-slot="input"] {
+  min-height: 2.75rem;
+  border-radius: 0.75rem;
+  background: color-mix(in oklch, var(--foreground) 6%, transparent);
+  border-color: color-mix(in oklch, var(--foreground) 12%, transparent);
+}
+.auth-card [data-slot="button"] {
+  border-radius: 9999px;
+  min-height: 2.75rem;
+}
+.auth-card [data-slot="button"].border {
+  background: color-mix(in oklch, var(--foreground) 6%, transparent);
+  border-color: color-mix(in oklch, var(--foreground) 12%, transparent);
+}

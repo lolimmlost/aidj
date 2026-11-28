@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { Disc3, KeyRound, LoaderCircle, Mail, Smartphone } from "lucide-react";
+import { KeyRound, LoaderCircle, Mail, Smartphone } from "lucide-react";
+import { AuthError, AuthHeading } from "~/components/auth/auth-ui";
 import { useEffect, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Checkbox } from "~/components/ui/checkbox";
@@ -90,25 +91,16 @@ function TwoFactorChallenge() {
   const numeric = method !== "backup";
 
   return (
-    <div className="mx-auto w-full max-w-[400px]">
-      <div className="mb-8">
-        <div className="mb-4 inline-flex items-center gap-2 rounded-xl bg-primary/10 px-3 py-2">
-          <Disc3 className="h-6 w-6 text-primary" />
-          <span className="text-2xl font-bold tracking-tight">AIDJ</span>
-        </div>
-        <h1 className="text-xl font-bold tracking-tight">Two-step verification</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {method === "totp" && "Enter the 6-digit code from your authenticator app."}
-          {method === "otp" && (otpSent ? "Enter the 6-digit code we emailed you." : "We'll email a 6-digit code to your account address.")}
-          {method === "backup" && "Enter one of your saved backup codes."}
-        </p>
-      </div>
+    <div>
+      <AuthHeading title="Two-step verification">
+        {method === "totp" && "Enter the 6-digit code from your authenticator app."}
+        {method === "otp" && (otpSent ? "Enter the 6-digit code we emailed you." : "We'll email a 6-digit code to your account address.")}
+        {method === "backup" && "Enter one of your saved backup codes."}
+      </AuthHeading>
 
       {expired ? (
         <div className="space-y-4">
-          <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5">
-            <p className="text-sm font-medium text-red-500 dark:text-red-400">{error}</p>
-          </div>
+          <AuthError>{error}</AuthError>
           <Button asChild className="w-full min-h-[44px]" size="lg">
             <Link to="/login" search={true}>Back to sign in</Link>
           </Button>
@@ -155,9 +147,7 @@ function TwoFactorChallenge() {
               </label>
 
               {error && (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5">
-                  <p className="text-sm font-medium text-red-500 dark:text-red-400">{error}</p>
-                </div>
+                <AuthError>{error}</AuthError>
               )}
 
               <Button
