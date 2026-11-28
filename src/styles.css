@@ -1418,6 +1418,8 @@ html[data-glass-ui] {
 .auth-card [data-slot="button"].border {
   background: color-mix(in oklch, var(--foreground) 6%, transparent);
   border-color: color-mix(in oklch, var(--foreground) 12%, transparent);
+}
+
 /* Glass Music Analytics (/dashboard/analytics): every card in the tabs turns frosted at every width
    (the phone-only .glass-page rule above stops at md). Unlayered so it beats Card's utilities. */
 .glass-insights [data-slot="card"] {
