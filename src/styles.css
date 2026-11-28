@@ -1401,3 +1401,30 @@ html[data-glass-ui] {
     box-shadow: 0 18px 50px rgb(0 0 0 / 0.45);
   }
 }
+
+/* Glass Music Analytics (/dashboard/analytics): every card in the tabs turns frosted at every width
+   (the phone-only .glass-page rule above stops at md). Unlayered so it beats Card's utilities. */
+.glass-insights [data-slot="card"] {
+  background: color-mix(in oklch, var(--background) 55%, transparent);
+  border-color: color-mix(in oklch, var(--foreground) 9%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: blur(22px) saturate(150%);
+  box-shadow: 0 10px 30px rgb(20 22 40 / 0.08);
+  border-radius: 1.25rem;
+}
+.dark .glass-insights [data-slot="card"] {
+  background: color-mix(in oklch, white 6%, transparent);
+  border-color: color-mix(in oklch, white 10%, transparent);
+  box-shadow: 0 16px 40px rgb(0 0 0 / 0.35);
+}
+/* Cards inside cards stay flat, or the blur stacks into a smear. */
+.glass-insights [data-slot="card"] [data-slot="card"] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  background: color-mix(in oklch, var(--foreground) 5%, transparent);
+}
+.glass-insights [data-slot="card"] h3 {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+}

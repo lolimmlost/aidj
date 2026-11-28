@@ -9,7 +9,8 @@
  */
 
 import { memo, useCallback } from 'react';
-import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { GlassCover } from '@/components/glass/rows';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,6 +32,7 @@ import {
   Sun,
   Sunset,
   Moon,
+  MoreHorizontal,
 } from 'lucide-react';
 import type { FeedItem, TimeSlot, ListeningContext } from '@/lib/stores/discovery-feed';
 
@@ -115,124 +117,101 @@ export const DiscoveryFeedCard = memo(function DiscoveryFeedCard({
   // Don't render dismissed items
   if (item.dismissed) return null;
 
+  const liked = item.feedback === 'liked';
+  const disliked = item.feedback === 'disliked';
+  const isSong = item.itemType === 'song';
+
   return (
-    <div
-      className={`group relative overflow-hidden rounded-xl border transition-all duration-300 hover:shadow-lg ${
-        item.feedback === 'liked'
-          ? 'border-green-500/30 bg-gradient-to-br from-green-500/5 to-green-600/5'
-          : item.feedback === 'disliked'
-          ? 'border-red-500/30 bg-gradient-to-br from-red-500/5 to-red-600/5'
-          : 'border-border bg-card/50 hover:border-border/80'
-      }`}
-      data-testid="discovery-feed-card"
-    >
-      {/* Dismiss button */}
+    <div className="group flex items-center gap-1 py-1" data-testid="discovery-feed-card">
       <button
-        onClick={handleDismiss}
-        className="absolute right-2 top-2 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full hover:bg-background/80"
-        aria-label="Dismiss"
+        type="button"
+        onClick={handlePlay}
+        className="flex min-h-[64px] min-w-0 flex-1 items-center gap-3 rounded-xl py-1.5 text-left transition-colors active:bg-foreground/5 [-webkit-tap-highlight-color:transparent]"
+        aria-label={`Play ${item.title}`}
       >
-        <X className="h-4 w-4 text-muted-foreground" />
-      </button>
-
-      <div className="p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-          {/* Content */}
-          <div className="flex-1 space-y-2">
-            {/* Title and badges */}
-            <div className="flex items-center gap-2 flex-wrap min-w-0">
-              <h3 className="font-semibold text-base hover:text-primary transition-colors truncate max-w-[300px] sm:max-w-none">
-                {item.title}
-              </h3>
-              {item.targetTimeSlot !== 'any' && (
-                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-background/80 ${timeConfig.color}`}>
-                  <TimeIcon className="mr-1 h-3 w-3" />
-                  {timeConfig.label}
-                </span>
-              )}
-            </div>
-
-            {/* Subtitle */}
-            {item.subtitle && (
-              <p className="text-sm text-muted-foreground truncate">{item.subtitle}</p>
-            )}
-
-            {/* Explanation */}
-            {item.explanation && (
-              <div className="flex items-center gap-1.5 text-xs text-primary/80">
-                <SourceIcon className="h-3 w-3" />
-                <span>{item.explanation}</span>
-              </div>
-            )}
-
-            {/* Context badge */}
-            {item.targetContext !== 'general' && (
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-accent/50 text-accent-foreground">
-                {CONTEXT_LABELS[item.targetContext]}
+        {item.imageUrl ? (
+          <img src={item.imageUrl} alt="" loading="lazy" className="size-12 shrink-0 rounded-md object-cover" />
+        ) : isSong ? (
+          <GlassCover albumId={item.contentId} size={48} className="rounded-md" />
+        ) : (
+          <span className="glass-flat grid size-12 shrink-0 place-items-center rounded-md text-muted-foreground">
+            <SourceIcon className="size-5" />
+          </span>
+        )}
+        <span className="min-w-0 flex-1">
+          <span className={cn('block truncate text-[15px] font-semibold', liked && 'text-success', disliked && 'text-muted-foreground line-through')}>
+            {item.title}
+          </span>
+          <span className="block truncate text-[13px] text-muted-foreground">
+            {item.subtitle || sourceConfig.label}
+            {item.targetTimeSlot !== 'any' && (
+              <span className={cn('ml-1.5 inline-flex items-center gap-0.5 font-semibold', timeConfig.color)}>
+                · <TimeIcon className="size-3" /> {timeConfig.label}
               </span>
             )}
-          </div>
+          </span>
+          {item.explanation && (
+            <span className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-primary/85">
+              <SourceIcon className="size-3 shrink-0" />
+              <span className="truncate">{item.explanation}</span>
+              {item.targetContext !== 'general' && <span className="shrink-0 text-muted-foreground">· {CONTEXT_LABELS[item.targetContext]}</span>}
+            </span>
+          )}
+        </span>
+      </button>
 
-          {/* Actions */}
-          <div className="flex items-center gap-2 flex-shrink-0">
-            {/* Feedback buttons */}
-            <div className="flex items-center gap-1 bg-background/50 rounded-lg p-1">
-              <Button
-                variant={item.feedback === 'liked' ? 'default' : 'ghost'}
-                size="sm"
-                onClick={handleLike}
-                disabled={isPending || !!item.feedback}
-                className={`h-9 w-9 p-0 ${
-                  item.feedback === 'liked' ? 'bg-green-600 hover:bg-green-700 text-white' : ''
-                }`}
-                title={item.feedback ? 'Already rated' : 'Like this'}
-              >
-                <ThumbsUp className="h-4 w-4" />
-              </Button>
-              <Button
-                variant={item.feedback === 'disliked' ? 'default' : 'ghost'}
-                size="sm"
-                onClick={handleDislike}
-                disabled={isPending || !!item.feedback}
-                className={`h-9 w-9 p-0 ${
-                  item.feedback === 'disliked' ? 'bg-red-600 hover:bg-red-700 text-white' : ''
-                }`}
-                title={item.feedback ? 'Already rated' : 'Dislike this'}
-              >
-                <ThumbsDown className="h-4 w-4" />
-              </Button>
-            </div>
+      <button
+        type="button"
+        onClick={handleLike}
+        disabled={isPending || !!item.feedback}
+        aria-label={liked ? 'Liked' : 'Like this'}
+        aria-pressed={liked}
+        className={cn(
+          'grid size-10 shrink-0 place-items-center rounded-full transition-colors disabled:cursor-default [-webkit-tap-highlight-color:transparent]',
+          liked ? 'bg-success/15 text-success' : 'text-muted-foreground hover:bg-foreground/10 hover:text-foreground disabled:opacity-40',
+        )}
+      >
+        <ThumbsUp className={cn('size-[18px]', liked && 'fill-current')} />
+      </button>
+      <button
+        type="button"
+        onClick={handleDislike}
+        disabled={isPending || !!item.feedback}
+        aria-label={disliked ? 'Disliked' : 'Dislike this'}
+        aria-pressed={disliked}
+        className={cn(
+          'grid size-10 shrink-0 place-items-center rounded-full transition-colors disabled:cursor-default [-webkit-tap-highlight-color:transparent]',
+          disliked ? 'bg-destructive/15 text-destructive' : 'text-muted-foreground hover:bg-foreground/10 hover:text-foreground disabled:opacity-40',
+        )}
+      >
+        <ThumbsDown className={cn('size-[18px]', disliked && 'fill-current')} />
+      </button>
 
-            {/* Play/Queue dropdown */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="default"
-                  size="sm"
-
-                >
-                  <ListPlus className="mr-1 h-4 w-4" />
-                  Queue
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-40">
-                <DropdownMenuItem onClick={handlePlay} className="min-h-[44px]">
-                  <Play className="mr-2 h-4 w-4" />
-                  Play Now
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={handleQueueNext} className="min-h-[44px]">
-                  <Play className="mr-2 h-4 w-4" />
-                  Play Next
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={handleQueueEnd} className="min-h-[44px]">
-                  <Plus className="mr-2 h-4 w-4" />
-                  Add to End
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-      </div>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button type="button" aria-label={`More for ${item.title}`} className="grid size-11 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground">
+            <MoreHorizontal className="size-5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuItem onClick={handlePlay} className="min-h-[44px]">
+            <Play className="mr-2 h-4 w-4" />
+            Play now
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={handleQueueNext} className="min-h-[44px]">
+            <ListPlus className="mr-2 h-4 w-4" />
+            Play next
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={handleQueueEnd} className="min-h-[44px]">
+            <Plus className="mr-2 h-4 w-4" />
+            Add to queue
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={handleDismiss} className="min-h-[44px]">
+            <X className="mr-2 h-4 w-4" />
+            Hide this
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 });

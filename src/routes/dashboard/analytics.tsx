@@ -9,9 +9,10 @@ import { AdvancedDiscoveryAnalytics } from '../../components/recommendations/Adv
 import { PageLayout } from '@/components/ui/page-layout';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Button } from '@/components/ui/button';
 import { lazy, Suspense, useState } from 'react';
-import { BarChart3, RefreshCw, Download } from 'lucide-react';
+import { RefreshCw, Download } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { useGlassUi } from '@/lib/hooks/useGlassUi';
 import { useQueryClient } from '@tanstack/react-query';
 
 const MoodTimelineDashboard = lazy(
@@ -27,6 +28,7 @@ export const Route = createFileRoute('/dashboard/analytics')({
 
 function AnalyticsPage() {
   const { tab } = Route.useSearch();
+  const glass = useGlassUi();
   const [period, setPeriod] = useState<'30d' | '90d' | '1y'>('30d');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const queryClient = useQueryClient();
@@ -58,53 +60,69 @@ function AnalyticsPage() {
     }
   };
 
+  const pill = 'glass-flat inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold disabled:opacity-60 [-webkit-tap-highlight-color:transparent]';
+  const PERIODS = [
+    { value: '30d', label: '30 days' },
+    { value: '90d', label: '90 days' },
+    { value: '1y', label: 'Year' },
+  ] as const;
+
   return (
     <PageLayout
       title="Music Analytics"
-      description="Visualize your music taste evolution"
-      icon={<BarChart3 className="h-5 w-5" />}
+      description="How your taste is moving"
       backLink="/dashboard"
       backLabel="Dashboard"
       wide
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="radiogroup" aria-label="Period" className="glass-flat flex h-9 rounded-full p-0.5">
+            {PERIODS.map((p) => (
+              <button
+                key={p.value}
+                type="button"
+                role="radio"
+                aria-checked={period === p.value}
+                onClick={() => setPeriod(p.value)}
+                className={cn(
+                  'rounded-full px-3 text-[13px] font-semibold transition-colors',
+                  period === p.value ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
           {tab === 'discovery' && (
             <>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleRefresh}
-                disabled={isRefreshing}
-                className="min-h-[36px] text-xs sm:text-sm"
-              >
-                <RefreshCw className={`mr-1.5 h-3.5 w-3.5 sm:mr-2 sm:h-4 sm:w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-                <span className="hidden xs:inline">Refresh</span>
-              </Button>
-              <Button variant="outline" size="sm" onClick={handleExport} className="min-h-[36px] text-xs sm:text-sm">
-                <Download className="mr-1.5 h-3.5 w-3.5 sm:mr-2 sm:h-4 sm:w-4" />
-                <span className="hidden xs:inline">Export</span>
-              </Button>
+              <button type="button" onClick={handleRefresh} disabled={isRefreshing} className={pill}>
+                <RefreshCw className={cn('size-4', isRefreshing && 'animate-spin')} />
+                Refresh
+              </button>
+              <button type="button" onClick={handleExport} className={pill}>
+                <Download className="size-4" />
+                Export
+              </button>
             </>
           )}
-          <div className="w-full sm:w-[180px]">
-            <select
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-              value={period}
-              onChange={(e) => setPeriod(e.target.value as '30d' | '90d' | '1y')}
-            >
-              <option value="30d">Last 30 Days</option>
-              <option value="90d">Last 90 Days</option>
-              <option value="1y">Last Year</option>
-            </select>
-          </div>
         </div>
       }
     >
-      <Tabs defaultValue={tab} className="w-full">
-        <TabsList className="w-full justify-start">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="discovery">Discovery</TabsTrigger>
-          <TabsTrigger value="mood-timeline">Mood Timeline</TabsTrigger>
+      <Tabs defaultValue={tab} className={cn('w-full', glass && 'glass-insights')}>
+        <TabsList className="h-auto w-full justify-start gap-2 overflow-x-auto bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {[
+            ['overview', 'Overview'],
+            ['discovery', 'Discovery'],
+            ['mood-timeline', 'Mood timeline'],
+          ].map(([value, label]) => (
+            <TabsTrigger
+              key={value}
+              value={value}
+              className="glass-flat h-9 flex-none rounded-full px-4 text-[13px] font-semibold text-foreground/80 shadow-none data-[state=active]:border-transparent data-[state=active]:bg-foreground data-[state=active]:text-background data-[state=active]:shadow-none"
+            >
+              {label}
+            </TabsTrigger>
+          ))}
         </TabsList>
 
         <TabsContent value="overview" className="mt-4 space-y-4">
