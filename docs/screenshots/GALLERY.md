@@ -1,56 +1,58 @@
-# AIDJ Screenshots Gallery
+# AIDJ Screenshots
 
-> Auto-generated on 2026-01-25
+> AIDJ 1.6, the glass design. Captured 2026-11-28 with Playwright against a local copy of the app: desktop at 1440 × 900, iPhone at 393 × 852.
 
-## Desktop Views
+## Desktop
 
-### Login page
-![Login page](./login.png)
+### Home
+![Home: recent playlists and mixes, with the now-playing panel](./dashboard.png)
 
-### Main dashboard overview
-![Main dashboard overview](./dashboard.png)
+### Search
+![Search results for Fleetwood Mac: the artist and their albums](./search.png)
 
-### Listening analytics
-![Listening analytics](./dashboard-analytics.png)
+### Artists
+![Artists A–Z with a find box and sort chips](./library-artists.png)
 
-### Music discovery page
-![Music discovery page](./dashboard-discover.png)
+### Artist
+![Fleetwood Mac's artist page with popular songs](./artist.png)
 
-### Artists grid view
-![Artists grid view](./library-artists.png)
+### Album
+![The Rumours album page](./album.png)
 
-### Playlists overview
-![Playlists overview](./playlists.png)
+### Playlists
+![Playlists library with Liked Songs pinned and filter chips](./playlists.png)
 
-### DJ Set Builder
-![DJ Set Builder](./dj-set-builder.png)
+### Discover
+![Discover: recommendations for the time of day](./dashboard-discover.png)
 
-### DJ Settings (AI DJ configuration)
-![DJ Settings (AI DJ configuration)](./dj-settings.png)
+### Analytics
+![Music Analytics: feedback, acceptance rate, new artists and top liked artists](./dashboard-analytics.png)
 
-### Music Identity - Your listening personality
-![Music Identity - Your listening personality](./music-identity.png)
+### Music Identity
+![Music Identity: monthly and yearly listening summaries](./music-identity.png)
 
-### Settings overview
-![Settings overview](./settings.png)
+## iPhone
 
-### Playback settings
-![Playback settings](./settings-playback.png)
+### Home
+![Home on iPhone](./mobile-dashboard.png)
 
-### YouTube downloader
-![YouTube downloader](./downloads-youtube.png)
+### Search
+![Search on iPhone: Fleetwood Mac as the top result, then songs](./mobile-search.png)
 
-## Mobile Views
+### Artists
+![Artists A–Z on iPhone with the letter rail](./mobile-library.png)
 
-### Mobile dashboard view
-![Mobile dashboard view](./mobile-dashboard.png)
+### Artist
+![it's murph's artist page on iPhone](./mobile-artist.png)
 
-### Mobile library view
-![Mobile library view](./mobile-library.png)
+### Album
+![The Rumours album page on iPhone](./mobile-album.png)
 
-### Mobile player view
-![Mobile player view](./mobile-player.png)
+### Playlists
+![Playlists library on iPhone](./mobile-playlists.png)
 
----
+### Liked Songs
+![Liked Songs on iPhone](./mobile-liked-songs.png)
 
-*Screenshots captured with Playwright*
+### Player
+![Full-screen player on iPhone: the spinning record, synced lyrics and a waveform](./mobile-player.png)

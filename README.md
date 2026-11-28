@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/dashboard.png" alt="AIDJ Dashboard" width="800">
+  <img src="docs/screenshots/dashboard.png" alt="AIDJ Home on desktop in the glass design: recent playlists and mixes, with the now-playing panel on the right" width="800">
 </p>
 
 ---
@@ -21,20 +21,21 @@
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/dashboard.png" alt="Dashboard" width="400"></td>
-    <td><img src="docs/screenshots/music-identity.png" alt="Music Identity" width="400"></td>
+    <td><img src="docs/screenshots/artist.png" alt="Artist page for Fleetwood Mac with popular songs" width="400"></td>
+    <td><img src="docs/screenshots/album.png" alt="Album page for Rumours" width="400"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/dj-set-builder.png" alt="DJ Set Builder" width="400"></td>
-    <td><img src="docs/screenshots/library-artists.png" alt="Library Artists" width="400"></td>
+    <td><img src="docs/screenshots/playlists.png" alt="Playlists library with Liked Songs pinned" width="400"></td>
+    <td><img src="docs/screenshots/music-identity.png" alt="Music Identity: monthly listening summaries" width="400"></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/mobile-dashboard.png" alt="Mobile Dashboard" width="250"></td>
-    <td><img src="docs/screenshots/mobile-library.png" alt="Mobile Library" width="250"></td>
-    <td><img src="docs/screenshots/mobile-player.png" alt="Mobile Player" width="250"></td>
+    <td><img src="docs/screenshots/mobile-dashboard.png" alt="Home on iPhone" width="200"></td>
+    <td><img src="docs/screenshots/mobile-search.png" alt="Search on iPhone" width="200"></td>
+    <td><img src="docs/screenshots/mobile-artist.png" alt="Artist page on iPhone" width="200"></td>
+    <td><img src="docs/screenshots/mobile-player.png" alt="Full-screen player on iPhone: the record, synced lyrics and a waveform" width="200"></td>
   </tr>
 </table>
 
