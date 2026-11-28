@@ -27,6 +27,11 @@ import { BOOT_SCRIPT } from "~/lib/utils/boot-watchdog";
 
 // Default link-preview image (#361). Absolute: unfurlers (iMessage, Discord, Slack) skip relative og:image URLs.
 const OG_IMAGE = `${(import.meta.env.VITE_BASE_URL ?? "").replace(/\/+$/, "")}/og-image.png`;
+// Default link-preview words, from the 1.6 launch kit. Song, album and artist links set their own (#361).
+const SITE_DESCRIPTION =
+  "AIDJ is a self-hosted music app with an AI DJ: beat-matched crossfades, a turntable player and a glass design for phone, iPad and desktop. Works with Navidrome.";
+const SHARE_TITLE = "AIDJ 1.6: The glass update";
+const SHARE_DESCRIPTION = "Your own music, mixed like a DJ.";
 
 export const Route = createRootRouteWithContext<{
   queryClient: QueryClient;
@@ -51,15 +56,15 @@ export const Route = createRootRouteWithContext<{
         content: "width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no",
       },
       {
-        title: "AIDJ",
+        title: "AIDJ · Your music, mixed by an AI DJ",
       },
       {
         name: "description",
-        content: "AI-powered music discovery and smart playlists for your self-hosted library.",
+        content: SITE_DESCRIPTION,
       },
       {
         name: "keywords",
-        content: "music, AI, DJ, playlists, streaming, navidrome, self-hosted",
+        content: "AI DJ, AI DJ app, auto DJ, DJ mix app, beat matching, crossfade music player, self-hosted music, Navidrome client, Subsonic player",
       },
       {
         name: "author",
@@ -98,11 +103,11 @@ export const Route = createRootRouteWithContext<{
       // Open Graph
       {
         property: "og:title",
-        content: "AIDJ",
+        content: SHARE_TITLE,
       },
       {
         property: "og:description",
-        content: "AI-powered music discovery and smart playlists",
+        content: SHARE_DESCRIPTION,
       },
       {
         property: "og:type",
@@ -119,11 +124,11 @@ export const Route = createRootRouteWithContext<{
       },
       {
         name: "twitter:title",
-        content: "AIDJ",
+        content: SHARE_TITLE,
       },
       {
         name: "twitter:description",
-        content: "AI-powered music discovery and smart playlists",
+        content: SHARE_DESCRIPTION,
       },
       { name: "twitter:image", content: OG_IMAGE },
     ],

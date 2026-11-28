@@ -2,7 +2,7 @@
   "name": "AIDJ",
   "short_name": "AIDJ",
   "id": "/",
-  "description": "AI-powered music discovery and smart playlists",
+  "description": "Your own music, mixed like a DJ.",
   "start_url": "/dashboard",
   "scope": "/",
   "display": "standalone",
