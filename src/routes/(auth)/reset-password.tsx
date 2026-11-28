@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useSearch } from "@tanstack/react-router";
-import { GalleryVerticalEnd, LoaderCircle, ArrowLeft } from "lucide-react";
+import { LoaderCircle, ArrowLeft } from "lucide-react";
+import { AuthError, AuthHeading } from "~/components/auth/auth-ui";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -20,18 +21,13 @@ function ResetPasswordForm() {
 
   if (!token) {
     return (
-      <div className="flex flex-col gap-6 items-center max-w-sm mx-auto">
-        <div className="flex h-8 w-8 items-center justify-center rounded-md">
-          <GalleryVerticalEnd className="size-6" />
-        </div>
-        <h1 className="text-xl font-bold">Invalid Reset Link</h1>
-        <p className="text-muted-foreground text-center text-sm max-w-xs">
-          This password reset link is invalid or has expired. Please request a
-          new one.
-        </p>
-        <Link to="/forgot-password">
-          <Button variant="outline">Request New Link</Button>
-        </Link>
+      <div>
+        <AuthHeading title="This link has expired">
+          This password reset link is invalid or has expired. Request a new one.
+        </AuthHeading>
+        <Button asChild variant="outline" className="w-full">
+          <Link to="/forgot-password">Request a new link</Link>
+        </Button>
       </div>
     );
   }
@@ -84,79 +80,35 @@ function ResetPasswordForm() {
 
   if (success) {
     return (
-      <div className="flex flex-col gap-6 items-center max-w-sm mx-auto">
-        <div className="flex h-8 w-8 items-center justify-center rounded-md">
-          <GalleryVerticalEnd className="size-6" />
-        </div>
-        <h1 className="text-xl font-bold">Password Reset!</h1>
-        <p className="text-muted-foreground text-center text-sm max-w-xs">
-          Your password has been reset successfully. You can now log in with your
-          new password.
-        </p>
-        <Link to="/login">
-          <Button>
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Go to Login
-          </Button>
-        </Link>
+      <div>
+        <AuthHeading title="Password changed">You can sign in with your new password now.</AuthHeading>
+        <Button asChild className="w-full" size="lg">
+          <Link to="/login">
+            <ArrowLeft className="h-4 w-4" />
+            Go to sign in
+          </Link>
+        </Button>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-6 max-w-sm mx-auto">
-      <form onSubmit={handleSubmit}>
-        <div className="flex flex-col gap-6">
-          <div className="flex flex-col items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-md">
-              <GalleryVerticalEnd className="size-6" />
-            </div>
-            <h1 className="text-xl font-bold">Set New Password</h1>
-            <p className="text-muted-foreground text-center text-sm max-w-xs">
-              Enter your new password below.
-            </p>
-          </div>
-          <div className="flex flex-col gap-5">
-            <div className="grid gap-2">
-              <Label htmlFor="password">New Password</Label>
-              <Input
-                id="password"
-                name="password"
-                type="password"
-                placeholder="Min 8 characters"
-                readOnly={isLoading}
-                required
-                minLength={8}
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="confirmPassword">Confirm Password</Label>
-              <Input
-                id="confirmPassword"
-                name="confirmPassword"
-                type="password"
-                placeholder="Re-enter password"
-                readOnly={isLoading}
-                required
-                minLength={8}
-              />
-            </div>
-            <Button
-              type="submit"
-              className="w-full"
-              size="lg"
-              disabled={isLoading}
-            >
-              {isLoading && <LoaderCircle className="animate-spin" />}
-              {isLoading ? "Resetting..." : "Reset Password"}
-            </Button>
-          </div>
-          {errorMessage && (
-            <span className="text-destructive text-center text-sm">
-              {errorMessage}
-            </span>
-          )}
+    <div>
+      <AuthHeading title="Set a new password">At least 8 characters.</AuthHeading>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="password">New password</Label>
+          <Input id="password" name="password" type="password" autoComplete="new-password" placeholder="Min 8 characters" readOnly={isLoading} required minLength={8} />
         </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="confirmPassword">Confirm password</Label>
+          <Input id="confirmPassword" name="confirmPassword" type="password" autoComplete="new-password" placeholder="Re-enter password" readOnly={isLoading} required minLength={8} />
+        </div>
+        {errorMessage && <AuthError>{errorMessage}</AuthError>}
+        <Button type="submit" className="w-full" size="lg" disabled={isLoading}>
+          {isLoading && <LoaderCircle className="animate-spin" />}
+          {isLoading ? "Saving..." : "Save new password"}
+        </Button>
       </form>
     </div>
   );
