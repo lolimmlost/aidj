@@ -1,18 +1,18 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute } from '@tanstack/react-router'
 import { loginRedirect } from '~/lib/auth/login-redirect';
 import { useState, useEffect, useMemo, useCallback } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { PageLayout } from '@/components/ui/page-layout'
 import { toast } from '@/lib/toast'
-import { History } from 'lucide-react'
+import { AlertCircle, CheckCircle, Clock, Download, FileDown, History, Loader2, RefreshCw, Trash2 } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { DlRow, DlSection, EmptyCard, GlassCard, PillLink, RowIcon, RowList } from '@/components/downloads/glass-downloads'
 import { exportDownloadHistory, clearDownloadHistory } from '@/lib/services/lidarr'
 import {
   type DownloadHistoryItem,
   type HistoryPagination,
   formatFileSize,
   formatDate,
-  getStatusColor,
   calculateHistoryStats,
 } from '@/lib/utils/downloads'
 
@@ -26,7 +26,6 @@ export const Route = createFileRoute('/downloads/history')({
 })
 
 function DownloadHistoryPage() {
-  const navigate = useNavigate()
   const [history, setHistory] = useState<DownloadHistoryItem[]>([])
   const [pagination, setPagination] = useState<HistoryPagination | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -121,195 +120,125 @@ function DownloadHistoryPage() {
     fetchHistory(1, false)
   }, [fetchHistory])
 
-  if (isLoading) {
-    return (
-      <PageLayout
-        title="Download History"
-        icon={<History className="h-5 w-5" />}
-        backLink="/downloads"
-        backLabel="Downloads"
-      >
-        <div className="flex items-center justify-center h-64">
-          <div className="text-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto"></div>
-            <p className="mt-4 text-muted-foreground">Loading download history...</p>
-          </div>
-        </div>
-      </PageLayout>
-    )
-  }
+  const stats4 = [
+    { label: 'Completed', value: stats.completedCount, tone: 'text-success' },
+    { label: 'Grabbed', value: stats.grabbedCount, tone: 'text-(--aidj-amber)' },
+    { label: 'Failed', value: stats.failedCount, tone: 'text-destructive' },
+    { label: 'Total size', value: formatFileSize(stats.totalSize), tone: '' },
+  ]
+  const done = (st: string) => st === 'completed' || st === 'downloaded' || st === 'imported'
 
   return (
     <PageLayout
-      title="Download History"
-      icon={<History className="h-5 w-5" />}
+      title="Download history"
+      description="Everything Lidarr brought in"
       backLink="/downloads"
       backLabel="Downloads"
       actions={
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            onClick={() => navigate({ to: '/downloads' })}
-          >
-            Search Music
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => navigate({ to: '/downloads/status' })}
-          >
-            Queue & Status
-          </Button>
-          <Button
-            variant="outline"
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
             onClick={handleRefresh}
             disabled={isRefreshing}
+            className="glass-flat inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold disabled:opacity-60 [-webkit-tap-highlight-color:transparent]"
           >
-            {isRefreshing ? 'Refreshing...' : 'Refresh'}
-          </Button>
+            <RefreshCw className={cn('size-4', isRefreshing && 'animate-spin')} />
+            Refresh
+          </button>
+          <PillLink to="/downloads/status">
+            <Clock className="size-4" />
+            Queue
+          </PillLink>
         </div>
       }
     >
-      {/* Statistics */}
-      {history.length > 0 && (
-        <div className="grid gap-4 md:grid-cols-4">
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-2xl font-bold text-green-600 dark:text-green-400">
-                {stats.completedCount}
+      {isLoading ? (
+        <RowList>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="flex items-center gap-3 py-2.5">
+              <Skeleton className="size-12 rounded-xl" />
+              <div className="flex-1 space-y-2">
+                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-3 w-1/3" />
               </div>
-              <p className="text-sm text-muted-foreground">Completed</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-2xl font-bold text-orange-600 dark:text-orange-400">
-                {stats.grabbedCount}
-              </div>
-              <p className="text-sm text-muted-foreground">Grabbed (Downloading)</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-2xl font-bold text-red-600 dark:text-red-400">
-                {stats.failedCount}
-              </div>
-              <p className="text-sm text-muted-foreground">Failed</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="text-2xl font-bold">
-                {formatFileSize(stats.totalSize)}
-              </div>
-              <p className="text-sm text-muted-foreground">Total Size</p>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+            </div>
+          ))}
+        </RowList>
+      ) : history.length > 0 ? (
+        <>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {stats4.map(({ label, value, tone }) => (
+              <GlassCard key={label} className="px-4 py-3">
+                <div className={cn('font-display text-2xl font-extrabold tabular-nums', tone)}>{value}</div>
+                <p className="text-xs font-semibold text-muted-foreground">{label}</p>
+              </GlassCard>
+            ))}
+          </div>
 
-      {/* Actions */}
-      {history.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>History Management</CardTitle>
-            <CardDescription>
-              Export or clear your download history
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="flex gap-4">
-              <Button
+          <DlSection
+            title="Recent"
+            aside={pagination?.totalRecords ? `${history.length} of ${pagination.totalRecords.toLocaleString()}` : history.length}
+          >
+            <RowList>
+              {history.map((item) => (
+                <DlRow
+                  key={item.id}
+                  lead={
+                    <RowIcon className={item.status === 'failed' ? 'text-destructive' : done(item.status) ? 'text-success' : 'text-(--aidj-amber)'}>
+                      {item.status === 'failed' ? <AlertCircle className="size-5" /> : done(item.status) ? <CheckCircle className="size-5" /> : <Download className="size-5" />}
+                    </RowIcon>
+                  }
+                  title={item.artistName}
+                  sub={
+                    item.errorMessage ? (
+                      <span className="text-destructive">{item.errorMessage}</span>
+                    ) : (
+                      [item.status, item.size ? formatFileSize(item.size) : null, formatDate(item.completedAt || item.addedAt)].filter(Boolean).join(' · ')
+                    )
+                  }
+                />
+              ))}
+            </RowList>
+            {pagination?.hasMore && (
+              <button
+                type="button"
+                onClick={handleLoadMore}
+                disabled={isLoadingMore}
+                className="glass-flat mx-auto mt-3 flex h-11 items-center gap-2 rounded-full px-5 text-sm font-semibold disabled:opacity-60"
+              >
+                {isLoadingMore && <Loader2 className="size-4 animate-spin" />}
+                {isLoadingMore ? 'Loading…' : `Show more (${(pagination.totalRecords - history.length).toLocaleString()})`}
+              </button>
+            )}
+          </DlSection>
+
+          <DlSection title="Manage">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
                 onClick={handleExportHistory}
                 disabled={isExporting}
-                variant="outline"
+                className="glass-flat inline-flex h-11 items-center gap-2 rounded-full px-4 text-sm font-semibold disabled:opacity-60"
               >
-                {isExporting ? 'Exporting...' : 'Export to CSV'}
-              </Button>
-              <Button
+                <FileDown className="size-4" />
+                {isExporting ? 'Exporting…' : 'Export CSV'}
+              </button>
+              <button
+                type="button"
                 onClick={handleClearHistory}
                 disabled={isClearing}
-                variant="destructive"
+                className="inline-flex h-11 items-center gap-2 rounded-full border border-destructive/30 bg-destructive/10 px-4 text-sm font-semibold text-destructive disabled:opacity-60"
               >
-                {isClearing ? 'Clearing...' : 'Clear History'}
-              </Button>
+                <Trash2 className="size-4" />
+                {isClearing ? 'Clearing…' : 'Clear history'}
+              </button>
             </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* History List */}
-      {history.length > 0 ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent Downloads</CardTitle>
-            <CardDescription>
-              Showing {history.length}{pagination?.totalRecords ? ` of ${pagination.totalRecords}` : ''} download records
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              {history.map((item) => (
-                <div key={item.id} className="flex items-start justify-between p-4 border border-border/50 rounded-lg bg-card/50">
-                  <div className="flex-1 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-semibold text-foreground">{item.artistName}</h3>
-                      <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${getStatusColor(item.status)}`}>
-                        {item.status}
-                      </span>
-                    </div>
-
-                    {item.size !== undefined && item.size > 0 && (
-                      <p className="text-sm text-muted-foreground">
-                        Size: {formatFileSize(item.size)}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                      <span>Added: {formatDate(item.addedAt)}</span>
-                      <span>Completed: {formatDate(item.completedAt)}</span>
-                    </div>
-
-                    {item.errorMessage && (
-                      <p className="text-xs text-red-500 dark:text-red-400">
-                        Error: {item.errorMessage}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Load More Button */}
-            {pagination?.hasMore && (
-              <div className="flex flex-col items-center gap-2 pt-6">
-                <p className="text-sm text-muted-foreground">
-                  Showing {history.length} of {pagination.totalRecords} records
-                </p>
-                <Button
-                  variant="outline"
-                  onClick={handleLoadMore}
-                  disabled={isLoadingMore}
-                  className="w-full max-w-xs"
-                >
-                  {isLoadingMore ? 'Loading...' : `Load More (${pagination.totalRecords - history.length} remaining)`}
-                </Button>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+          </DlSection>
+        </>
       ) : (
-        <Card>
-          <CardContent className="text-center py-12">
-            <div className="text-6xl mb-4">📋</div>
-            <h3 className="text-lg font-medium mb-2">No Download History</h3>
-            <p className="text-muted-foreground mb-4">
-              Your download history is empty. Downloads will appear here once they complete.
-            </p>
-            <Button onClick={() => navigate({ to: '/downloads' })}>
-              Browse Music
-            </Button>
-          </CardContent>
-        </Card>
+        <EmptyCard icon={<History className="size-10" />} title="No history yet">
+          Downloads show up here once Lidarr finishes them.
+        </EmptyCard>
       )}
     </PageLayout>
   )
