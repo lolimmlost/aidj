@@ -15,7 +15,10 @@
  * - sub and vocal hits must hold (150 / 90 ms) within 6 dB of their peak: a kick's low tail and a
  *   snare's noise fall away faster;
  * - a kick needs a click above 1.5 kHz (an off-beat bass note in 60–130 Hz has none) unless its
- *   jump is huge, and its band must not lose to the snare's body (by each range's loudest bin);
+ *   jump is huge, must reach the top of its band's range (it's the loudest thing there in a mix), and
+ *   its band must not lose to the snare's body (by each range's loudest bin). Once the kicks settle
+ *   into a steady pulse the kick locks to that tempo: on the beat a softer hit counts, between beats
+ *   nothing does (a syncopated bassline would drive it), and a lock on the wrong phase lets go;
  * - a hat doesn't count when the snare's body (180–400 Hz) jumps in the same frame;
  * - a snare needs body and crack (2–4 kHz) to jump together, or a hard crack alone (a clap): the
  *   body range alone is too busy in a mix. On a kick it needs a strong crack; with a hat in the same
@@ -54,7 +57,7 @@ interface BandSpec {
 
 export const BAND_SPECS: BandSpec[] = [
   { id: 'sub', ranges: [[20, 60]], decay: 0.42, refractory: 0.22, k: 1.6, sustain: 0.15 },
-  { id: 'kick', ranges: [[60, 130]], decay: 0.16, refractory: 0.11, k: 1.5 },
+  { id: 'kick', ranges: [[60, 130]], decay: 0.16, refractory: 0.08, k: 1.5 },
   // Snare = body + crack
   { id: 'snare', ranges: [[180, 400], [2000, 4000]], decay: 0.18, refractory: 0.55, k: 2.6 },
   { id: 'vocal', ranges: [[400, 2500]], decay: 0.3, refractory: 0.2, k: 1.8, sustain: 0.09 },
@@ -118,6 +121,10 @@ interface Track {
   db: number;
   level: number;
   candidate: boolean;
+  /** This frame's jump in standard deviations above the band's usual jumps. */
+  z: number;
+  /** Enough history, loud enough, and past the pause after the last hit. */
+  ready: boolean;
   /** Seconds a sustain band has held since its candidate hit; -1 = nothing pending. */
   pending: number;
   /** Loudest dB while pending: a swell holds near it, a drum tail falls away. */
@@ -140,6 +147,10 @@ export class BandTracker {
   /** 1.5–8 kHz: a kick's beater click shows here, a bass note doesn't. */
   private clickBins: [number, number] = [0, 0];
   private clickPrevDb = -90;
+  /** Seconds of audio fed so far (sum of frame steps). */
+  private time = 0;
+  /** The kick's pulse, once found (see decideKick). */
+  private beat = { times: [] as number[], period: 0.5, ref: 0, lastHit: -1e9, lastOnBeat: -1e9, locked: false };
   private sampleRate = 0;
   readonly states: BandState[] = [];
 
@@ -202,22 +213,16 @@ export class BandTracker {
       t.fluxFilled = Math.min(HISTORY, t.fluxFilled + 1);
 
       t.sinceHit += step;
-      t.candidate =
-        m >= 8 &&
-        db > MIN_DB &&
-        jump > 3 &&
-        jump > mean + t.spec.k * Math.max(sd, 0.75) &&
-        t.level > 0.35 &&
-        t.sinceHit >= t.spec.refractory;
+      t.z = (jump - mean) / Math.max(sd, 0.75);
+      t.ready = m >= 8 && db > MIN_DB && t.sinceHit >= t.spec.refractory;
+      t.candidate = t.ready && jump > 3 && t.z > t.spec.k && t.level > 0.35;
     }
+    this.time += step;
 
     const snare = this.byId.snare;
     // Decide the kick first: the snare's rule looks at it.
     const kickT = this.byId.kick;
-    const kickHit =
-      kickT.candidate &&
-      kickT.rangePeakDb[0] >= (snare.rangePeakDb[0] ?? -90) - 3 &&
-      (clickJump > 0.5 || kickT.jump > 9);
+    const kickHit = this.decideKick(kickT, snare, clickJump);
     const hats = this.byId.hats;
     const kick = this.byId.kick;
     const snareBodyJump = snare.rangeJump[0] ?? 0;
@@ -233,10 +238,7 @@ export class BandTracker {
     for (const t of this.tracks) {
       let candidate = t.candidate;
       if (t.spec.id === 'hats') candidate &&= snareBodyJump <= 6;
-      if (t.spec.id === 'kick') {
-        // A kick clicks; an off-beat bass note in the same range doesn't (unless the jump is huge).
-        candidate &&= kickPeak >= bodyPeak - 3 && (clickJump > 0.5 || t.jump > 9);
-      }
+      if (t.spec.id === 'kick') candidate = kickHit;
       if (t.spec.id === 'snare') {
         const crackJump = snare.rangeJump[1] ?? 0;
         // Body and crack together (a snare), or a hard crack alone (a clap). 180–400 Hz on its own is
@@ -281,6 +283,79 @@ export class BandTracker {
     return this.states;
   }
 
+  /**
+   * The kick, with a tempo lock. Unlocked: a jump that clicks above 1.5 kHz (an off-beat bass note in
+   * the kick band has no click) unless it's huge, and the kick band must not lose to the snare's body.
+   * Once recent kicks settle into a steady pulse, a hit on the expected beat counts at a lower
+   * threshold with no click needed (soft or buried kicks), and a hit between beats needs more.
+   * The lock lets go after 8 beats without a kick (a breakdown).
+   */
+  private decideKick(kick: Track, snare: Track, clickJump: number): boolean {
+    const b = this.beat;
+    const now = this.time;
+    let onBeat = false;
+    if (b.locked) {
+      if (now - b.lastHit > 8 * b.period) b.locked = false;
+      else {
+        const k = Math.round((now - b.ref) / b.period);
+        onBeat = k > 0 && Math.abs(now - (b.ref + k * b.period)) < 0.045;
+      }
+    }
+    const peakOk = (slack: number) => kick.rangePeakDb[0] >= (snare.rangePeakDb[0] ?? -90) - slack;
+    // Judge the kick by how loud it gets, not only by its jump: a bass note jumps from near silence
+    // (the last kick has died away) while the kick lands on the bass's tail, so the bass can jump
+    // further even though the kick is the loudest thing in the band.
+    const clear =
+      kick.ready &&
+      kick.jump > 3 &&
+      kick.level > 0.75 &&
+      (kick.z > kick.spec.k || kick.level > 0.85) &&
+      peakOk(3) &&
+      (clickJump > 0.5 || kick.jump > 9);
+    // Locked on the wrong phase (the off-beat)? Clear kicks keep landing between beats while nothing
+    // lands on them for 3 beats: let go, and count this one so the lock can find the real beat.
+    if (b.locked && clear && !onBeat && now - b.lastOnBeat > 3 * b.period) {
+      b.locked = false;
+      b.times = [];
+    }
+    // Locked: only beats count (a syncopated bassline in the same band would otherwise drive the kick).
+    const strict = clear && (!b.locked || onBeat);
+    const soft = b.locked && onBeat && kick.ready && kick.jump > 1.5 && kick.level > 0.6 && peakOk(6);
+    const hit = strict || soft;
+    if (hit) this.noteKick(now, onBeat);
+    return hit;
+  }
+
+  /** Track the kick's pulse: fold recent gaps into 0.3–0.75 s (80–200 BPM) and look for agreement. */
+  private noteKick(now: number, onBeat: boolean) {
+    const b = this.beat;
+    b.times.push(now);
+    if (b.times.length > 17) b.times.shift();
+    b.lastHit = now;
+    if (onBeat || !b.locked) b.lastOnBeat = now;
+    if (b.locked && onBeat) b.ref = now; // follow small drifts in phase
+    const gaps: number[] = [];
+    for (let i = 1; i < b.times.length; i++) {
+      let g = b.times[i] - b.times[i - 1];
+      if (g <= 0.05) continue;
+      while (g < 0.3) g *= 2;
+      while (g > 0.75) g /= 2;
+      gaps.push(g);
+    }
+    if (gaps.length < 8) return;
+    const sorted = [...gaps].sort((x, y) => x - y);
+    const p = sorted[sorted.length >> 1];
+    const agree = gaps.slice(-8).filter((g) => Math.abs(g - p) < p * 0.06).length;
+    if (agree >= 6) {
+      if (!b.locked) {
+        b.ref = now;
+        b.lastOnBeat = now;
+      }
+      b.locked = true;
+      b.period = p;
+    }
+  }
+
   reset(): void {
     this.sampleRate = 0;
     this.re = new Float32Array(0);
@@ -309,6 +384,8 @@ export class BandTracker {
         db: -90,
         level: 0,
         candidate: false,
+        z: 0,
+        ready: false,
         pending: -1,
         pendingPeak: -90,
         floor: -60,

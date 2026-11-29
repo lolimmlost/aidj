@@ -214,5 +214,46 @@ describe('BandTracker', () => {
       expect(h.sub).toBeLessThanOrEqual(1);
       expect(h.vocal).toBeLessThanOrEqual(2);
     });
+
+    it('once locked to the tempo, a syncopated bassline in the kick band stays off the kick', () => {
+      // 16 bars: a kick (with a beater click) on every beat, plus a plucked 75 Hz bass note on the
+      // "and-a" of each beat (0.75), the off-beat pattern that drove the kick shape in Feel it in My's drop.
+      const bars = 16;
+      const len = Math.floor(SR * beat * 4 * bars);
+      const out = new Float32Array(len);
+      for (let i = 0; i < len; i++) out[i] = rnd() * 0.004;
+      const at = (t0: number, dur: number, f: (t: number) => number) => {
+        const s0 = Math.floor(t0 * SR);
+        for (let k = 0; k < dur * SR && s0 + k < len; k++) out[s0 + k] += f(k / SR);
+      };
+      for (let b = 0; b < bars * 4; b++) {
+        let ph = 0;
+        let prev = 0;
+        at(b * beat, 0.25, (t) => {
+          ph += (2 * Math.PI * (48 + 62 * Math.exp(-t * 25))) / SR;
+          const x = rnd();
+          const click = (x - prev) * 0.25 * Math.exp(-t * 400); // ~3 ms beater click
+          prev = x;
+          return 0.75 * Math.min(1, t / 0.002) * Math.sin(ph) * Math.exp(-t * 9) + click;
+        });
+        // Sidechained under the kick, as in a house mix: the kick leads the 60–130 Hz band
+        at((b + 0.75) * beat, 0.12, (t) => 0.2 * Math.min(1, t / 0.005) * Math.sin(2 * Math.PI * 75 * t) * Math.exp(-t * 18));
+      }
+      const tracker = new BandTracker();
+      const win = new Float32Array(N);
+      let onBeat = 0;
+      let offBeat = 0;
+      for (let t = 0; t < len / SR; t += DT) {
+        const end = Math.floor(t * SR);
+        for (let i = 0; i < N; i++) win[i] = out[end - N + i] ?? 0;
+        const kick = tracker.process(win, SR, DT).find((x) => x.id === 'kick')!;
+        if (!kick.onset || t < beat * 16) continue; // judge after the first 4 bars (time to lock)
+        const ph = (t % beat) / beat;
+        if (ph < 0.25 || ph > 0.9) onBeat += 1;
+        else offBeat += 1;
+      }
+      expect(onBeat).toBeGreaterThanOrEqual(40); // of 48 beats
+      expect(offBeat).toBeLessThanOrEqual(3);
+    });
   });
 });
