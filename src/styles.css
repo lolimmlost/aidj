@@ -1428,3 +1428,40 @@ html[data-glass-ui] {
   font-family: var(--font-display);
   letter-spacing: -0.01em;
 }
+
+/* Tab strips on glass pages (Music Analytics and its inner tabs, Music Identity): a row of chips
+   that scrolls sideways, the selected one solid. Unlayered, so it beats the shadcn tabs' own
+   dark-mode active colours (dark:data-[state=active]:bg-input/30), which no class could. */
+:is(.glass-insights, .glass-tabs) [data-slot="tabs-list"] {
+  display: flex;
+  width: 100%;
+  height: auto;
+  justify-content: flex-start;
+  gap: 0.5rem;
+  padding: 0 0 0.25rem;
+  overflow-x: auto;
+  background: transparent;
+  border-radius: 0;
+  scrollbar-width: none;
+}
+:is(.glass-insights, .glass-tabs) [data-slot="tabs-list"]::-webkit-scrollbar {
+  display: none;
+}
+:is(.glass-insights, .glass-tabs) [data-slot="tabs-trigger"] {
+  flex: none;
+  height: 2.25rem;
+  padding: 0 0.95rem;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: color-mix(in oklch, var(--foreground) 80%, transparent);
+  background: color-mix(in oklch, var(--foreground) 9%, transparent);
+  border: 1px solid color-mix(in oklch, var(--foreground) 12%, transparent);
+  box-shadow: none;
+  -webkit-tap-highlight-color: transparent;
+}
+:is(.glass-insights, .glass-tabs) [data-slot="tabs-trigger"][data-state="active"] {
+  color: var(--background);
+  background: var(--foreground);
+  border-color: transparent;
+}
