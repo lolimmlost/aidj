@@ -12,6 +12,7 @@ import { PulseRingsVisualizer } from './PulseRingsVisualizer';
 import { AuroraVisualizer } from './AuroraVisualizer';
 import { BandSplitVisualizer } from './BandSplitVisualizer';
 import { SpaceFlightVisualizer } from './SpaceFlightVisualizer';
+import { LaundromatVisualizer } from './LaundromatVisualizer';
 
 // Registry of all available visualizers
 export const visualizers: Visualizer[] = [
@@ -28,6 +29,7 @@ export const visualizers: Visualizer[] = [
   AuroraVisualizer,
   BandSplitVisualizer,
   SpaceFlightVisualizer,
+  LaundromatVisualizer,
 ];
 
 // Get visualizer by ID
