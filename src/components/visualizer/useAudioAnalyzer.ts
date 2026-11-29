@@ -54,6 +54,11 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
   // Band split: its own FFT over the full, unsmoothed waveform (bands.ts)
   const bandTrackerRef = useRef<BandTracker>(new BandTracker());
   const bandWaveRef = useRef<Float32Array<ArrayBuffer> | null>(null);
+
+  // The settings' Sensitivity also scales how easily the bands hit (bands.ts tuning, 1 = as tuned)
+  useEffect(() => {
+    bandTrackerRef.current.configure({ master: sensitivity });
+  }, [sensitivity]);
   const lastFrameAtRef = useRef(0);
 
   // Reusable buffers to avoid GC pressure
