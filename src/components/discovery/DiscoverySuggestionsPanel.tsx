@@ -6,10 +6,6 @@
  */
 
 import { useEffect, useState } from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   useDiscoverySuggestionsStore,
   type DiscoverySuggestion,
@@ -20,16 +16,22 @@ import {
   X,
   Minus,
   RefreshCw,
-  Settings,
   Clock,
   TrendingUp,
   Music2,
   ExternalLink,
   Loader2,
   ChevronDown,
-  ChevronUp,
   Trash2,
+  MoreHorizontal,
+  ListChecks,
 } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { CoverArtApproval } from '@/components/ui/cover-art-approval';
 
@@ -70,158 +72,117 @@ interface SuggestionCardProps {
   onApprove: () => void;
   onReject: () => void;
   onDismiss: () => void;
+  selecting: boolean;
   isSelected: boolean;
   onToggleSelect: () => void;
 }
 
-function SuggestionCard({
-  suggestion,
-  onApprove,
-  onReject,
-  onDismiss,
-  isSelected,
-  onToggleSelect,
-}: SuggestionCardProps) {
-  const matchPercentage = Math.round(suggestion.matchScore * 100);
+const SOURCE = {
+  similar_track: { label: 'Similar track', cls: 'text-sky-500' },
+  artist_top_track: { label: 'Top track', cls: 'text-primary' },
+  genre_based: { label: 'Genre match', cls: 'text-success' },
+} as const;
 
-  const sourceLabel = {
-    similar_track: 'Similar Track',
-    artist_top_track: 'Top Track',
-    genre_based: 'Genre Match',
-  }[suggestion.source];
+const roundButton =
+  // h-/w-, not size-: a button without an h- class gets the 44 px touch min-height (styles.css).
+  'grid h-9 w-9 shrink-0 place-items-center rounded-full transition-colors md:h-10 md:w-10 [-webkit-tap-highlight-color:transparent]';
 
-  const sourceColor = {
-    similar_track: 'bg-blue-500/10 text-blue-500',
-    artist_top_track: 'bg-purple-500/10 text-purple-500',
-    genre_based: 'bg-green-500/10 text-green-500',
-  }[suggestion.source];
+/** One suggestion: cover, song, why, and approve / reject / ⋯ (dismiss, Last.fm). */
+function SuggestionCard({ suggestion, onApprove, onReject, onDismiss, selecting, isSelected, onToggleSelect }: SuggestionCardProps) {
+  const match = Math.round(suggestion.matchScore * 100);
+  const source = SOURCE[suggestion.source] ?? SOURCE.similar_track;
 
   return (
-    <div
-      className={cn(
-        "flex items-start gap-4 p-4 rounded-lg border bg-card transition-all",
-        "hover:border-primary/30 hover:shadow-sm",
-        isSelected && "border-primary bg-primary/5"
+    <div className={cn('flex items-center gap-2.5 py-2.5 md:gap-3', isSelected && 'rounded-xl bg-primary/10')}>
+      {selecting && (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={isSelected}
+          aria-label={`Select ${suggestion.trackName}`}
+          onClick={onToggleSelect}
+          className={cn(
+            'grid h-6 w-6 shrink-0 place-items-center rounded-full border-2 transition-colors',
+            isSelected ? 'border-primary bg-primary text-primary-foreground' : 'border-foreground/25',
+          )}
+        >
+          {isSelected && <Check className="size-3.5" strokeWidth={3} />}
+        </button>
       )}
-    >
-      {/* Checkbox for multi-select */}
-      <button
-        onClick={onToggleSelect}
-        className={cn(
-          "mt-1 w-5 h-5 rounded border-2 flex items-center justify-center flex-shrink-0 transition-colors",
-          isSelected
-            ? "bg-primary border-primary text-primary-foreground"
-            : "border-muted-foreground/30 hover:border-primary/50"
-        )}
-      >
-        {isSelected && <Check className="h-3 w-3" />}
-      </button>
 
-      {/* Album art */}
-      <div className="w-14 h-14 rounded-md flex items-center justify-center flex-shrink-0 overflow-hidden bg-muted">
+      <div className="size-12 shrink-0 overflow-hidden rounded-lg bg-muted md:size-14">
         <CoverArtApproval
           imageUrl={suggestion.imageUrl ?? ''}
           entityId={`artist:${suggestion.artistName}`}
           entityType="artist"
           artist={suggestion.artistName}
           album={suggestion.albumName ?? undefined}
-          className="w-full h-full"
+          className="h-full w-full"
         >
           {suggestion.imageUrl ? (
             <img
               src={suggestion.imageUrl}
-              alt={`${suggestion.artistName} - ${suggestion.trackName}`}
-              className="w-full h-full object-cover"
+              alt=""
+              className="h-full w-full object-cover"
               onError={(e) => {
-                // Hide the broken image and show the fallback sibling
                 e.currentTarget.style.display = 'none';
                 const fallback = e.currentTarget.nextElementSibling as HTMLElement;
-                if (fallback) fallback.style.display = 'flex';
+                if (fallback) fallback.style.display = 'grid';
               }}
             />
           ) : null}
-          <div
-            className="w-full h-full items-center justify-center"
-            style={{ display: suggestion.imageUrl ? 'none' : 'flex' }}
-          >
-            <Music2 className="h-5 w-5 text-muted-foreground/50" />
+          <div className="h-full w-full place-items-center" style={{ display: suggestion.imageUrl ? 'none' : 'grid' }}>
+            <Music2 className="size-5 text-muted-foreground/50" />
           </div>
         </CoverArtApproval>
       </div>
 
-      {/* Track info */}
-      <div className="flex-1 min-w-0">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h4 className="font-medium truncate">{suggestion.trackName}</h4>
-            <p className="text-sm text-muted-foreground truncate">
-              {suggestion.artistName}
-              {suggestion.albumName && (
-                <span className="text-muted-foreground/60"> • {suggestion.albumName}</span>
-              )}
-            </p>
-          </div>
-
-          {/* Match score */}
-          <div className="flex items-center gap-1 flex-shrink-0">
-            <span className="text-sm font-semibold text-primary">{matchPercentage}%</span>
-          </div>
-        </div>
-
-        {/* Explanation and source */}
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Badge variant="secondary" className={cn("text-xs", sourceColor)}>
-            {sourceLabel}
-          </Badge>
-          {suggestion.explanation && (
-            <span className="text-xs text-muted-foreground truncate max-w-[300px]">
-              {suggestion.explanation}
-            </span>
-          )}
-        </div>
-
-        {/* Actions */}
-        <div className="mt-3 flex items-center gap-2">
-          <Button
-            variant="default"
-            size="sm"
-            className="h-8 bg-green-600 hover:bg-green-700"
-            onClick={onApprove}
-          >
-            <Check className="h-3.5 w-3.5 mr-1" />
-            Approve
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30"
-            onClick={onReject}
-          >
-            <X className="h-3.5 w-3.5 mr-1" />
-            Reject
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-8 text-muted-foreground"
-            onClick={onDismiss}
-          >
-            <Minus className="h-3.5 w-3.5 mr-1" />
-            Dismiss
-          </Button>
-          {suggestion.lastFmUrl && (
-            <a
-              href={suggestion.lastFmUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="ml-auto text-muted-foreground hover:text-foreground transition-colors"
-              aria-label={`View ${suggestion.trackName} on Last.fm`}
-            >
-              <ExternalLink className="h-4 w-4" />
-            </a>
-          )}
-        </div>
+      <div className="min-w-0 flex-1">
+        <p className="flex items-baseline gap-2">
+          <span className="truncate text-[15px] font-semibold">{suggestion.trackName}</span>
+          <span className="shrink-0 font-mono text-xs font-bold text-primary">{match}%</span>
+        </p>
+        <p className="truncate text-[13px] text-muted-foreground">
+          {suggestion.artistName}
+          {suggestion.albumName && <span className="text-muted-foreground/70"> · {suggestion.albumName}</span>}
+        </p>
+        <p className="truncate text-xs">
+          <span className={cn('font-semibold', source.cls)}>{source.label}</span>
+          {suggestion.explanation && <span className="text-muted-foreground"> · {suggestion.explanation}</span>}
+        </p>
       </div>
+
+      {!selecting && (
+        <>
+          <button type="button" onClick={onApprove} aria-label={`Approve ${suggestion.trackName}`} className={cn(roundButton, 'bg-success text-white hover:bg-success/90')}>
+            <Check className="size-[18px]" strokeWidth={2.6} />
+          </button>
+          <button type="button" onClick={onReject} aria-label={`Reject ${suggestion.trackName}`} className={cn(roundButton, 'glass-flat text-muted-foreground hover:text-destructive')}>
+            <X className="size-[18px]" strokeWidth={2.4} />
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" aria-label={`More for ${suggestion.trackName}`} className="-ml-1 -mr-2 grid h-10 w-8 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10 md:w-10">
+                <MoreHorizontal className="size-5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onClick={onDismiss} className="min-h-[44px]">
+                <Minus className="mr-2 size-4" />
+                Not now (dismiss)
+              </DropdownMenuItem>
+              {suggestion.lastFmUrl && (
+                <DropdownMenuItem asChild className="min-h-[44px]">
+                  <a href={suggestion.lastFmUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink className="mr-2 size-4" />
+                    Open on Last.fm
+                  </a>
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </>
+      )}
     </div>
   );
 }
@@ -233,8 +194,9 @@ interface DiscoverySuggestionsPanelProps {
 }
 
 export function DiscoverySuggestionsPanel({
-  showSettings = true,
-  onOpenSettings,
+  // Settings sit beside the list now, so the panel no longer opens them.
+  showSettings: _showSettings = true,
+  onOpenSettings: _onOpenSettings,
   compact = false,
 }: DiscoverySuggestionsPanelProps) {
   const {
@@ -257,7 +219,7 @@ export function DiscoverySuggestionsPanel({
   } = useDiscoverySuggestionsStore();
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [isExpanded, setIsExpanded] = useState(!compact);
+  const [selecting, setSelecting] = useState(false);
 
   // Fetch data on mount
   useEffect(() => {
@@ -293,6 +255,12 @@ export function DiscoverySuggestionsPanel({
     if (selectedIds.size === 0) return;
     await approveMultiple(Array.from(selectedIds));
     setSelectedIds(new Set());
+    setSelecting(false);
+  };
+
+  const stopSelecting = () => {
+    setSelecting(false);
+    deselectAll();
   };
 
   const pendingCount = suggestions.length;
@@ -302,204 +270,126 @@ export function DiscoverySuggestionsPanel({
     return null;
   }
 
+  const pill =
+    'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold transition-colors disabled:opacity-60 [-webkit-tap-highlight-color:transparent]';
+
   return (
-    <Card className={cn(compact && "border-0 shadow-none bg-transparent")}>
-      <CardHeader className={cn("pb-3", compact && "px-0")}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-5 w-5 text-primary" />
-            <CardTitle className="text-lg">Library Growth</CardTitle>
-          </div>
-          <div className="flex items-center gap-2">
-            {status && status.pendingCount > 0 && (
-              <Badge variant="secondary" className="text-xs">
-                {status.pendingCount} pending
-              </Badge>
-            )}
-            {showSettings && onOpenSettings && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 w-8 p-0"
-                onClick={onOpenSettings}
-                aria-label="Discovery settings"
-              >
-                <Settings className="h-4 w-4" />
-              </Button>
-            )}
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8"
-              onClick={() => triggerDiscovery()}
-              disabled={isTriggering}
-            >
-              {isTriggering ? (
-                <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
-              ) : (
-                <RefreshCw className="h-3.5 w-3.5 mr-1" />
-              )}
-              {isTriggering ? 'Discovering...' : 'Discover'}
-            </Button>
-            {compact && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-8 w-8 p-0"
-                onClick={() => setIsExpanded(!isExpanded)}
-                aria-label={isExpanded ? 'Collapse suggestions' : 'Expand suggestions'}
-              >
-                {isExpanded ? (
-                  <ChevronUp className="h-4 w-4" />
-                ) : (
-                  <ChevronDown className="h-4 w-4" />
-                )}
-              </Button>
-            )}
-          </div>
-        </div>
-        <CardDescription>
-          Discover new music based on your listening habits
-        </CardDescription>
-
-        {/* Status bar */}
-        {status && (
-          <div className="flex items-center gap-4 text-xs text-muted-foreground mt-2 pt-2 border-t">
-            <div className="flex items-center gap-1">
-              <Clock className="h-3.5 w-3.5" />
-              <span>Last: {formatTimeAgo(status.lastRunAt)}</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Next: {formatTimeUntil(status.nextRunAt)}</span>
-            </div>
-            {status.approvalRate > 0 && (
-              <div className="flex items-center gap-1">
-                <TrendingUp className="h-3.5 w-3.5" />
-                <span>{status.approvalRate}% approval rate</span>
-              </div>
-            )}
-          </div>
+    <section className="flex flex-col gap-3" aria-label="Suggestions">
+      {/* What discovery has been up to, and the button to run it now */}
+      <div className="flex flex-wrap items-center gap-2">
+        {status && status.pendingCount > 0 && (
+          <span className={cn(pill, 'bg-primary/15 text-primary')}>{status.pendingCount} waiting</span>
         )}
-      </CardHeader>
+        {status && (
+          <>
+            <span className={cn(pill, 'glass-flat font-medium text-muted-foreground')}>
+              <Clock className="size-3.5" />
+              Last {formatTimeAgo(status.lastRunAt)}
+            </span>
+            <span className={cn(pill, 'glass-flat font-medium text-muted-foreground')}>
+              <RefreshCw className="size-3.5" />
+              Next {formatTimeUntil(status.nextRunAt)}
+            </span>
+            {status.approvalRate > 0 && (
+              <span className={cn(pill, 'glass-flat font-medium text-muted-foreground')}>
+                <TrendingUp className="size-3.5" />
+                {status.approvalRate}% kept
+              </span>
+            )}
+          </>
+        )}
+        <button
+          type="button"
+          onClick={() => triggerDiscovery()}
+          disabled={isTriggering}
+          className={cn(pill, 'ml-auto bg-primary text-primary-foreground')}
+        >
+          {isTriggering ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+          {isTriggering ? 'Looking…' : 'Find more'}
+        </button>
+      </div>
 
-      {isExpanded && (
-        <CardContent className={cn(compact && "px-0")}>
-          {/* Bulk actions */}
-          {pendingCount > 0 && (
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 text-xs"
-                  onClick={selectedCount > 0 ? deselectAll : selectAll}
-                >
-                  {selectedCount > 0 ? `Deselect (${selectedCount})` : 'Select All'}
-                </Button>
-              </div>
-              <div className="flex items-center gap-2">
-                {selectedCount > 0 && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    className="h-7 bg-green-600 hover:bg-green-700"
-                    onClick={approveSelected}
-                  >
-                    <Check className="h-3.5 w-3.5 mr-1" />
-                    Approve Selected ({selectedCount})
-                  </Button>
-                )}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-7 text-xs hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30"
-                  onClick={() => {
-                    if (window.confirm(`Dismiss all ${pendingCount} pending suggestions?`)) {
-                      dismissAll();
-                    }
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5 mr-1" />
-                  Clear Queue
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {/* Loading state */}
-          {isLoading && (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-            </div>
-          )}
-
-          {/* Empty state */}
-          {!isLoading && pendingCount === 0 && (
-            <div className="text-center py-8">
-              <Sparkles className="h-12 w-12 mx-auto text-muted-foreground/30 mb-4" />
-              <p className="text-muted-foreground mb-2">No pending suggestions</p>
-              <p className="text-sm text-muted-foreground/70 mb-4">
-                Click "Discover" to find new music based on your listening habits
-              </p>
-              <Button
-                variant="outline"
-                onClick={() => triggerDiscovery()}
-                disabled={isTriggering}
+      {/* Bulk: select, approve several, or clear the lot */}
+      {pendingCount > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {selecting ? (
+            <>
+              <button type="button" onClick={selectedCount === pendingCount ? deselectAll : selectAll} className={cn(pill, 'glass-flat')}>
+                {selectedCount === pendingCount ? 'None' : 'All'}
+              </button>
+              <button
+                type="button"
+                onClick={approveSelected}
+                disabled={selectedCount === 0}
+                className={cn(pill, 'bg-success text-white')}
               >
-                {isTriggering ? (
-                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                ) : (
-                  <Sparkles className="h-4 w-4 mr-2" />
-                )}
-                Start Discovery
-              </Button>
-            </div>
+                <Check className="size-4" />
+                Approve {selectedCount || ''}
+              </button>
+              <button type="button" onClick={stopSelecting} className={cn(pill, 'ml-auto text-muted-foreground')}>
+                Done
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={() => setSelecting(true)} className={cn(pill, 'glass-flat')}>
+                <ListChecks className="size-4" />
+                Select
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`Dismiss all ${pendingCount} waiting suggestions?`)) dismissAll();
+                }}
+                className={cn(pill, 'ml-auto text-muted-foreground hover:text-destructive')}
+              >
+                <Trash2 className="size-4" />
+                Clear all
+              </button>
+            </>
           )}
-
-          {/* Suggestions list */}
-          {!isLoading && pendingCount > 0 && (
-            <ScrollArea className={cn(compact ? "h-[400px]" : "h-[600px]")}>
-              <div className="space-y-3">
-                {suggestions.map(suggestion => (
-                  <SuggestionCard
-                    key={suggestion.id}
-                    suggestion={suggestion}
-                    onApprove={() => approve(suggestion.id)}
-                    onReject={() => reject(suggestion.id)}
-                    onDismiss={() => dismiss(suggestion.id)}
-                    isSelected={selectedIds.has(suggestion.id)}
-                    onToggleSelect={() => toggleSelect(suggestion.id)}
-                  />
-                ))}
-
-                {/* Load More button */}
-                {hasMore && (
-                  <div className="flex flex-col items-center gap-2 pt-4 pb-2">
-                    <p className="text-xs text-muted-foreground">
-                      Showing {suggestions.length} of {total} suggestions
-                    </p>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={loadMore}
-                      disabled={isLoadingMore}
-                      className="w-full max-w-xs"
-                    >
-                      {isLoadingMore ? (
-                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 mr-2" />
-                      )}
-                      {isLoadingMore ? 'Loading...' : `Load More (${total - suggestions.length} remaining)`}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </ScrollArea>
-          )}
-        </CardContent>
+        </div>
       )}
-    </Card>
+
+      {isLoading && (
+        <div className="glass-surface grid place-items-center rounded-[20px] py-10">
+          <Loader2 className="size-6 animate-spin text-muted-foreground" />
+        </div>
+      )}
+
+      {!isLoading && pendingCount === 0 && (
+        <div className="glass-surface flex flex-col items-center rounded-[20px] px-6 py-10 text-center">
+          <Sparkles className="mb-3 size-10 text-muted-foreground/50" />
+          <p className="font-display text-[17px] font-bold">Nothing waiting</p>
+          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+            Discovery runs on its own; press Find more to look now.
+          </p>
+        </div>
+      )}
+
+      {!isLoading && pendingCount > 0 && (
+        <div className="glass-surface divide-y divide-foreground/[0.07] rounded-[20px] px-3 md:px-4">
+          {suggestions.map((suggestion) => (
+            <SuggestionCard
+              key={suggestion.id}
+              suggestion={suggestion}
+              onApprove={() => approve(suggestion.id)}
+              onReject={() => reject(suggestion.id)}
+              onDismiss={() => dismiss(suggestion.id)}
+              selecting={selecting}
+              isSelected={selectedIds.has(suggestion.id)}
+              onToggleSelect={() => toggleSelect(suggestion.id)}
+            />
+          ))}
+        </div>
+      )}
+
+      {!isLoading && hasMore && (
+        <button type="button" onClick={loadMore} disabled={isLoadingMore} className={cn(pill, 'glass-flat mx-auto h-11 px-5 text-sm')}>
+          {isLoadingMore ? <Loader2 className="size-4 animate-spin" /> : <ChevronDown className="size-4" />}
+          {isLoadingMore ? 'Loading…' : `Show more (${total - suggestions.length})`}
+        </button>
+      )}
+    </section>
   );
 }
