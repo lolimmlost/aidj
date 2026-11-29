@@ -11,13 +11,17 @@
  * over the last second), while the band is actually loud, and not too soon after the last hit.
  * Levels are auto-gained per band, so a quiet hat line still moves its shape.
  *
- * Drums spill across bands, so three rules keep each shape to its own part:
+ * Drums spill across bands, so these rules keep each shape to its own part:
  * - sub and vocal hits must hold (150 / 90 ms) within 6 dB of their peak: a kick's low tail and a
  *   snare's noise fall away faster;
+ * - a kick needs a click above 1.5 kHz (an off-beat bass note in 60–130 Hz has none) unless its
+ *   jump is huge, and its band must not lose to the snare's body (by each range's loudest bin);
  * - a hat doesn't count when the snare's body (180–400 Hz) jumps in the same frame;
- * - a snare needs its body to jump, or a 2–4 kHz crack that's strong against the 6–14 kHz top;
- * - kick vs snare, by each range's loudest bin: the kick band must not lose to the snare's body, and
- *   the snare's body or crack must not be swamped by the kick.
+ * - a snare needs body and crack (2–4 kHz) to jump together, or a hard crack alone (a clap): the
+ *   body range alone is too busy in a mix. On a kick it needs a strong crack; with a hat in the same
+ *   frame the crack must be louder than the 6–14 kHz top (open hats carry a lot of 2–4 kHz);
+ * - a snare fires at most every 550 ms: a backbeat at any usual tempo, not the off-beat chatter.
+ *   Measured on five library tracks: 0.55–1.05 snares/s with ~1 s gaps (was 2.5–3.5/s).
  */
 
 export type BandId = 'sub' | 'kick' | 'snare' | 'vocal' | 'hats';
@@ -52,7 +56,7 @@ export const BAND_SPECS: BandSpec[] = [
   { id: 'sub', ranges: [[20, 60]], decay: 0.42, refractory: 0.22, k: 1.6, sustain: 0.15 },
   { id: 'kick', ranges: [[60, 130]], decay: 0.16, refractory: 0.11, k: 1.5 },
   // Snare = body + crack
-  { id: 'snare', ranges: [[180, 400], [2000, 4000]], decay: 0.18, refractory: 0.12, k: 1.6 },
+  { id: 'snare', ranges: [[180, 400], [2000, 4000]], decay: 0.18, refractory: 0.55, k: 2.6 },
   { id: 'vocal', ranges: [[400, 2500]], decay: 0.3, refractory: 0.2, k: 1.8, sustain: 0.09 },
   { id: 'hats', ranges: [[6000, 14000]], decay: 0.07, refractory: 0.06, k: 1.4 },
 ];
@@ -224,6 +228,7 @@ export class BandTracker {
     const crackPeak = snare.rangePeakDb[1];
     // How loud the 2–4 kHz crack is against the 6–14 kHz top: a snare's crack is strong, a hat's isn't.
     const crackOverTop = (snare.rangePrevDb[1] ?? -90) - hats.db;
+    const hatHit = hats.candidate && snareBodyJump <= 6;
 
     for (const t of this.tracks) {
       let candidate = t.candidate;
@@ -233,10 +238,16 @@ export class BandTracker {
         candidate &&= kickPeak >= bodyPeak - 3 && (clickJump > 0.5 || t.jump > 9);
       }
       if (t.spec.id === 'snare') {
-        // A snare often lands on a kick (beats 2 and 4), so it may sit well under the kick and still count.
-        candidate &&= (snareBodyJump > 4 && bodyPeak >= kickPeak - 12) || (crackOverTop > -12 && crackPeak >= kickPeak - 30);
-        // But with a kick in the same frame, only a strong crack makes it a snare too.
-        if (kickHit) candidate &&= (snare.rangeJump[1] ?? 0) > 6 && crackOverTop > -12;
+        const crackJump = snare.rangeJump[1] ?? 0;
+        // Body and crack together (a snare), or a hard crack alone (a clap). 180–400 Hz on its own is
+        // too busy in a mix (bass harmonics, chords) to count.
+        const struck = snareBodyJump > 4 && crackJump > 4 && crackOverTop > -10 && bodyPeak >= kickPeak - 12;
+        const clapped = crackJump > 8 && crackOverTop > -3 && crackPeak >= kickPeak - 30;
+        candidate &&= struck || clapped;
+        // A snare often lands on a kick (beats 2 and 4); then only a strong crack makes it a snare too.
+        if (kickHit) candidate &&= crackJump > 9 && crackOverTop > -8;
+        // An open hat carries plenty of 2–4 kHz: with a hat in the same frame, the crack must beat the top.
+        if (hatHit) candidate &&= (struck && snareBodyJump > 6) || crackOverTop > 0;
       }
 
       let onset = false;
