@@ -10,6 +10,7 @@ import { OscilloscopeVisualizer } from './OscilloscopeVisualizer';
 import { StarfieldVisualizer } from './StarfieldVisualizer';
 import { PulseRingsVisualizer } from './PulseRingsVisualizer';
 import { AuroraVisualizer } from './AuroraVisualizer';
+import { BandSplitVisualizer } from './BandSplitVisualizer';
 
 // Registry of all available visualizers
 export const visualizers: Visualizer[] = [
@@ -24,6 +25,7 @@ export const visualizers: Visualizer[] = [
   StarfieldVisualizer,
   PulseRingsVisualizer,
   AuroraVisualizer,
+  BandSplitVisualizer,
 ];
 
 // Get visualizer by ID
