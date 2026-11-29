@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import type { AudioData } from './types';
+import { BandTracker } from './bands';
 
 interface UseAudioAnalyzerOptions {
   fftSize?: number;
@@ -50,6 +51,16 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
   const beatDecayRef = useRef(0.95);
   const beatCooldownRef = useRef(0);
 
+  // Band split: its own FFT over the full, unsmoothed waveform (bands.ts)
+  const bandTrackerRef = useRef<BandTracker>(new BandTracker());
+  const bandWaveRef = useRef<Float32Array<ArrayBuffer> | null>(null);
+
+  // The settings' Sensitivity also scales how easily the bands hit (bands.ts tuning, 1 = as tuned)
+  useEffect(() => {
+    bandTrackerRef.current.configure({ master: sensitivity });
+  }, [sensitivity]);
+  const lastFrameAtRef = useRef(0);
+
   // Reusable buffers to avoid GC pressure
   const frequencyDataRef = useRef<Uint8Array | null>(null);
   const waveformDataRef = useRef<Float32Array | null>(null);
@@ -91,6 +102,16 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
 
     analyser.getByteFrequencyData(frequencyData);
     analyser.getFloatTimeDomainData(waveformData);
+
+    // The whole fftSize window for the band split (waveformData holds only the first half)
+    if (!bandWaveRef.current || bandWaveRef.current.length !== analyser.fftSize) {
+      bandWaveRef.current = new Float32Array(analyser.fftSize);
+    }
+    analyser.getFloatTimeDomainData(bandWaveRef.current);
+    const now = performance.now();
+    const dt = lastFrameAtRef.current ? (now - lastFrameAtRef.current) / 1000 : 1 / 60;
+    lastFrameAtRef.current = now;
+    const bands = bandTrackerRef.current.process(bandWaveRef.current, analyser.context.sampleRate, dt);
 
     // Pre-calculate bin mappings if buffer size changed
     const numBars = 64;
@@ -184,6 +205,7 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
     audioDataObj.volume = volume;
     audioDataObj.peak = currentPeak;
     audioDataObj.isBeat = isBeat;
+    audioDataObj.bands = bands;
 
     setAudioData(audioDataObj);
 

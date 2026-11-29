@@ -1,6 +1,7 @@
 // Visualizer types and interfaces
 
 import type { QualityLevel } from './perf-utils';
+import type { BandState } from './bands';
 
 export interface AudioData {
   // Raw frequency data (0-255 values)
@@ -19,6 +20,8 @@ export interface AudioData {
   peak: number;
   // Is there a beat happening right now
   isBeat: boolean;
+  // Five bands (sub, kick, snare, vocal, hats): level, hit envelope and hits (see bands.ts)
+  bands?: BandState[];
 }
 
 export interface VisualizerContext {
