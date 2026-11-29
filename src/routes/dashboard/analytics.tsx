@@ -109,7 +109,8 @@ function AnalyticsPage() {
       }
     >
       <Tabs defaultValue={tab} className={cn('w-full', glass && 'glass-insights')}>
-        <TabsList className="h-auto w-full justify-start gap-2 overflow-x-auto bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {/* On glass devices the chip look comes from .glass-insights (styles.css) */}
+        <TabsList>
           {[
             ['overview', 'Overview'],
             ['discovery', 'Discovery'],
@@ -118,7 +119,6 @@ function AnalyticsPage() {
             <TabsTrigger
               key={value}
               value={value}
-              className="glass-flat h-9 flex-none rounded-full px-4 text-[13px] font-semibold text-foreground/80 shadow-none data-[state=active]:border-transparent data-[state=active]:bg-foreground data-[state=active]:text-background data-[state=active]:shadow-none"
             >
               {label}
             </TabsTrigger>
