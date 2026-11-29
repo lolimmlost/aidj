@@ -100,6 +100,40 @@ export function fft(re: Float32Array, im: Float32Array): void {
   }
 }
 
+/**
+ * What a listener can tune, per band and overall. Sensitivity multiplies (overall × band, 0.25–2,
+ * 1 = as tuned on library tracks): the jump a hit needs is divided by it, and the loudness gate by
+ * its square root (so it moves gently). Decay and min gap are seconds. A band that's off still
+ * reports its level, it just never hits.
+ */
+export interface BandTune {
+  enabled: boolean;
+  sensitivity: number;
+  decay: number;
+  minGap: number;
+}
+export interface Tuning {
+  master: number;
+  bands: Record<BandId, BandTune>;
+}
+
+/** A partial change: any of master, or any field of any band. */
+export interface TuningPatch {
+  master?: number;
+  bands?: Partial<Record<BandId, Partial<BandTune>>>;
+}
+
+export function defaultTuning(): Tuning {
+  return {
+    master: 1,
+    bands: Object.fromEntries(
+      BAND_SPECS.map((b) => [b.id, { enabled: true, sensitivity: 1, decay: b.decay, minGap: b.refractory }]),
+    ) as Record<BandId, BandTune>,
+  };
+}
+
+const clampSens = (v: number) => Math.min(2, Math.max(0.25, Number.isFinite(v) ? v : 1));
+
 const HISTORY = 48; // ~0.8 s of frames at 60 fps
 /**
  * A band must be at least this loud (dB of summed bin power; a full-scale sine is about +54) for a
@@ -152,7 +186,34 @@ export class BandTracker {
   /** The kick's pulse, once found (see decideKick). */
   private beat = { times: [] as number[], period: 0.5, ref: 0, lastHit: -1e9, lastOnBeat: -1e9, locked: false };
   private sampleRate = 0;
+  private tuning: Tuning = defaultTuning();
   readonly states: BandState[] = [];
+
+  constructor(tuning?: TuningPatch) {
+    if (tuning) this.configure(tuning);
+  }
+
+  /** Change the tuning while running; nothing resets. */
+  configure(t: TuningPatch): void {
+    const cur = this.tuning;
+    const bands = { ...cur.bands };
+    for (const id of Object.keys(t.bands ?? {}) as BandId[]) bands[id] = { ...bands[id], ...t.bands![id] };
+    this.tuning = { master: clampSens(t.master ?? cur.master), bands };
+  }
+
+  getTuning(): Tuning {
+    return structuredClone(this.tuning);
+  }
+
+  /** Effective sensitivity for a band (overall × band). */
+  private sens(id: BandId): number {
+    return clampSens(this.tuning.master * this.tuning.bands[id].sensitivity);
+  }
+
+  /** A loudness gate eased by sensitivity, never above 0.95. */
+  private gate(level: number, id: BandId): number {
+    return Math.min(0.95, level / Math.sqrt(this.sens(id)));
+  }
 
   /** Feed one frame of waveform (length a power of two, e.g. the analyser's fftSize). */
   process(timeDomain: Float32Array, sampleRate: number, dt: number): BandState[] {
@@ -214,8 +275,10 @@ export class BandTracker {
 
       t.sinceHit += step;
       t.z = (jump - mean) / Math.max(sd, 0.75);
-      t.ready = m >= 8 && db > MIN_DB && t.sinceHit >= t.spec.refractory;
-      t.candidate = t.ready && jump > 3 && t.z > t.spec.k && t.level > 0.35;
+      const tune = this.tuning.bands[t.spec.id];
+      const sens = this.sens(t.spec.id);
+      t.ready = m >= 8 && db > MIN_DB && t.sinceHit >= tune.minGap;
+      t.candidate = t.ready && jump > 3 / sens && t.z > t.spec.k / sens && t.level > this.gate(0.35, t.spec.id);
     }
     this.time += step;
 
@@ -252,6 +315,7 @@ export class BandTracker {
         if (hatHit) candidate &&= (struck && snareBodyJump > 6) || crackOverTop > 0;
       }
 
+      if (!this.tuning.bands[t.spec.id].enabled) candidate = false;
       let onset = false;
       const sustain = t.spec.sustain ?? 0;
       if (sustain > 0) {
@@ -277,7 +341,7 @@ export class BandTracker {
         s.env = 1;
         s.hits += 1;
       } else {
-        s.env *= Math.exp(-step / t.spec.decay);
+        s.env *= Math.exp(-step / Math.max(0.02, this.tuning.bands[t.spec.id].decay));
       }
     }
     return this.states;
@@ -307,9 +371,9 @@ export class BandTracker {
     // further even though the kick is the loudest thing in the band.
     const clear =
       kick.ready &&
-      kick.jump > 3 &&
-      kick.level > 0.75 &&
-      (kick.z > kick.spec.k || kick.level > 0.85) &&
+      kick.jump > 3 / this.sens('kick') &&
+      kick.level > this.gate(0.75, 'kick') &&
+      (kick.z > kick.spec.k / this.sens('kick') || kick.level > this.gate(0.85, 'kick')) &&
       peakOk(3) &&
       (clickJump > 0.5 || kick.jump > 9);
     // Locked on the wrong phase (the off-beat)? Clear kicks keep landing between beats while nothing
@@ -320,7 +384,7 @@ export class BandTracker {
     }
     // Locked: only beats count (a syncopated bassline in the same band would otherwise drive the kick).
     const strict = clear && (!b.locked || onBeat);
-    const soft = b.locked && onBeat && kick.ready && kick.jump > 1.5 && kick.level > 0.6 && peakOk(6);
+    const soft = b.locked && onBeat && kick.ready && kick.jump > 1.5 / this.sens('kick') && kick.level > this.gate(0.6, 'kick') && peakOk(6);
     const hit = strict || soft;
     if (hit) this.noteKick(now, onBeat);
     return hit;

@@ -256,4 +256,52 @@ describe('BandTracker', () => {
       expect(offBeat).toBeLessThanOrEqual(3);
     });
   });
+
+  describe('tuning', () => {
+    /** 40 quiet frames, then a burst; did the band hit? */
+    const hitWith = (tracker: BandTracker, kind: { hz: number } | 'hiss', amp: number, id: BandId) => {
+      let t = 0;
+      for (let i = 0; i < 40; i++, t += DT) tracker.process(frame('silence', 0, t), SR, DT);
+      let hit = false;
+      for (let i = 0; i < 15; i++, t += DT) for (const st of tracker.process(frame(kind, amp, t), SR, DT)) if (st.id === id && st.onset) hit = true;
+      return hit;
+    };
+
+    it('defaults match the built-in specs', () => {
+      const tune = new BandTracker().getTuning();
+      expect(tune.master).toBe(1);
+      expect(tune.bands.kick).toMatchObject({ enabled: true, sensitivity: 1, minGap: 0.08 });
+      expect(tune.bands.snare.minGap).toBe(0.55);
+    });
+
+    it('more sensitivity catches a softer hit the default misses', () => {
+      // A quiet 1 kHz entry: too small for the default vocal band (needs ~0.1), enough at 2× (~0.015)
+      expect(hitWith(new BandTracker(), { hz: 1000 }, 0.04, 'vocal')).toBe(false);
+      expect(hitWith(new BandTracker({ bands: { vocal: { sensitivity: 2 } } }), { hz: 1000 }, 0.04, 'vocal')).toBe(true);
+    });
+
+    it('less sensitivity drops a borderline hit', () => {
+      expect(hitWith(new BandTracker(), { hz: 1000 }, 0.15, 'vocal')).toBe(true);
+      expect(hitWith(new BandTracker({ master: 0.25 }), { hz: 1000 }, 0.15, 'vocal')).toBe(false);
+    });
+
+    it('a band that is off never hits, but still reports its level', () => {
+      const tracker = new BandTracker();
+      tracker.configure({ bands: { vocal: { enabled: false } } });
+      expect(hitWith(tracker, { hz: 1000 }, 0.5, 'vocal')).toBe(false);
+      expect(tracker.states.find((x) => x.id === 'vocal')!.level).toBeGreaterThan(0.5);
+    });
+
+    it('decay sets how fast the hit fades, live', () => {
+      const run = (decay: number) => {
+        const tracker = new BandTracker({ bands: { hats: { decay } } });
+        hitWith(tracker, 'hiss', 0.6, 'hats');
+        let t = 2;
+        for (let i = 0; i < 6; i++, t += DT) tracker.process(frame('silence', 0, t), SR, DT);
+        return tracker.states.find((x) => x.id === 'hats')!.env;
+      };
+      expect(run(0.4)).toBeGreaterThan(run(0.05) + 0.3);
+    });
+  });
 });
+
