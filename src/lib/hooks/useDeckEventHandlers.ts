@@ -1,9 +1,10 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { hasRealSong, Song, SILENT_AUDIO_DATA_URL, type SetActiveDeckOptions } from './useDualDeckAudio';
 import type { QueryClient } from '@tanstack/react-query';
+import { AutoAdvanceBreaker, positionFitsSong } from './deck-end-guard';
 
 export interface UseDeckEventHandlersOptions {
   deckARef: React.RefObject<HTMLAudioElement | null>;
@@ -80,6 +81,8 @@ export function useDeckEventHandlers({
   queryClient,
   recordListeningHistory,
 }: UseDeckEventHandlersOptions): void {
+  const autoAdvanceBreakerRef = useRef(new AutoAdvanceBreaker());
+
   useEffect(() => {
     const deckA = deckARef.current;
     const deckB = deckBRef.current;
@@ -140,7 +143,10 @@ export function useDeckEventHandlers({
         ? deck.duration
         : (storeDuration > 0 ? storeDuration : 0);
 
-      if (effectiveDuration > 0 && currentSong) {
+      // A position far past the song's length is left over from another stream (iOS keeps the old
+      // position while a new src loads): it says nothing about this song, so don't scrobble,
+      // crossfade or advance on it.
+      if (effectiveDuration > 0 && currentSong && positionFitsSong(deck.currentTime, effectiveDuration)) {
         const playedPercentage = (deck.currentTime / effectiveDuration) * 100;
         const scrobbleThreshold = usePreferencesStore.getState().preferences.playbackSettings.scrobbleThreshold ?? 50;
         if (playedPercentage >= scrobbleThreshold && !scrobbleThresholdReachedRef.current) {
@@ -188,6 +194,10 @@ export function useDeckEventHandlers({
         // but we have metadata duration, detect end-of-song and advance manually.
         // The browser won't fire 'ended' when duration is Infinity.
         if (!isFinite(deck.duration) && timeRemaining <= 0.5 && !crossfadeInProgressRef.current) {
+          if (!autoAdvanceBreakerRef.current.allow()) {
+            console.warn(`⏭️ [INFINITY] Too many automatic skips in a row — not advancing past ${effectiveDuration.toFixed(1)}s`);
+            return;
+          }
           console.log(`⏭️ [INFINITY] Song reached metadata duration (${effectiveDuration.toFixed(1)}s) with Infinity audio duration — triggering end-of-song`);
           deck.pause();
           nextSong();
