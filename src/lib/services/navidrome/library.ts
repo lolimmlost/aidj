@@ -440,7 +440,7 @@ export async function getLibrarySummary(): Promise<LibrarySummary> {
 /** The newest songs in the library (by when Navidrome first saw the file), newest first. */
 export async function getRecentlyAddedSongs(limit: number = 100): Promise<Song[]> {
   try {
-    const data = await apiFetch(`/api/song?_sort=createdAt&_order=DESC&_start=0&_end=${limit}`) as RawSong[];
+    const data = await apiFetch(`/api/song?_sort=createdAt&_order=DESC&missing=false&_start=0&_end=${limit}`) as RawSong[];
     return data.map((song) => ({ ...song, url: `/api/navidrome/stream/${song.id}` })) as Song[];
   } catch (error) {
     throw new ServiceError('NAVIDROME_API_ERROR', `Failed to fetch recently added songs: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -452,7 +452,7 @@ export type RecentAlbum = Album & { albumArtist?: string; artist?: string; songC
 /** The newest albums in the library, newest first. */
 export async function getRecentlyAddedAlbums(limit: number = 20): Promise<RecentAlbum[]> {
   try {
-    const data = await apiFetch(`/api/album?_sort=recently_added&_order=DESC&_start=0&_end=${limit}`) as RecentAlbum[];
+    const data = await apiFetch(`/api/album?_sort=recently_added&_order=DESC&missing=false&_start=0&_end=${limit}`) as RecentAlbum[];
     return data || [];
   } catch (error) {
     throw new ServiceError('NAVIDROME_API_ERROR', `Failed to fetch recently added albums: ${error instanceof Error ? error.message : 'Unknown error'}`);
