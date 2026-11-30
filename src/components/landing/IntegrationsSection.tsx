@@ -1,62 +1,51 @@
 import { Music, Database, Radio, Download, Youtube, Brain, type LucideIcon } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/utils';
+import { SectionHead } from './SectionHead';
 
 interface Integration {
   name: string;
   description: string;
   icon: LucideIcon;
   required: boolean;
-  color: string;
+  tint: string;
 }
 
 const integrations: Integration[] = [
-  { name: 'Navidrome', description: 'Music library & streaming', icon: Music, required: true, color: 'bg-cyan-500/20 text-cyan-500' },
-  { name: 'PostgreSQL', description: 'Application database', icon: Database, required: true, color: 'bg-violet-500/20 text-violet-500' },
-  { name: 'Last.fm', description: 'Scrobbling & similar tracks', icon: Radio, required: false, color: 'bg-pink-500/20 text-pink-500' },
-  { name: 'Lidarr', description: 'Music acquisition', icon: Download, required: false, color: 'bg-emerald-500/20 text-emerald-500' },
-  { name: 'MeTube', description: 'YouTube audio downloads', icon: Youtube, required: false, color: 'bg-amber-500/20 text-amber-500' },
-  { name: 'Ollama / LLM', description: 'AI DJ recommendations', icon: Brain, required: false, color: 'bg-violet-500/20 text-violet-500' },
+  { name: 'Navidrome', description: 'Music library & streaming', icon: Music, required: true, tint: 'oklch(0.72 0.13 205)' },
+  { name: 'PostgreSQL', description: 'Application database', icon: Database, required: true, tint: 'oklch(0.62 0.22 290)' },
+  { name: 'Last.fm', description: 'Scrobbling & similar tracks', icon: Radio, required: false, tint: 'oklch(0.68 0.2 350)' },
+  { name: 'Lidarr', description: 'Music acquisition', icon: Download, required: false, tint: 'oklch(0.72 0.16 160)' },
+  { name: 'MeTube', description: 'YouTube audio downloads', icon: Youtube, required: false, tint: 'oklch(0.78 0.15 75)' },
+  { name: 'Ollama / LLM', description: 'AI DJ recommendations', icon: Brain, required: false, tint: 'oklch(0.62 0.22 290)' },
 ];
 
 export default function IntegrationsSection() {
   return (
-    <section className="relative py-24 sm:py-32 px-4 bg-background">
-      <div className="relative z-10 max-w-5xl mx-auto">
-        <div className="text-center mb-16">
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">
-            Seamless connections
-          </p>
-          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight">
-            Plays well with{' '}
-            <span className="text-gradient-brand">others</span>
-          </h2>
-        </div>
+    <section className="relative px-4 py-20 sm:py-28">
+      <div className="mx-auto max-w-5xl">
+        <SectionHead eyebrow="Seamless connections" title="Plays well with" accent="others" />
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 stagger-children">
-          {integrations.map((integration) => {
-            const Icon = integration.icon;
-            return (
-              <div key={integration.name} className="integration-card">
-                <div className="flex items-start justify-between mb-4">
-                  <div
-                    className={`w-10 h-10 rounded-xl ${integration.color} flex items-center justify-center`}
-                  >
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <Badge
-                    variant={integration.required ? 'default' : 'secondary'}
-                    className="text-xs"
-                  >
-                    {integration.required ? 'Required' : 'Optional'}
-                  </Badge>
-                </div>
-                <h3 className="font-semibold mb-1">{integration.name}</h3>
-                <p className="text-sm text-muted-foreground">
-                  {integration.description}
-                </p>
-              </div>
-            );
-          })}
+        <div className="grid grid-cols-1 gap-3 stagger-children sm:grid-cols-2 lg:grid-cols-3 lg:gap-4">
+          {integrations.map(({ name, description, icon: Icon, required, tint }) => (
+            <div key={name} className="glass-surface flex items-center gap-4 rounded-[20px] p-4 sm:p-5">
+              <span className="glass-flat grid size-11 shrink-0 place-items-center rounded-xl" style={{ color: tint }}>
+                <Icon className="size-[22px]" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[15px] font-semibold">{name}</span>
+                <span className="block text-[13px] leading-snug text-muted-foreground">{description}</span>
+              </span>
+              {/* chip: required = solid pill, optional = glass (the glass chip rule) */}
+              <span
+                className={cn(
+                  'shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold',
+                  required ? 'bg-foreground text-background' : 'glass-flat text-muted-foreground',
+                )}
+              >
+                {required ? 'Required' : 'Optional'}
+              </span>
+            </div>
+          ))}
         </div>
       </div>
     </section>
