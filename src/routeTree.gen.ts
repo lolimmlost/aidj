@@ -49,6 +49,7 @@ import { Route as LibrarySearchRouteImport } from './routes/library/search'
 import { Route as MusicIdentityIndexRouteImport } from './routes/music-identity/index'
 import { Route as PlaylistsIndexRouteImport } from './routes/playlists/index'
 import { Route as PlaylistsIdRouteImport } from './routes/playlists/$id'
+import { Route as PlaylistsRecentRouteImport } from './routes/playlists/recent'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as TasksIndexRouteImport } from './routes/tasks/index'
 import { Route as ApiAdminStatsRouteImport } from './routes/api/admin/stats'
@@ -410,6 +411,11 @@ const PlaylistsIndexRoute = PlaylistsIndexRouteImport.update({
 const PlaylistsIdRoute = PlaylistsIdRouteImport.update({
   id: '/playlists/$id',
   path: '/playlists/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PlaylistsRecentRoute = PlaylistsRecentRouteImport.update({
+  id: '/playlists/recent',
+  path: '/playlists/recent',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsIndexRoute = SettingsIndexRouteImport.update({
@@ -1317,6 +1323,7 @@ export interface FileRoutesByFullPath {
   '/library/artists': typeof LibraryArtistsRouteWithChildren
   '/library/search': typeof LibrarySearchRoute
   '/playlists/$id': typeof PlaylistsIdRoute
+  '/playlists/recent': typeof PlaylistsRecentRoute
   '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
   '/dj/': typeof DjIndexRoute
@@ -1518,6 +1525,7 @@ export interface FileRoutesByTo {
   '/downloads/youtube': typeof DownloadsYoutubeRoute
   '/library/search': typeof LibrarySearchRoute
   '/playlists/$id': typeof PlaylistsIdRoute
+  '/playlists/recent': typeof PlaylistsRecentRoute
   '/admin': typeof AdminIndexRoute
   '/dashboard': typeof DashboardIndexRoute
   '/dj': typeof DjIndexRoute
@@ -1723,6 +1731,7 @@ export interface FileRoutesById {
   '/library/artists': typeof LibraryArtistsRouteWithChildren
   '/library/search': typeof LibrarySearchRoute
   '/playlists/$id': typeof PlaylistsIdRoute
+  '/playlists/recent': typeof PlaylistsRecentRoute
   '/admin/': typeof AdminIndexRoute
   '/dashboard/': typeof DashboardIndexRoute
   '/dj/': typeof DjIndexRoute
@@ -1928,6 +1937,7 @@ export interface FileRouteTypes {
     | '/library/artists'
     | '/library/search'
     | '/playlists/$id'
+    | '/playlists/recent'
     | '/admin/'
     | '/dashboard/'
     | '/dj/'
@@ -2129,6 +2139,7 @@ export interface FileRouteTypes {
     | '/downloads/youtube'
     | '/library/search'
     | '/playlists/$id'
+    | '/playlists/recent'
     | '/admin'
     | '/dashboard'
     | '/dj'
@@ -2333,6 +2344,7 @@ export interface FileRouteTypes {
     | '/library/artists'
     | '/library/search'
     | '/playlists/$id'
+    | '/playlists/recent'
     | '/admin/'
     | '/dashboard/'
     | '/dj/'
@@ -2526,6 +2538,7 @@ export interface RootRouteChildren {
   LibraryArtistsRoute: typeof LibraryArtistsRouteWithChildren
   LibrarySearchRoute: typeof LibrarySearchRoute
   PlaylistsIdRoute: typeof PlaylistsIdRoute
+  PlaylistsRecentRoute: typeof PlaylistsRecentRoute
   AdminIndexRoute: typeof AdminIndexRoute
   DjIndexRoute: typeof DjIndexRoute
   DownloadsIndexRoute: typeof DownloadsIndexRoute
@@ -2950,6 +2963,13 @@ declare module '@tanstack/react-router' {
       path: '/playlists/$id'
       fullPath: '/playlists/$id'
       preLoaderRoute: typeof PlaylistsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/playlists/recent': {
+      id: '/playlists/recent'
+      path: '/playlists/recent'
+      fullPath: '/playlists/recent'
+      preLoaderRoute: typeof PlaylistsRecentRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings/': {
@@ -4292,6 +4312,7 @@ const rootRouteChildren: RootRouteChildren = {
   LibraryArtistsRoute: LibraryArtistsRouteWithChildren,
   LibrarySearchRoute: LibrarySearchRoute,
   PlaylistsIdRoute: PlaylistsIdRoute,
+  PlaylistsRecentRoute: PlaylistsRecentRoute,
   AdminIndexRoute: AdminIndexRoute,
   DjIndexRoute: DjIndexRoute,
   DownloadsIndexRoute: DownloadsIndexRoute,
