@@ -5,7 +5,7 @@
  * A pin is 'liked' (Liked Songs), 'recent' (Recently Added, a playlist-like page of the newest
  * songs), or 'pl:<id>' (one of your playlists).
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 export type PinKey = 'liked' | 'recent' | `pl:${string}`;
 
@@ -52,22 +52,46 @@ export function movePin(pins: PinKey[], key: PinKey, by: -1 | 1): PinKey[] {
   return next;
 }
 
-/** Pins for a page: read after mount (so the server render matches), saved on every change. */
-export function useLibraryPins() {
-  const [pins, setPins] = useState<PinKey[]>(DEFAULT_PINS);
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- one read after mount
-  useEffect(() => setPins(readPins()), []);
-  const update = useCallback((fn: (p: PinKey[]) => PinKey[]) => {
-    setPins((p) => {
-      const next = fn(p);
-      if (next !== p) writePins(next);
-      return next;
-    });
-  }, []);
-  return {
-    pins,
-    toggle: useCallback((key: PinKey) => update((p) => togglePin(p, key)), [update]),
-    move: useCallback((key: PinKey, by: -1 | 1) => update((p) => movePin(p, key, by)), [update]),
-    full: pins.length >= MAX_PINS,
+// One store for every component showing pins (Home and Library, the tiles and the ⋯ menus), so a
+// pin made in one place shows everywhere at once. Read from localStorage on first use in the browser.
+let current: PinKey[] | null = null;
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((l) => l());
+function snapshot(): PinKey[] {
+  if (current === null) current = readPins();
+  return current;
+}
+// another tab changed them
+const onStorage = (e: StorageEvent) => {
+  if (e.key !== PINS_KEY) return;
+  current = readPins();
+  emit();
+};
+function subscribe(l: () => void) {
+  listeners.add(l);
+  if (listeners.size === 1) window.addEventListener('storage', onStorage);
+  return () => {
+    listeners.delete(l);
+    if (listeners.size === 0) window.removeEventListener('storage', onStorage);
   };
+}
+function setPins(next: PinKey[]) {
+  if (next === current) return;
+  current = next;
+  writePins(next);
+  emit();
+}
+const serverSnapshot = () => DEFAULT_PINS;
+
+/** The pins, shared by every caller; the server render uses the defaults. */
+export function useLibraryPins() {
+  const pins = useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+  const toggle = useCallback((key: PinKey) => setPins(togglePin(snapshot(), key)), []);
+  const move = useCallback((key: PinKey, by: -1 | 1) => setPins(movePin(snapshot(), key, by)), []);
+  return { pins, toggle, move, full: pins.length >= MAX_PINS };
+}
+
+/** Tests only: forget the cached pins. */
+export function resetPinsForTest() {
+  current = null;
 }
