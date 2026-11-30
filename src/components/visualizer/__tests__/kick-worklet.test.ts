@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BandTracker } from '../bands';
 // The worklet module also runs in Node: registerProcessor is undefined here, KickDetector is exported
-// @ts-expect-error plain JS served from public/
 import { KickDetector } from '../../../../public/visualizer/kick-worklet.js';
 
 const SR = 48000;

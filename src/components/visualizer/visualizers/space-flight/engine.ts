@@ -124,6 +124,8 @@ export class SpaceFlightEngine {
   pump = 0;
   shake = 0;
   flash = 0;
+  /** Settings → Low motion: a slow drift instead of flight; no pump, shake, flash, rings or bursts. */
+  lowMotion = false;
   travel = 0;
   kickCount = 0;
   voxWave = 0;
@@ -196,8 +198,10 @@ export class SpaceFlightEngine {
       this.pump = 1;
       this.kickPush = 1;
       this.shake = Math.max(this.shake, 0.45);
-      this.rings.push({ r: 3, life: 1 });
-      if (this.rings.length > 6) this.rings.shift();
+      if (!this.lowMotion) {
+        this.rings.push({ r: 3, life: 1 });
+        if (this.rings.length > 6) this.rings.shift();
+      }
     }
     if (snare?.onset) {
       this.flash = 1;
@@ -205,8 +209,8 @@ export class SpaceFlightEngine {
       this.comets.push({
         x: fromLeft ? -10 : this.W + 10,
         y: this.rnd() * this.H * 0.6,
-        vx: (fromLeft ? 1 : -1) * (170 + this.rnd() * 90),
-        vy: 40 + this.rnd() * 50,
+        vx: (fromLeft ? 1 : -1) * (170 + this.rnd() * 90) * (this.lowMotion ? 0.3 : 1),
+        vy: (40 + this.rnd() * 50) * (this.lowMotion ? 0.3 : 1),
         life: 1.2,
       });
       if (this.comets.length > 4) this.comets.shift();
@@ -220,7 +224,14 @@ export class SpaceFlightEngine {
     this.boost *= Math.exp(-step / 0.9);
     this.shake *= Math.exp(-step / 0.09);
     this.flash *= Math.exp(-step / 0.14);
-    this.speed = 0.22 + this.sub * 0.9 + this.kickPush * 0.7 + this.boost * 2.6;
+    if (this.lowMotion) {
+      this.pump = 0;
+      this.shake = 0;
+      this.flash = 0;
+      this.kickPush = 0;
+      this.boost = 0;
+    }
+    this.speed = this.lowMotion ? 0.05 + this.sub * 0.06 : 0.22 + this.sub * 0.9 + this.kickPush * 0.7 + this.boost * 2.6;
     this.travel += this.speed * step;
     const st = this.steer;
     st.x += (st.tx - st.x) * Math.min(1, step * 3);
