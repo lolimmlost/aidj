@@ -26,8 +26,9 @@ export {
   getAlbums, getAlbumDetail,
   getSongs, getSongsByArtist, getSongsByIds, getSongsGlobal, getRandomSongs, getTopSongs,
   search, resolveSongByArtistTitle,
-  getLibrarySummary,
+  getLibrarySummary, getRecentlyAddedSongs, getRecentlyAddedAlbums,
 } from './library';
+export type { RecentAlbum } from './library';
 
 // User features (star, scrobble)
 export {
