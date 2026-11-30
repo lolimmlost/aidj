@@ -36,6 +36,8 @@ export interface VisualizerContext {
   deltaTime: number;
   time: number;
   quality: QualityLevel;
+  /** Settings → Low motion (or the system's Reduce Motion): scenes hold the camera still. */
+  lowMotion?: boolean;
 }
 
 export interface ColorTheme {

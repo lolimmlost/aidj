@@ -92,6 +92,8 @@ export class RooftopEngine {
   acHit = [9, 9];
   puffs: Puff[] = [];
   pump = 0;
+  /** Settings → Low motion: the view doesn't pump (characters still react). */
+  lowMotion = false;
   bassS = 0;
   sub = 0;
   vox = 0;
@@ -467,7 +469,7 @@ export class RooftopEngine {
   paint(ctx: CanvasRenderingContext2D, width: number, height: number) {
     if (!this.art) return;
     const { s, dx, dy, dw, dh } = RooftopEngine.cover(width, height);
-    const z = 1 + this.pump * 0.022;
+    const z = 1 + (this.lowMotion ? 0 : this.pump * 0.022);
     const fx = width / 2;
     const fy = dy + FOCUS_Y * s;
     ctx.save();

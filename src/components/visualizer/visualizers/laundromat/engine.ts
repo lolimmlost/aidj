@@ -87,6 +87,8 @@ export class LaundromatEngine {
   lightT = 9;
   lightNext = 6;
   pump = 0;
+  /** Settings → Low motion: the view doesn't pump (characters still react). */
+  lowMotion = false;
   time = 0;
 
   private rnd: () => number;
@@ -260,7 +262,8 @@ export class LaundromatEngine {
     // tubes (hats): bright flash, off, dim, back on
     let dark = 0;
     TUBES.forEach(([x, y], i) => {
-      const t = this.tubeT[i];
+      // low motion: the tubes stay lit (no flicker / dark flash)
+      const t = this.lowMotion ? 1 : this.tubeT[i];
       if (t < 0.05) this.frame('flicker', 0, x - 4, y - 4);
       else if (t < 0.1) {
         this.frame('tube', 2, x, y);
@@ -289,7 +292,7 @@ export class LaundromatEngine {
   paint(ctx: CanvasRenderingContext2D, width: number, height: number) {
     if (!this.art) return;
     const { s, dx, dy, dw, dh } = LaundromatEngine.cover(width, height);
-    const z = 1 + this.pump * 0.025;
+    const z = 1 + (this.lowMotion ? 0 : this.pump * 0.025);
     const fx = width / 2;
     const fy = dy + FOCUS_Y * s;
     ctx.save();

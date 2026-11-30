@@ -91,6 +91,8 @@ export class SeasideEngine {
   rockHit = [9, 9, 9];
   spray: Drop[] = [];
   pump = 0;
+  /** Settings → Low motion: the view doesn't pump (characters still react). */
+  lowMotion = false;
   sub = 0;
   swell = 0; // wave phase
   bassS = 0;
@@ -503,7 +505,7 @@ export class SeasideEngine {
   paint(ctx: CanvasRenderingContext2D, width: number, height: number) {
     if (!this.art) return;
     const { s, dx, dy, dw, dh } = SeasideEngine.cover(width, height);
-    const z = 1 + this.pump * 0.022;
+    const z = 1 + (this.lowMotion ? 0 : this.pump * 0.022);
     const fx = width / 2;
     const fy = dy + FOCUS_Y * s;
     ctx.save();

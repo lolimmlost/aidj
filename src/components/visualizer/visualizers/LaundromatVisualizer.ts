@@ -18,6 +18,7 @@ export const LaundromatVisualizer: Visualizer = {
     const bands = ctx.audioData.bands;
     // the bass line: the kick band's level (60–130 Hz) carries it between kicks
     const bass = bands?.find((b) => b.id === 'kick')?.level ?? ctx.audioData.bass;
+    engine.lowMotion = !!ctx.lowMotion;
     engine.simulate({ bands, bass, dt: ctx.deltaTime, time: ctx.time });
     if (engine.draw()) engine.paint(ctx.ctx, ctx.width, ctx.height);
     else {

@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { GlassSheet } from '@/components/glass/GlassSheet';
 import { useIsPhone } from '@/lib/hooks/useIsPhone';
+import { useLowMotion } from '@/lib/hooks/useLowMotion';
 import { useAudioAnalyzer } from '@/components/visualizer/useAudioAnalyzer';
 import { visualizers, getNextVisualizer, getPreviousVisualizer } from '@/components/visualizer/visualizers';
 import {
@@ -216,6 +217,10 @@ function VisualizerModeImpl({ analyserNode, expanded = false, glass = false }: V
   /* eslint-disable react-hooks/immutability */
   useEffect(() => { fpsLimitRef.current = settings.fpsLimit; }, [settings.fpsLimit]);
   useEffect(() => { qualityRef.current = settings.quality === 'auto' ? getQualityLevel() : settings.quality; }, [settings.quality]);
+  // Low motion stills the scenes' camera (pump, shake, flashes); read per frame
+  const lowMotion = useLowMotion();
+  const lowMotionRef = useRef(lowMotion);
+  useEffect(() => { lowMotionRef.current = lowMotion; }, [lowMotion]);
   /* eslint-enable react-hooks/immutability */
 
 
@@ -295,6 +300,7 @@ function VisualizerModeImpl({ analyserNode, expanded = false, glass = false }: V
       vizCtx.deltaTime = deltaTime;
       vizCtx.time = time;
       vizCtx.quality = qualityRef.current;
+      vizCtx.lowMotion = lowMotionRef.current;
     }
 
     currentVisualizerRef.current.render(vizCtxRef.current);
