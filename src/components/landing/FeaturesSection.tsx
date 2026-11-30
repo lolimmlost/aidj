@@ -1,10 +1,12 @@
 import { Brain, Disc3, BarChart3, Layers, Sparkles, Shield, type LucideIcon } from 'lucide-react';
+import { SectionHead } from './SectionHead';
 
 interface Feature {
   icon: LucideIcon;
   title: string;
   description: string;
-  colorClass: string;
+  /** icon colour and the tint glowing in the card's corner */
+  tint: string;
 }
 
 const features: Feature[] = [
@@ -13,80 +15,62 @@ const features: Feature[] = [
     title: 'AI DJ Engine',
     description:
       'Multi-provider LLM support with compound scoring. Play history, similarity, genre matching, and artist fatigue all factor into every recommendation.',
-    colorClass: 'from-violet-500/20 to-pink-500/20 text-violet-500',
+    tint: 'oklch(0.62 0.22 290)',
   },
   {
     icon: Disc3,
     title: 'Dual-Deck Crossfade',
     description:
       'Gapless transitions between tracks with a real crossfade engine. 10 built-in audio visualizers from bars to particle starfields.',
-    colorClass: 'from-cyan-500/20 to-violet-500/20 text-cyan-500',
+    tint: 'oklch(0.72 0.13 205)',
   },
   {
     icon: BarChart3,
     title: 'Music Identity',
     description:
       'Spotify Wrapped-style analytics on demand. Listening patterns, mood profiles, decade breakdowns, and shareable identity cards.',
-    colorClass: 'from-pink-500/20 to-violet-500/20 text-pink-500',
+    tint: 'oklch(0.68 0.2 350)',
   },
   {
     icon: Layers,
     title: 'Smart Playlists',
     description:
       'Rule-based smart playlists, drag-and-drop editing, collaborative playlists with real-time suggestions, and Navidrome two-way sync.',
-    colorClass: 'from-emerald-500/20 to-cyan-500/20 text-emerald-500',
+    tint: 'oklch(0.72 0.16 160)',
   },
   {
     icon: Sparkles,
     title: 'Discovery Feed',
     description:
       'Background discovery finds new music while you listen. Accept, skip, or save — the engine learns your taste with every interaction.',
-    colorClass: 'from-amber-500/20 to-pink-500/20 text-amber-500',
+    tint: 'oklch(0.78 0.15 75)',
   },
   {
     icon: Shield,
     title: 'Self-Hosted & Private',
     description:
       'Your Navidrome library, your PostgreSQL database, your local AI. No data leaves your network unless you choose to connect Last.fm.',
-    colorClass: 'from-violet-500/20 to-cyan-500/20 text-violet-500',
+    tint: 'oklch(0.62 0.22 290)',
   },
 ];
 
 export default function FeaturesSection() {
   return (
-    <section className="relative py-24 sm:py-32 px-4 bg-background">
-      <div className="absolute inset-0 bg-gradient-to-b from-transparent via-card/20 to-transparent pointer-events-none" />
+    <section id="features" className="relative scroll-mt-8 px-4 py-20 sm:py-28">
+      <div className="mx-auto max-w-6xl">
+        <SectionHead eyebrow="A complete music platform, not just a player" title="Everything your music" accent="deserves" />
 
-      <div className="relative z-10 max-w-6xl mx-auto">
-        <div className="text-center mb-16">
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">
-            A complete music platform, not just a player
-          </p>
-          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight">
-            Everything your music{' '}
-            <span className="text-gradient-brand">deserves</span>
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 stagger-children">
-          {features.map((feature) => {
-            const Icon = feature.icon;
-            return (
-              <div key={feature.title} className="interactive-card group">
-                <div
-                  className={`w-12 h-12 rounded-xl bg-gradient-to-br ${feature.colorClass} flex items-center justify-center mb-4`}
-                >
-                  <Icon className="w-6 h-6" />
-                </div>
-                <h3 className="text-lg font-semibold mb-2 tracking-tight">
-                  {feature.title}
-                </h3>
-                <p className="text-sm text-muted-foreground leading-relaxed">
-                  {feature.description}
-                </p>
-              </div>
-            );
-          })}
+        <div className="grid grid-cols-1 gap-3 stagger-children md:grid-cols-2 md:gap-4 lg:grid-cols-3">
+          {features.map(({ icon: Icon, title, description, tint }) => (
+            <div key={title} className="glass-surface relative overflow-hidden rounded-[20px] p-5 sm:p-6">
+              <div aria-hidden className="pointer-events-none absolute -right-10 -top-10 size-32 rounded-full opacity-30 blur-2xl" style={{ background: tint }} />
+              <span className="glass-flat relative mb-4 grid size-11 place-items-center rounded-xl" style={{ color: tint }}>
+                <Icon className="size-[22px]" />
+              </span>
+              <h3 className="relative mb-1.5 font-display text-[17px] font-bold tracking-[-0.01em]">{title}</h3>
+              <p className="relative text-sm leading-relaxed text-muted-foreground">{description}</p>
+            </div>
+          ))}
         </div>
       </div>
     </section>
