@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, ChevronLeft, ChevronRight, Settings, Type } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { useLowMotion } from '@/lib/hooks/useLowMotion';
 import { useAudioAnalyzer } from './useAudioAnalyzer';
 import { visualizers, getNextVisualizer, getPreviousVisualizer } from './visualizers';
 import { COLOR_THEMES, DEFAULT_SETTINGS, type Visualizer, type ColorTheme, type VisualizerSettings, type VisualizerContext } from './types';
@@ -222,6 +223,10 @@ export function VisualizerModal({ isOpen, onClose, analyserNode }: VisualizerMod
   /* eslint-disable react-hooks/immutability */
   useEffect(() => { fpsLimitRef.current = settings.fpsLimit; }, [settings.fpsLimit]);
   useEffect(() => { qualityRef.current = settings.quality === 'auto' ? getQualityLevel() : settings.quality; }, [settings.quality]);
+  // Low motion stills the scenes' camera (pump, shake, flashes); read per frame
+  const lowMotion = useLowMotion();
+  const lowMotionRef = useRef(lowMotion);
+  useEffect(() => { lowMotionRef.current = lowMotion; }, [lowMotion]);
   /* eslint-enable react-hooks/immutability */
 
   // Animation loop - stable callback, no dependencies
@@ -308,6 +313,7 @@ export function VisualizerModal({ isOpen, onClose, analyserNode }: VisualizerMod
       vizCtx.deltaTime = deltaTime;
       vizCtx.time = time;
       vizCtx.quality = qualityRef.current;
+      vizCtx.lowMotion = lowMotionRef.current;
     }
 
     // Render current visualizer
