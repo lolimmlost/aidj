@@ -2,11 +2,14 @@ import { lazy, memo, Suspense, useEffect, useMemo, useState, type ComponentType,
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import {
-  ArrowUpDown, Check, Download, Heart, LayoutGrid, List, ListMusic, ListPlus, Loader2, MoreHorizontal,
-  Play, Plus, RefreshCw, Search, Shuffle, Sparkles, Trash2, Upload, WifiOff, X, AudioWaveform,
+  ArrowDown, ArrowUp, ArrowUpDown, Check, Clock, Download, Heart, LayoutGrid, List, ListMusic, ListPlus, Loader2,
+  MoreHorizontal, Pin, PinOff, Play, Plus, RefreshCw, Search, Shuffle, Sparkles, Trash2, Upload, WifiOff, X, AudioWaveform,
 } from 'lucide-react';
 import { GlassColumn, GlassPage } from '@/components/glass/GlassPage';
 import { GlassSheet, SheetLabel, SheetRow } from '@/components/glass/GlassSheet';
+import { GlassAlbums, GlassSectionHead, type GlassAlbum } from '@/components/glass/rows';
+import { getRecentlyAddedAlbums } from '@/lib/services/navidrome';
+import { MAX_PINS, playlistPin, useLibraryPins, type PinKey } from '@/lib/library/pins';
 import { getCoverArtUrl } from '@/components/ui/album-art';
 import { useAudioStore } from '@/lib/stores/audio';
 import { toast } from '@/lib/toast';
@@ -153,6 +156,34 @@ const PlaylistRow = memo(function PlaylistRow({ p, onMore }: { p: Playlist; onMo
   );
 });
 
+/** Recently Added's cover: a clock on a teal wash (it has no collage). */
+function RecentCover({ className, iconClass = 'size-6' }: { className?: string; iconClass?: string }) {
+  return (
+    <span className={cn('grid shrink-0 place-items-center bg-[linear-gradient(135deg,oklch(0.55_0.16_165),oklch(0.45_0.2_250))] text-white', className)}>
+      <Clock className={iconClass} />
+    </span>
+  );
+}
+
+/** A pin resolved for display: Recently Added, or a playlist (Liked Songs included). */
+type PinItem = { key: PinKey; recent: true; name: string } | { key: PinKey; recent?: false; p: Playlist; name: string };
+
+/** Pinned: a compact two-up tile, like Home's "Jump back in". */
+function PinTile({ item }: { item: PinItem }) {
+  const cls = 'glass-surface flex h-[54px] min-w-0 items-center gap-2.5 overflow-hidden rounded-[14px] pr-2.5 text-foreground [-webkit-tap-highlight-color:transparent]';
+  return item.recent ? (
+    <Link to="/playlists/recent" className={cls}>
+      <RecentCover className="size-[54px]" iconClass="size-5" />
+      <span className="line-clamp-2 text-[13px] font-semibold leading-[1.2]">{item.name}</span>
+    </Link>
+  ) : (
+    <Link to="/playlists/$id" params={{ id: item.p.id }} className={cls}>
+      <Cover p={item.p} className="size-[54px]" iconClass="size-5" />
+      <span className="line-clamp-2 text-[13px] font-semibold leading-[1.2]">{item.name}</span>
+    </Link>
+  );
+}
+
 const PlaylistTile = memo(function PlaylistTile({ p }: { p: Playlist }) {
   return (
     <Link to="/playlists/$id" params={{ id: p.id }} className="block min-w-0 [-webkit-tap-highlight-color:transparent]">
@@ -164,9 +195,10 @@ const PlaylistTile = memo(function PlaylistTile({ p }: { p: Playlist }) {
 });
 
 /**
- * Glass UI (phones): My Playlists as a library — Liked Songs pinned, filter
- * chips by kind, sort + list/grid, each row's ⋯ opens one action sheet, and
- * "+" holds everything that makes a playlist (new, smart, import, sync).
+ * Glass UI: My Playlists as a library — pinned tiles up top (Liked Songs and Recently Added by
+ * default; any playlist from its ⋯, reordered in the Pinned sheet), the newest albums as a strip,
+ * filter chips by kind, sort + list/grid, each row's ⋯ opens one action sheet, and "+" holds
+ * everything that makes a playlist (new, smart, import, sync).
  */
 export function GlassPlaylistLibrary() {
   const queryClient = useQueryClient();
@@ -184,6 +216,8 @@ export function GlassPlaylistLibrary() {
   const [actionFor, setActionFor] = useState<Playlist | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [exportFor, setExportFor] = useState<Playlist | null>(null);
+  const [pinsOpen, setPinsOpen] = useState(false);
+  const pins = useLibraryPins();
 
   // Prefs live in localStorage, read after mount so hydration matches.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- one read after mount
@@ -212,6 +246,34 @@ export function GlassPlaylistLibrary() {
   const navidromeAvailable = data?.navidromeAvailable ?? true;
 
   const liked = all.find((p) => kindOf(p) === 'liked');
+  const keyOf = (p: Playlist): PinKey => (kindOf(p) === 'liked' ? 'liked' : playlistPin(p.id));
+  const pinnedSet = useMemo(() => new Set(pins.pins), [pins.pins]);
+  // Pins in your order; a pinned playlist that's gone (deleted elsewhere) just doesn't show
+  const pinItems = useMemo(() => {
+    const byId = new Map(all.map((p) => [p.id, p]));
+    const out: PinItem[] = [];
+    for (const key of pins.pins) {
+      if (key === 'recent') out.push({ key, recent: true, name: 'Recently Added' });
+      else {
+        const p = key === 'liked' ? liked : byId.get(key.slice(3));
+        if (p) out.push({ key, p, name: displayName(p) });
+      }
+    }
+    return out;
+  }, [all, liked, pins.pins]);
+
+  // The newest albums, under the pins (the dashboard's old "Recently added" cards)
+  const recentAlbumsQ = useQuery({
+    queryKey: ['recently-added', 'albums'],
+    queryFn: () => getRecentlyAddedAlbums(20),
+    staleTime: 5 * 60 * 1000,
+  });
+  const recentAlbums: GlassAlbum[] = (recentAlbumsQ.data ?? []).slice(0, 12).map((a) => ({
+    id: a.id,
+    name: a.name,
+    artist: a.albumArtist || a.artist || '',
+    artistId: a.artistId,
+  }));
   const counts = useMemo(() => {
     const c: Record<Filter, number> = { all: 0, playlist: 0, smart: 0, set: 0 };
     for (const p of all) {
@@ -228,6 +290,7 @@ export function GlassPlaylistLibrary() {
     let list = all.filter((p) => {
       const k = kindOf(p);
       if (k === 'liked') return false;
+      if (filter === 'all' && !q && pinnedSet.has(playlistPin(p.id))) return false;
       if (filter !== 'all' && k !== filter) return false;
       return !q || p.name.toLowerCase().includes(q);
     });
@@ -240,8 +303,10 @@ export function GlassPlaylistLibrary() {
       list = [...list].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
     }
     return list;
-  }, [all, filter, q, prefs.sort]);
-  const showLiked = !!liked && (filter === 'all' || filter === 'playlist') && (!q || 'liked songs'.includes(q));
+  }, [all, filter, q, prefs.sort, pinnedSet]);
+  const plain = filter === 'all' && !q;
+  const showLiked =
+    !!liked && (filter === 'all' || filter === 'playlist') && (!q || 'liked songs'.includes(q)) && !(plain && pinnedSet.has('liked'));
 
   const sync = useMutation({
     mutationFn: async () => {
@@ -381,6 +446,41 @@ export function GlassPlaylistLibrary() {
               className="min-w-0 flex-1 bg-transparent text-[15px] font-semibold text-foreground outline-none placeholder:text-foreground/70"
             />
           </label>
+        )}
+
+        {plain && pinItems.length > 0 && (
+          <section aria-label="Pinned" className="mt-3">
+            <GlassSectionHead
+              title="Pinned"
+              action={
+                <button type="button" onClick={() => setPinsOpen(true)} className="text-[13px] font-semibold text-primary">
+                  Edit
+                </button>
+              }
+            />
+            <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-2.5">
+              {pinItems.map((item) => <PinTile key={item.key} item={item} />)}
+            </div>
+          </section>
+        )}
+        {plain && pinItems.length === 0 && (
+          <button type="button" onClick={() => setPinsOpen(true)} className="mt-3 flex items-center gap-1.5 text-[13px] font-semibold text-primary">
+            <Pin className="size-4" /> Pin playlists to the top
+          </button>
+        )}
+
+        {plain && recentAlbums.length > 0 && (
+          <section className="mt-5 space-y-2">
+            <GlassSectionHead
+              title="New in your library"
+              action={
+                <Link to="/playlists/recent" className="text-[13px] font-semibold text-primary">
+                  See all
+                </Link>
+              }
+            />
+            <GlassAlbums albums={recentAlbums} layout="strip" onOpen={() => {}} />
+          </section>
         )}
 
         <div role="tablist" aria-label="Show" className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -542,6 +642,29 @@ export function GlassPlaylistLibrary() {
             <SheetRow icon={busyIcon('shuffle', Shuffle)} title="Shuffle" disabled={!!busy} onClick={() => shufflePlay(actionFor)} />
             <SheetRow icon={busyIcon('next', ListPlus)} title="Play next" disabled={!!busy} onClick={() => enqueue(actionFor, 'next')} />
             <SheetRow icon={busyIcon('end', ListMusic)} title="Add to queue" disabled={!!busy} onClick={() => enqueue(actionFor, 'end')} />
+            {pinnedSet.has(keyOf(actionFor)) ? (
+              <SheetRow
+                icon={<PinOff className="size-5" />}
+                title="Unpin"
+                sub="Take it off the top of Library"
+                onClick={() => {
+                  pins.toggle(keyOf(actionFor));
+                  closeActions();
+                }}
+              />
+            ) : (
+              <SheetRow
+                icon={<Pin className="size-5" />}
+                title="Pin to top"
+                sub={pins.full ? `Up to ${MAX_PINS} pins: unpin one first` : 'Keep it at the top of Library'}
+                disabled={pins.full}
+                onClick={() => {
+                  pins.toggle(keyOf(actionFor));
+                  closeActions();
+                  toast.success(`Pinned ${displayName(actionFor)}`);
+                }}
+              />
+            )}
             <SheetRow
               icon={<Download className="size-5" />}
               title="Export"
@@ -564,6 +687,51 @@ export function GlassPlaylistLibrary() {
             )}
           </>
         )}
+      </GlassSheet>
+
+      {/* Pinned: order and unpin; Liked Songs and Recently Added can come back from here */}
+      <GlassSheet open={pinsOpen} onOpenChange={setPinsOpen} title="Pinned" description="Reorder or unpin what sits at the top of Library">
+        {pinItems.length === 0 && <p className="px-2 py-3 text-[13px] text-muted-foreground">Nothing pinned. Pin a playlist from its ⋯ menu, or add one below.</p>}
+        {pinItems.map((item, i) => (
+          <div key={item.key} className="flex min-h-14 items-center gap-2 px-2 py-1">
+            {item.recent ? <RecentCover className="size-10 rounded-xl" iconClass="size-5" /> : <Cover p={item.p} className="size-10 rounded-xl" iconClass="size-5" />}
+            <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{item.name}</span>
+            <button
+              type="button"
+              aria-label={`Move ${item.name} up`}
+              disabled={i === 0}
+              onClick={() => pins.move(item.key, -1)}
+              className="grid size-10 place-items-center rounded-full text-foreground/80 disabled:opacity-30"
+            >
+              <ArrowUp className="size-5" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Move ${item.name} down`}
+              disabled={i === pinItems.length - 1}
+              onClick={() => pins.move(item.key, 1)}
+              className="grid size-10 place-items-center rounded-full text-foreground/80 disabled:opacity-30"
+            >
+              <ArrowDown className="size-5" />
+            </button>
+            <button
+              type="button"
+              aria-label={`Unpin ${item.name}`}
+              onClick={() => pins.toggle(item.key)}
+              className="grid size-10 place-items-center rounded-full text-muted-foreground"
+            >
+              <X className="size-5" />
+            </button>
+          </div>
+        ))}
+        {(!pinnedSet.has('recent') || (liked && !pinnedSet.has('liked'))) && <SheetLabel>ADD</SheetLabel>}
+        {!pinnedSet.has('recent') && (
+          <SheetRow icon={<Clock className="size-5" />} title="Recently Added" sub="The newest songs in your library" disabled={pins.full} onClick={() => pins.toggle('recent')} />
+        )}
+        {liked && !pinnedSet.has('liked') && (
+          <SheetRow icon={<Heart className="size-5" />} title="Liked Songs" disabled={pins.full} onClick={() => pins.toggle('liked')} />
+        )}
+        <p className="px-2 pt-2 text-xs text-muted-foreground">Pin any playlist from its ⋯ menu · up to {MAX_PINS} · saved on this device</p>
       </GlassSheet>
 
       <Suspense fallback={null}>
