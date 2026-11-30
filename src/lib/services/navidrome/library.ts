@@ -139,7 +139,7 @@ export async function getArtistsWithDetails(start: number = 0, limit: number = 1
 
 export async function getAlbums(artistId: string, start: number = 0, limit: number = 50): Promise<Album[]> {
   try {
-    const data = await apiFetch(`/api/album?artist_id=${artistId}&_start=${start}&_end=${start + limit}`) as Album[];
+    const data = await apiFetch(`/api/album?artist_id=${artistId}&missing=false&_start=${start}&_end=${start + limit}`) as Album[];
     return data || [];
   } catch (error) {
     throw new ServiceError('NAVIDROME_API_ERROR', `Failed to fetch albums: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -156,10 +156,15 @@ export async function getAlbumDetail(id: string): Promise<AlbumDetail> {
 }
 
 // --- Song queries ---
+//
+// Lists ask for `missing=false`: Navidrome keeps a song whose file is gone (moved, deleted, a
+// superseded MeTube copy) and flags it `missing`. Queued, it fails to load (MEDIA_ERR_SRC_NOT_SUPPORTED)
+// and a crossfade into it aborts. Lookups by id (getSongsByIds, getAlbumDetail) still return
+// missing songs, so callers that check references can see them.
 
 export async function getSongs(albumId: string, start: number = 0, limit: number = 50): Promise<Song[]> {
   try {
-    const data = await apiFetch(`/api/song?album_id=${albumId}&_start=${start}&_end=${start + limit}`) as RawSong[];
+    const data = await apiFetch(`/api/song?album_id=${albumId}&missing=false&_start=${start}&_end=${start + limit}`) as RawSong[];
     const songs = data.map((song) => ({
       ...song,
       url: `/api/navidrome/stream/${song.id}`,
@@ -172,7 +177,7 @@ export async function getSongs(albumId: string, start: number = 0, limit: number
 
 export async function getSongsByArtist(artistId: string, start: number = 0, limit: number = 100): Promise<Song[]> {
   try {
-    const data = await apiFetch(`/api/song?artist_id=${artistId}&_start=${start}&_end=${start + limit}&_sort=title&_order=ASC`) as RawSong[];
+    const data = await apiFetch(`/api/song?artist_id=${artistId}&missing=false&_start=${start}&_end=${start + limit}&_sort=title&_order=ASC`) as RawSong[];
     const songs = data.map((song) => ({
       ...song,
       url: `/api/navidrome/stream/${song.id}`,
@@ -208,7 +213,7 @@ export async function getSongsByIds(songIds: string[]): Promise<Song[]> {
 
 export async function getSongsGlobal(start: number = 0, limit: number = 50): Promise<Song[]> {
   try {
-    const data = await apiFetch(`/api/song?_start=${start}&_end=${start + limit}`) as RawSong[];
+    const data = await apiFetch(`/api/song?missing=false&_start=${start}&_end=${start + limit}`) as RawSong[];
     const songs = data.map((song) => ({
       ...song,
       url: `/api/navidrome/stream/${song.id}`,
@@ -228,7 +233,7 @@ export async function getSongsGlobal(start: number = 0, limit: number = 50): Pro
  */
 export async function getRandomSongs(count: number = 100): Promise<Song[]> {
   try {
-    const data = await apiFetch(`/api/song?_start=0&_end=${count}&_sort=random&_order=ASC`) as RawSong[];
+    const data = await apiFetch(`/api/song?missing=false&_start=0&_end=${count}&_sort=random&_order=ASC`) as RawSong[];
     const songs = data.map((song) => ({
       ...song,
       url: `/api/navidrome/stream/${song.id}`,
