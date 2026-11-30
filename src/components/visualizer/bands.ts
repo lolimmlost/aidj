@@ -186,6 +186,13 @@ export class BandTracker {
   /** The kick's pulse, once found (see decideKick). */
   private beat = { times: [] as number[], period: 0.5, ref: 0, lastHit: -1e9, lastOnBeat: -1e9, locked: false };
   private sampleRate = 0;
+  /**
+   * Kicks from the sample-level detector (public/visualizer/kick-worklet.js), when it runs. Its
+   * filters and tempo lock catch kicks the 2048-point FFT can't separate from the bass; while it's
+   * on, the FFT kick only reports its level (the scenes' bass).
+   */
+  private external = false;
+  private externalPending = false;
   private tuning: Tuning = defaultTuning();
   readonly states: BandState[] = [];
 
@@ -199,6 +206,21 @@ export class BandTracker {
     const bands = { ...cur.bands };
     for (const id of Object.keys(t.bands ?? {}) as BandId[]) bands[id] = { ...bands[id], ...t.bands![id] };
     this.tuning = { master: clampSens(t.master ?? cur.master), bands };
+  }
+
+  /** Take kick hits from outside (true) or go back to the FFT's own kick (false). */
+  useExternalKick(on: boolean): void {
+    this.external = on;
+    this.externalPending = false;
+  }
+
+  /** An external kick landed since the last frame (only counts while useExternalKick is on). */
+  externalKick(): void {
+    if (this.external) this.externalPending = true;
+  }
+
+  get externalKickOn(): boolean {
+    return this.external;
   }
 
   getTuning(): Tuning {
@@ -285,7 +307,12 @@ export class BandTracker {
     const snare = this.byId.snare;
     // Decide the kick first: the snare's rule looks at it.
     const kickT = this.byId.kick;
-    const kickHit = this.decideKick(kickT, snare, clickJump);
+    let kickHit: boolean;
+    if (this.external) {
+      // the detector has its own gates and lock; the kick's on/off and min gap still apply
+      kickHit = this.externalPending && kickT.sinceHit >= this.tuning.bands.kick.minGap;
+      this.externalPending = false;
+    } else kickHit = this.decideKick(kickT, snare, clickJump);
     const hats = this.byId.hats;
     const kick = this.byId.kick;
     const snareBodyJump = snare.rangeJump[0] ?? 0;

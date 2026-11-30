@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import type { AudioData } from './types';
 import { BandTracker } from './bands';
+import { attachKickWorklet, type KickWorklet } from './kick-worklet-node';
 
 interface UseAudioAnalyzerOptions {
   fftSize?: number;
@@ -56,9 +57,47 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
   const bandWaveRef = useRef<Float32Array<ArrayBuffer> | null>(null);
 
   // The settings' Sensitivity also scales how easily the bands hit (bands.ts tuning, 1 = as tuned)
+  // The sample-level kick detector (kick-worklet-node.ts), while connected; null = FFT kick
+  const kickWorkletRef = useRef<KickWorklet | null>(null);
+  const kickGenRef = useRef(0);
+  const kickSens = () => {
+    const t = bandTrackerRef.current.getTuning();
+    return t.master * t.bands.kick.sensitivity;
+  };
+
   useEffect(() => {
     bandTrackerRef.current.configure({ master: sensitivity });
+    kickWorkletRef.current?.tune(kickSens());
   }, [sensitivity]);
+
+  const stopKickWorklet = useCallback(() => {
+    kickGenRef.current++;
+    kickWorkletRef.current?.detach();
+    kickWorkletRef.current = null;
+    bandTrackerRef.current.useExternalKick(false);
+  }, []);
+
+  const startKickWorklet = useCallback((analyserNode: AnalyserNode) => {
+    stopKickWorklet();
+    const gen = kickGenRef.current;
+    const tracker = bandTrackerRef.current;
+    void attachKickWorklet(
+      analyserNode,
+      (m) => {
+        if (m.kicks.length) tracker.externalKick();
+      },
+      kickSens(),
+      () => gen !== kickGenRef.current,
+    ).then((w) => {
+      if (!w) return;
+      if (gen !== kickGenRef.current) {
+        w.detach();
+        return;
+      }
+      kickWorkletRef.current = w;
+      tracker.useExternalKick(true);
+    });
+  }, [stopKickWorklet]);
   const lastFrameAtRef = useRef(0);
 
   // Reusable buffers to avoid GC pressure
@@ -224,22 +263,24 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
       animationFrameRef.current = null;
     }
 
+    startKickWorklet(analyserNode);
     analyserRef.current = analyserNode;
     setIsActive(true);
 
     // Start analysis loop
     animationFrameRef.current = requestAnimationFrame(analyze);
-  }, [analyze]);
+  }, [analyze, startKickWorklet]);
 
   const disconnect = useCallback(() => {
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
     }
+    stopKickWorklet();
     analyserRef.current = null;
     setIsActive(false);
     setAudioData(DEFAULT_AUDIO_DATA);
-  }, []);
+  }, [stopKickWorklet]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -247,8 +288,9 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
       }
+      stopKickWorklet();
     };
-  }, []);
+  }, [stopKickWorklet]);
 
   return {
     audioData,
