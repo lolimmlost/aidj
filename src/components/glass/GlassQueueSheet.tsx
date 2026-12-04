@@ -1,10 +1,11 @@
-import { memo, type ComponentType } from 'react';
+import { memo, useEffect, useRef, useState, type ComponentType } from 'react';
 import { useBeat } from '@/components/glass/beat-sync';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { DndContext, closestCenter, type DragEndEvent, type SensorDescriptor, type SensorOptions } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { GripVertical, Plus, Radio, RotateCcw, Shuffle, Sparkles, SkipForward, ThumbsDown, ThumbsUp, User, X } from 'lucide-react';
+import { PickFeedback } from '@/components/player/PickFeedback';
+import { GripVertical, MoreHorizontal, Plus, Radio, RotateCcw, Shuffle, Sparkles, SkipForward, ThumbsDown, ThumbsUp, User, X } from 'lucide-react';
 import { getCoverArtUrl } from '@/components/ui/album-art';
 import { AIDJToggle } from '@/components/ai-dj-toggle';
 import { Waveform } from '@/components/glass/Waveform';
@@ -14,6 +15,8 @@ import { cn } from '@/lib/utils';
 import type { Song } from '@/lib/types/song';
 import type { UserQueued } from '@/lib/stores/audio';
 import { queueSourceOf, type QueueSourceInfo } from '@/components/glass/queue-source';
+import { useGlassSongSheet } from '@/components/glass/useGlassSongSheet';
+import { useSongFeedback } from '@/hooks/useSongFeedback';
 
 type Feedback = 'thumbs_up' | 'thumbs_down' | null;
 
@@ -120,6 +123,77 @@ const QueueRow = memo(function QueueRow({ song, sortableId, actualIndex, auto, s
   );
 });
 
+/**
+ * A song already played this session, above Next up: tap to play it again, rate an AI DJ / Autoplay
+ * pick you missed rating while it played, or ⋯ for Add to playlist, Like, Play next, Start radio.
+ */
+const PlayedRow = memo(function PlayedRow({ song, index, auto, src, feedback, onPlay, onFeedback, onMore }: {
+  song: Song;
+  index: number;
+  auto: 'ai' | 'autoplay' | null;
+  src: QueueSourceInfo | null;
+  feedback: Feedback;
+  onPlay: (index: number) => void;
+  onFeedback: RowProps['onFeedback'];
+  onMore: (song: Song) => void;
+}) {
+  const title = song.title || song.name || 'Unknown';
+  const artist = song.artist || 'Unknown artist';
+  const cover = song.albumId ? getCoverArtUrl(song.albumId, 96) : null;
+  const iconBtn = 'grid size-9 shrink-0 place-items-center rounded-full text-muted-foreground [-webkit-tap-highlight-color:transparent] active:bg-foreground/10';
+  return (
+    <div className="my-0.5 flex min-h-[56px] items-center gap-1 rounded-xl pl-2" data-played>
+      <button
+        type="button"
+        onClick={() => onPlay(index)}
+        className="flex min-w-0 flex-1 items-center gap-3 py-1.5 text-left opacity-70 [-webkit-tap-highlight-color:transparent]"
+        aria-label={`Play ${title} by ${artist} again${src ? `, ${src.source === 'you' ? 'added by you' : `from ${src.label}`}` : ''}`}
+      >
+        {cover ? <img src={cover} alt="" loading="lazy" className="size-10 shrink-0 rounded-md bg-muted object-cover" /> : <span className="size-10 shrink-0 rounded-md bg-muted" />}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[14px] font-semibold">{title}</span>
+          <span className="block truncate text-[12.5px] text-muted-foreground">
+            {src && (
+              <span className="mr-1 inline-flex items-center gap-0.5 font-medium" style={{ color: src.color }}>
+                <SourceIcon src={src} /> {src.label} ·
+              </span>
+            )}
+            {artist}
+          </span>
+        </span>
+      </button>
+      {auto && (
+        <>
+          <button
+            type="button"
+            aria-label={feedback === 'thumbs_up' ? 'Marked as a good pick' : 'Good pick'}
+            aria-pressed={feedback === 'thumbs_up'}
+            onClick={() => onFeedback(song.id, title, artist, 'thumbs_up')}
+            className={cn(iconBtn, feedback === 'thumbs_up' && 'text-success')}
+          >
+            <ThumbsUp className={cn('size-4', feedback === 'thumbs_up' && 'fill-current')} />
+          </button>
+          <button
+            type="button"
+            aria-label={feedback === 'thumbs_down' ? 'Marked as a bad suggestion' : 'Bad suggestion'}
+            aria-pressed={feedback === 'thumbs_down'}
+            onClick={() => onFeedback(song.id, title, artist, 'thumbs_down')}
+            className={cn(iconBtn, feedback === 'thumbs_down' && 'text-destructive')}
+          >
+            <ThumbsDown className={cn('size-4', feedback === 'thumbs_down' && 'fill-current')} />
+          </button>
+        </>
+      )}
+      <button type="button" aria-label={`More for ${title}: add to playlist, like, play next`} onClick={() => onMore(song)} className={iconBtn}>
+        <MoreHorizontal className="size-4" />
+      </button>
+    </div>
+  );
+});
+
+/** How many played songs show before "Show earlier". */
+const PLAYED_PAGE = 50;
+
 function SourceIcon({ src }: { src: QueueSourceInfo }) {
   const Icon = src.source === 'you' ? User : src.source === 'radio' ? Radio : Sparkles;
   return <Icon className="size-3" />;
@@ -153,6 +227,8 @@ export interface GlassQueueSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentSong: Song | null;
+  /** songs before the current one this session, oldest first */
+  played?: Song[];
   upcoming: Song[];
   currentSongIndex: number;
   sensors: SensorDescriptor<SensorOptions>[];
@@ -196,6 +272,27 @@ export function GlassQueueSheet(p: GlassQueueSheetProps) {
   const autoCount = p.upcoming.filter((s) => p.aiIds.has(s.id) || p.autoplayIds.has(s.id)).length;
   const sources = { userIds: p.userIds, aiIds: p.aiIds, autoplayIds: p.autoplayIds, radio: p.radio };
   const nowSrc = p.currentSong ? queueSourceOf(p.currentSong.id, sources) : null;
+
+  // Played this session, above Next up (the sheet opens scrolled to Next up; scroll up for history)
+  const played = p.played ?? [];
+  const [playedShown, setPlayedShown] = useState(PLAYED_PAGE);
+  const playedStart = Math.max(0, played.length - playedShown);
+  const playedVisible = played.slice(playedStart);
+  const { data: playedFeedback } = useSongFeedback(p.open ? playedVisible.map((s) => s.id) : []);
+  const songSheet = useGlassSongSheet(playedFeedback?.liked);
+  const nextAnchorRef = useRef<HTMLDivElement>(null);
+  const hasPlayed = played.length > 0;
+  useEffect(() => {
+    if (!p.open || !hasPlayed) return;
+    // after the sheet has laid out: put Next up at the top of the list
+    const raf = requestAnimationFrame(() => {
+      const a = nextAnchorRef.current;
+      let box = a?.parentElement ?? null;
+      while (box && getComputedStyle(box).overflowY !== 'auto') box = box.parentElement;
+      if (a && box) box.scrollTop += a.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [p.open, hasPlayed]);
 
   // Drag zone (head): title row + now-playing card.
   const head = (
@@ -249,6 +346,8 @@ export function GlassQueueSheet(p: GlassQueueSheetProps) {
               <div className="truncate text-[15px] font-semibold text-primary">{p.currentSong.title || p.currentSong.name}</div>
               <div className="truncate text-[13px] text-muted-foreground">{p.currentSong.artist}</div>
             </div>
+            {/* the playing AI DJ / Autoplay pick: rate it now that you can hear it (👎 skips it) */}
+            <PickFeedback song={p.currentSong} tone="theme" iconClass="size-[18px]" className="-mr-2" />
           </div>
           <div className="flex items-center gap-2">
             <span className="w-8 text-right font-mono text-[10px] text-muted-foreground">{fmt(currentTime || 0)}</span>
@@ -277,6 +376,39 @@ export function GlassQueueSheet(p: GlassQueueSheetProps) {
       </div>
 
       <SheetScroll className="mt-1">
+        {hasPlayed && (
+          <section aria-label="Played">
+            <div className="flex items-baseline justify-between pb-1 pt-1">
+              <span className="font-mono text-[10px] tracking-[0.14em] text-muted-foreground">PLAYED · {played.length}</span>
+              {playedStart > 0 && (
+                <button type="button" onClick={() => setPlayedShown((n) => n + PLAYED_PAGE)} className="text-[12px] font-semibold text-primary">
+                  Show earlier ({playedStart})
+                </button>
+              )}
+            </div>
+            {playedVisible.map((song, i) => {
+              const index = playedStart + i;
+              const src = queueSourceOf(song.id, sources);
+              const auto = src?.source === 'autoplay' ? 'autoplay' : src?.source === 'ai' ? 'ai' : null;
+              return (
+                <PlayedRow
+                  key={`played-${song.id}-${index}`}
+                  song={song}
+                  index={index}
+                  auto={auto}
+                  src={src}
+                  feedback={auto ? p.getFeedback(song.id) : null}
+                  onPlay={p.onPlay}
+                  onFeedback={p.onFeedback}
+                  onMore={songSheet.open}
+                />
+              );
+            })}
+            <div ref={nextAnchorRef} className="mb-1 mt-2 flex items-center gap-2 font-mono text-[10px] tracking-[0.14em] text-muted-foreground">
+              <span className="h-px flex-1 bg-foreground/10" /> UP NEXT <span className="h-px flex-1 bg-foreground/10" />
+            </div>
+          </section>
+        )}
         {p.upcoming.length === 0 ? (
           <p className="py-10 text-center text-sm text-muted-foreground">Nothing queued. Add songs with ⋯ → Play next or Add to queue.</p>
         ) : (
@@ -316,6 +448,7 @@ export function GlassQueueSheet(p: GlassQueueSheetProps) {
         <Action icon={Plus} label="Save playlist" onClick={p.onSave} disabled={!p.currentSong && p.upcoming.length === 0} />
         {p.onSaveRadio && <Action icon={Radio} label="Save radio" onClick={p.onSaveRadio} tone="text-warning" />}
       </div>
+      {songSheet.element}
     </GlassSheetFrame>
   );
 }
