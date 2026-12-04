@@ -73,7 +73,7 @@
 
 - Multi-provider LLM support (Ollama, Anthropic, OpenRouter, GLM)
 - 7-signal blended scoring engine:
-  - Last.fm similarity (crowdsourced from billions of scrobbles)
+  - Last.fm similarity (crowdsourced from billions of scrobbles; needs a Last.fm Pro account, see [Last.fm Scrobbling](#lastfm-scrobbling))
   - Compound history correlation with recency decay
   - DJ match scoring (BPM, energy, harmonic key compatibility)
   - User feedback weighting (thumbs up/down)
@@ -127,7 +127,7 @@
 
 - Create, edit, drag-and-drop reorder
 - Collaborative playlists with real-time song suggestions
-- Import/export (M3U, JSON)
+- Import/export (M3U, JSON); import from Spotify CSV exports (Exportify, Chosic), or straight from your Spotify account (needs Spotify Premium)
 - Navidrome two-way sync
 - Liked songs auto-sync from starred songs
 
@@ -170,10 +170,10 @@
 | [PostgreSQL](https://www.postgresql.org/) | Application database | Yes |
 | [Aurral](https://aurral.com/) | Artist metadata enrichment & similar artist discovery (MusicBrainz) | Optional |
 | [Ollama](https://ollama.com/) / [Anthropic](https://www.anthropic.com/) / [OpenRouter](https://openrouter.ai/) | AI DJ, mood translation, playlist generation | Optional |
-| [Last.fm](https://www.last.fm/) | Similar tracks/artists, scrobble forwarding | Optional |
+| [Last.fm](https://www.last.fm/) | Similar tracks/artists (**needs Last.fm Pro**), scrobble forwarding | Optional |
 | [Lidarr](https://lidarr.audio/) | Music acquisition & monitoring | Optional |
 | [MeTube](https://github.com/alexta69/MeTube) | YouTube audio downloads | Optional |
-| [Spotify](https://developer.spotify.com/) | Metadata lookup (no streaming) | Optional |
+| [Spotify](https://developer.spotify.com/) | Metadata lookup, playlist import from your account (**needs Spotify Premium**; no streaming) | Optional |
 | [Deezer](https://developers.deezer.com/) | Explicit content detection, cover art, metadata | Optional |
 | [LRCLIB](https://lrclib.net/) | Synced lyrics lookup | Optional |
 | [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) | Sonic analysis: "sounds like" similarity and smooth track paths ([planned, #314](https://github.com/lolimmlost/aidj/issues/314)) | Optional |
@@ -230,6 +230,10 @@ Happens automatically during playback — AIDJ sends "now playing" when a song s
 2. **Link your account** — log into Navidrome's web UI, go to Personal Settings, and click "Link to Last.fm". This authorizes Navidrome to scrobble on your behalf via OAuth.
 
 3. **AIDJ (optional)** — set `LASTFM_API_KEY` in your `.env` to enable Last.fm-powered features (similar tracks, similar artists, discovery recommendations). This is a read-only key and is not required for scrobbling.
+
+> **Last.fm Pro required for similar tracks and artists.** Since December 2026, Last.fm answers `track.getSimilar` and `artist.getSimilar` with *"Pro Required"* (error 33) unless the account that owns the API key has an active [Last.fm Pro](https://www.last.fm/pro) subscription. Without Pro, scrobbling still works, but AIDJ gets no Last.fm similarity, and "More like this" and the AI DJ fall back to other signals.
+
+> **Spotify Premium required for importing from your Spotify account.** Importing a playlist by signing in to Spotify needs a Spotify Premium account. Without Premium, export the playlist as CSV (for example with [Exportify](https://exportify.app/) or Chosic) and import the file instead.
 
 
 ### Environment Variables
