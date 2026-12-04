@@ -4,6 +4,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { DndContext, closestCenter, type DragEndEvent, type SensorDescriptor, type SensorOptions } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { PickFeedback } from '@/components/player/PickFeedback';
 import { GripVertical, Plus, Radio, RotateCcw, Shuffle, Sparkles, SkipForward, ThumbsDown, ThumbsUp, User, X } from 'lucide-react';
 import { getCoverArtUrl } from '@/components/ui/album-art';
 import { AIDJToggle } from '@/components/ai-dj-toggle';
@@ -249,6 +250,8 @@ export function GlassQueueSheet(p: GlassQueueSheetProps) {
               <div className="truncate text-[15px] font-semibold text-primary">{p.currentSong.title || p.currentSong.name}</div>
               <div className="truncate text-[13px] text-muted-foreground">{p.currentSong.artist}</div>
             </div>
+            {/* the playing AI DJ / Autoplay pick: rate it now that you can hear it (👎 skips it) */}
+            <PickFeedback song={p.currentSong} tone="theme" iconClass="size-[18px]" className="-mr-2" />
           </div>
           <div className="flex items-center gap-2">
             <span className="w-8 text-right font-mono text-[10px] text-muted-foreground">{fmt(currentTime || 0)}</span>
