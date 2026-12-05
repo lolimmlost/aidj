@@ -10,10 +10,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Download, FileText, FileJson, Music, Loader2, CheckCircle2 } from 'lucide-react';
+import { Check, CheckCircle2, Download, FileJson, FileText, Loader2, Music } from 'lucide-react';
 
 type ExportFormat = 'm3u' | 'xspf' | 'json';
 
@@ -136,53 +134,68 @@ export function PlaylistExportDialog({
 
         {!exportedData ? (
           <>
-            <div className="space-y-4 py-4">
-              {/* Format Selection */}
-              <div className="space-y-3">
-                <Label>Export Format</Label>
-                <RadioGroup value={format} onValueChange={(value) => setFormat(value as ExportFormat)}>
-                  {formatOptions.map((option) => (
-                    <div key={option.value} className="flex items-start space-x-3 space-y-0">
-                      <RadioGroupItem value={option.value} id={option.value} className="mt-1" />
-                      <div className="flex-1 space-y-1">
-                        <Label
-                          htmlFor={option.value}
-                          className="flex items-center gap-2 font-medium cursor-pointer"
+            <div className="space-y-5 py-2">
+              {/* Format: one row per format, the chosen one lit */}
+              <div className="space-y-2">
+                <p id="export-format-label" className="px-1 text-[13px] font-semibold text-muted-foreground">Format</p>
+                <div role="radiogroup" aria-labelledby="export-format-label" className="grid gap-2">
+                  {formatOptions.map((option) => {
+                    const on = format === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        onClick={() => setFormat(option.value)}
+                        className={`flex items-center gap-3 rounded-2xl border px-3 py-2.5 text-left transition-colors duration-200 [-webkit-tap-highlight-color:transparent] ${
+                          on ? 'border-primary/60 bg-primary/10' : 'border-transparent bg-foreground/[0.04] hover:bg-foreground/[0.07]'
+                        }`}
+                      >
+                        <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${on ? 'bg-primary/15 text-primary' : 'bg-foreground/5 text-muted-foreground'}`}>
+                          <option.icon className="size-5" aria-hidden />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[15px] font-semibold">{option.label}</span>
+                          <span className="block text-[13px] text-muted-foreground">{option.description}</span>
+                        </span>
+                        <span
+                          aria-hidden
+                          className={`grid size-6 shrink-0 place-items-center rounded-full border transition-colors duration-200 ${
+                            on ? 'border-primary bg-primary text-primary-foreground' : 'border-foreground/20'
+                          }`}
                         >
-                          <option.icon className="h-4 w-4 text-muted-foreground" />
-                          {option.label}
-                        </Label>
-                        <p className="text-sm text-muted-foreground">{option.description}</p>
-                      </div>
-                    </div>
-                  ))}
-                </RadioGroup>
+                          {on && <Check className="size-3.5" strokeWidth={3} />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Options */}
-              <div className="space-y-3">
-                <Label>Options</Label>
-                <div className="flex items-center space-x-2">
-                  <Checkbox
-                    id="metadata"
-                    checked={includeMetadata}
-                    onCheckedChange={(checked) => setIncludeMetadata(checked as boolean)}
-                  />
-                  <Label
-                    htmlFor="metadata"
-                    className="text-sm font-normal cursor-pointer leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
-                  >
-                    Include metadata (album, duration, ISRC codes)
-                  </Label>
-                </div>
-              </div>
+              <label
+                htmlFor="metadata"
+                className="flex cursor-pointer items-center gap-3 rounded-2xl bg-foreground/[0.04] px-3.5 py-3"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-semibold">Include details</span>
+                  <span className="block text-[13px] text-muted-foreground">Album, duration and ISRC codes</span>
+                </span>
+                <Checkbox
+                  id="metadata"
+                  checked={includeMetadata}
+                  onCheckedChange={(checked) => setIncludeMetadata(checked as boolean)}
+                  className="h-5 w-5"
+                />
+              </label>
             </div>
 
             <DialogFooter>
-              <Button variant="outline" onClick={handleClose} disabled={exportMutation.isPending}>
+              <Button variant="outline" onClick={handleClose} disabled={exportMutation.isPending} className="hidden sm:inline-flex">
                 Cancel
               </Button>
-              <Button onClick={handleExport} disabled={exportMutation.isPending}>
+              <Button onClick={handleExport} disabled={exportMutation.isPending} className="w-full sm:w-auto">
                 {exportMutation.isPending ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -202,11 +215,11 @@ export function PlaylistExportDialog({
             <div className="space-y-4 py-4">
               <div className="flex items-center justify-center py-6">
                 <div className="text-center space-y-3">
-                  <div className="mx-auto w-12 h-12 rounded-full bg-green-500/10 flex items-center justify-center">
-                    <CheckCircle2 className="h-6 w-6 text-green-500" />
+                  <div className="mx-auto w-12 h-12 rounded-full bg-success/10 flex items-center justify-center">
+                    <CheckCircle2 className="h-6 w-6 text-success" />
                   </div>
                   <div>
-                    <h3 className="font-semibold">Export Complete!</h3>
+                    <h3 className="font-semibold">Export ready</h3>
                     <p className="text-sm text-muted-foreground mt-1">
                       {exportedData.songCount} songs exported successfully
                     </p>
@@ -214,7 +227,7 @@ export function PlaylistExportDialog({
                 </div>
               </div>
 
-              <div className="bg-muted rounded-lg p-4 space-y-2 text-sm">
+              <div className="space-y-2 rounded-2xl bg-foreground/[0.04] p-4 text-sm">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Format:</span>
                   <span className="font-medium">{exportedData.format.toUpperCase()}</span>
@@ -231,10 +244,10 @@ export function PlaylistExportDialog({
             </div>
 
             <DialogFooter>
-              <Button variant="outline" onClick={handleClose}>
+              <Button variant="outline" onClick={handleClose} className="hidden sm:inline-flex">
                 Close
               </Button>
-              <Button onClick={handleDownload}>
+              <Button onClick={handleDownload} className="w-full sm:w-auto">
                 <Download className="mr-2 h-4 w-4" />
                 Download File
               </Button>
