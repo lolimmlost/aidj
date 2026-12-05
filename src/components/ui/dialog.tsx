@@ -115,8 +115,11 @@ function SheetDialogContent({
         data-slot="dialog-content"
         className={cn(
           className,
-          "glass-sheet glass-surface fixed inset-x-2 bottom-2 top-auto left-auto z-[71] flex w-auto max-w-none translate-x-0 translate-y-0 flex-col gap-4 overflow-y-auto overscroll-contain rounded-[26px] border-white/10 bg-background/85 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-0 text-foreground shadow-none sm:max-w-none dark:bg-[rgb(22_20_32/0.88)]",
+          "glass-sheet glass-surface fixed left-2 right-2 bottom-2 top-auto z-[71] flex w-auto max-w-none translate-x-0 translate-y-0 flex-col gap-4 overflow-y-auto overscroll-contain rounded-[26px] border-white/10 bg-background/85 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-0 text-foreground shadow-none sm:max-w-none dark:bg-[rgb(22_20_32/0.88)]",
           "max-h-[calc(100dvh-env(safe-area-inset-top)-3rem)] min-h-0",
+          // controls in the glass family: pill buttons, 44 px fields, 16 px text so iOS doesn't zoom
+          "[&_[data-slot=button]]:rounded-full [&_[data-slot=button]:not([class*=size-])]:min-h-11 [&_[data-slot=button]:not([class*=size-])]:px-5 [&_[data-slot=button]:not([class*=size-])]:text-[15px] [&_[data-slot=button]:not([class*=size-])]:font-semibold",
+          "[&_[data-slot=input]]:h-11 [&_[data-slot=input]]:rounded-xl [&_[data-slot=input]]:text-[16px] [&_[data-slot=textarea]]:rounded-xl [&_[data-slot=textarea]]:text-[16px]",
           // sheet heading like GlassSheet: left, 22px display, clear of the ×
           "[&_[data-slot=dialog-header]]:-mt-2 [&_[data-slot=dialog-header]]:pr-10 [&_[data-slot=dialog-header]]:text-left [&_[data-slot=dialog-title]]:font-display [&_[data-slot=dialog-title]]:text-[22px] [&_[data-slot=dialog-title]]:font-extrabold [&_[data-slot=dialog-title]]:leading-7 [&_[data-slot=dialog-title]]:tracking-[-0.02em]"
         )}

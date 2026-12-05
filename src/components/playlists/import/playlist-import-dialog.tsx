@@ -11,7 +11,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Progress } from '@/components/ui/progress';
 import { FileUploadStep } from './steps/file-upload-step';
 import { ValidationStep } from './steps/validation-step';
 import { MatchingStep } from './steps/matching-step';
@@ -659,7 +658,7 @@ export function PlaylistImportDialog({
       <Dialog open={open} onOpenChange={(isOpen) => { if (!isOpen) handleClose(); }}>
         <DialogContent
           sheet
-          className="w-[calc(100%-2rem)] sm:w-auto sm:max-w-[500px] md:max-w-[600px] lg:max-w-[700px] min-h-[300px] max-h-[min(85vh,700px)] overflow-y-auto p-4 md:p-6"
+          className="w-[calc(100%-2rem)] sm:w-auto sm:max-w-[500px] md:max-w-[600px] lg:max-w-[700px] max-h-[min(85vh,700px)] overflow-y-auto p-4 md:p-6"
           onPointerDownOutside={(e) => e.preventDefault()}
           onInteractOutside={(e) => e.preventDefault()}
         >
@@ -668,24 +667,24 @@ export function PlaylistImportDialog({
             <DialogDescription className="text-xs md:text-sm">{steps[currentStep].description}</DialogDescription>
           </DialogHeader>
 
-          {/* Progress Bar */}
-          <div className="space-y-2">
-            <Progress value={progress} className="h-1.5 md:h-2" />
-            <div className="flex justify-between text-[10px] md:text-xs text-muted-foreground">
+          {/* Progress: one segment per step */}
+          <div className="space-y-1.5">
+            <div className="flex gap-1.5" aria-hidden>
               {stepOrder.map((step, index) => (
                 <span
                   key={step}
-                  className={`transition-colors ${index <= currentStepIndex ? 'text-primary font-medium' : ''}`}
-                >
-                  <span className="hidden md:inline">{steps[step].title}</span>
-                  <span className="md:hidden">{steps[step].title.split(' ')[0]}</span>
-                </span>
+                  className={`h-1 flex-1 rounded-full transition-colors duration-300 ${index <= currentStepIndex ? 'bg-primary' : 'bg-foreground/15'}`}
+                />
               ))}
             </div>
+            <p className="text-xs text-muted-foreground">
+              Step {currentStepIndex + 1} of {stepOrder.length}
+              <span className="sr-only"> ({Math.round(progress)}%)</span>
+            </p>
           </div>
 
           {/* Step Content */}
-          <div className="py-2 md:py-4">
+          <div className="py-1 md:py-2">
             {currentStep === 'upload' && (
               <FileUploadStep
                 onFileUpload={handleFileUpload}
@@ -744,54 +743,48 @@ export function PlaylistImportDialog({
           )}
         </div>
 
-        {/* Footer Actions */}
-        <div className="flex justify-between pt-3 md:pt-4 border-t">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={currentStep === 'matching' && (importMode === 'url' || importMode === 'spotify_oauth') ? () => setCurrentStep('upload') : handleBack}
-            disabled={currentStep === 'upload' || isValidating || importMutation.isPending}
-            className="h-8 md:h-9 text-xs md:text-sm"
-          >
-            <ChevronLeft className="mr-1 h-3 w-3 md:h-4 md:w-4" />
-            Back
-          </Button>
-
-          <div className="flex gap-2 md:gap-3">
-            <Button variant="ghost" size="sm" onClick={handleClose} className="h-8 md:h-9 text-xs md:text-sm">
-              Cancel
+        {/* Footer Actions — none on the first step: picking a source moves on by itself,
+            and the × closes */}
+        {currentStep !== 'upload' && (
+          <div className="flex items-center justify-between gap-2 border-t pt-3 md:pt-4">
+            <Button
+              variant="ghost"
+              onClick={currentStep === 'matching' && (importMode === 'url' || importMode === 'spotify_oauth') ? () => setCurrentStep('upload') : handleBack}
+              disabled={isValidating || importMutation.isPending}
+              className="-ml-2 gap-1"
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden />
+              Back
             </Button>
 
             {currentStep === 'confirmation' ? (
-              <Button size="sm" onClick={handleComplete} className="h-8 md:h-9 text-xs md:text-sm px-4 md:px-6">
+              <Button onClick={handleComplete} className="min-w-28 px-6">
                 Done
               </Button>
             ) : (
               <Button
-                size="sm"
                 onClick={handleNext}
                 disabled={
-                  (currentStep === 'upload' && !fileContent) ||
                   (currentStep === 'validation' && (!validationResult?.valid || isValidating)) ||
                   (currentStep === 'matching' && importMutation.isPending)
                 }
-                className="h-8 md:h-9 text-xs md:text-sm px-4 md:px-6"
+                className="min-w-28 gap-1 px-6"
               >
                 {isValidating || importMutation.isPending ? (
                   <>
-                    <Loader2 className="mr-1 h-3 w-3 md:h-4 md:w-4 animate-spin" />
-                    Processing...
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                    Working…
                   </>
                 ) : (
                   <>
-                    Next
-                    <ChevronRight className="ml-1 h-3 w-3 md:h-4 md:w-4" />
+                    {currentStep === 'validation' ? 'Match songs' : 'Next'}
+                    <ChevronRight className="h-4 w-4" aria-hidden />
                   </>
                 )}
               </Button>
             )}
           </div>
-        </div>
+        )}
       </DialogContent>
       </Dialog>
 
