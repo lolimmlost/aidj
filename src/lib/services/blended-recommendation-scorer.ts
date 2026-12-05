@@ -24,7 +24,8 @@ import type { Song } from '@/lib/types/song';
 import type { LastFmClient } from './lastfm';
 import { getLastFmClient } from './lastfm';
 import { getConfigAsync } from '@/lib/config/config';
-import { search, getRandomSongs } from './navidrome';
+import { search, getRandomSongs, getSongsByIds } from './navidrome';
+import { getAudioFeatures, getSonicArtists, getSonicNeighbours, isAudioMuseConfigured, sonicMatchScore } from './audiomuse';
 import { getCompoundScoreBoosts } from './compound-scoring';
 import { getTransitionScores } from './transition-scoring';
 import { calculateSkipScores } from './skip-scoring';
@@ -80,6 +81,8 @@ async function throttledSearch(query: string, start: number, limit: number): Pro
 const MAX_SIMILAR_ARTIST_SEARCHES = 8;
 
 const CANDIDATE_LIMITS = {
+  sonic: 15, // AudioMuse "sounds like" neighbours (library songs, keyed by Navidrome id)
+  sonicArtists: 6,
   lastfm: 20,
   sameArtist: 2,  // Reduced to prevent artist domination
   similarArtists: 10,
@@ -98,7 +101,7 @@ const MIN_UNIQUE_ARTISTS = 2;   // Try to have at least this many different arti
 // Types
 // ============================================================================
 
-export type CandidateSourceType = 'lastfm' | 'same_artist' | 'similar_artist' | 'aurral_similar' | 'genre' | 'compound' | 'liked' | 'temporal';
+export type CandidateSourceType = 'sonic' | 'lastfm' | 'same_artist' | 'similar_artist' | 'aurral_similar' | 'genre' | 'compound' | 'liked' | 'temporal';
 
 export interface CandidateSource {
   source: CandidateSourceType;
@@ -172,7 +175,7 @@ export interface BlendedRecommendationOptions extends GatherOptions {
  * Returns a map of songId -> sources that recommended it
  */
 export async function gatherCandidates(
-  seedSong: { artist: string; title: string; genre?: string },
+  seedSong: { id?: string; artist: string; title: string; genre?: string },
   options: GatherOptions
 ): Promise<{ candidates: Map<string, { song: Song; sources: CandidateSource[] }>; discoveryArtists: DiscoveryArtist[] }> {
   const candidates = new Map<string, { song: Song; sources: CandidateSource[] }>();
@@ -201,6 +204,12 @@ export async function gatherCandidates(
 
   // Run sources sequentially to avoid rate limiting
   // Priority order: Last.fm (best quality), Same artist, Similar artists, Genre
+
+  // 0. AudioMuse: songs and artists that sound like the seed (Last.fm similarity needs Pro since 2026-12)
+  if (isAudioMuseConfigured()) {
+    await gatherSonicNeighbours(seedSong, addCandidate).catch((e) => console.warn('⚠️ [BlendedScorer] AudioMuse neighbours failed:', e));
+    await gatherSonicArtistSongs(seedSong, addCandidate, excludeArtistsLower).catch((e) => console.warn('⚠️ [BlendedScorer] AudioMuse artists failed:', e));
+  }
 
   // 1. Last.fm similar tracks (highest quality - already has library matching)
   if (lastFm) {
@@ -278,6 +287,55 @@ export async function gatherCandidates(
  * Gather similar tracks from Last.fm
  * Uses raw API call + sequential library lookups to avoid rate limiting
  */
+/** Longer than this is a DJ mix or a whole-set rip, not a song to queue. */
+const SONIC_MAX_DURATION_S = 600;
+
+/** AudioMuse neighbours: already library songs (Navidrome ids), so one batch lookup, no searching. */
+async function gatherSonicNeighbours(
+  seedSong: { id?: string; artist: string; title: string },
+  addCandidate: (song: Song, source: CandidateSource) => void,
+): Promise<void> {
+  const near = await getSonicNeighbours(seedSong, CANDIDATE_LIMITS.sonic + 10);
+  if (near.length === 0) {
+    console.log(`🔊 [BlendedScorer] AudioMuse: no neighbours for "${seedSong.artist} - ${seedSong.title}"`);
+    return;
+  }
+  const songs = await getSongsByIds(near.map((t) => t.itemId));
+  const byId = new Map(songs.map((s) => [s.id, s]));
+  let count = 0;
+  for (const t of near) {
+    if (count >= CANDIDATE_LIMITS.sonic) break;
+    const song = byId.get(t.itemId);
+    if (!song) continue; // gone from the library since AudioMuse analysed it
+    if ((song.duration ?? 0) > SONIC_MAX_DURATION_S) continue;
+    addCandidate({ ...song, url: song.url || `/api/navidrome/stream/${song.id}` }, { source: 'sonic', weight: 1.0, matchScore: sonicMatchScore(t.distance) });
+    count++;
+  }
+  console.log(`🔊 [BlendedScorer] AudioMuse: ${count} sounds-like songs from ${near.length} neighbours`);
+}
+
+/** AudioMuse similar artists → a couple of their songs each (like the Last.fm similar-artist source). */
+async function gatherSonicArtistSongs(
+  seedSong: { artist: string },
+  addCandidate: (song: Song, source: CandidateSource) => void,
+  excludeArtistsLower: Set<string>,
+): Promise<void> {
+  const artists = (await getSonicArtists(seedSong.artist, CANDIDATE_LIMITS.sonicArtists + 4))
+    .filter((a) => !excludeArtistsLower.has(a.name.toLowerCase()))
+    .slice(0, CANDIDATE_LIMITS.sonicArtists);
+  let count = 0;
+  for (const [i, a] of artists.entries()) {
+    const results = await throttledSearch(a.name, 0, 6);
+    const theirs = results.filter((s) => (s.artist || '').toLowerCase().includes(a.name.toLowerCase()) && (s.duration ?? 0) <= SONIC_MAX_DURATION_S);
+    for (const song of theirs.slice(0, 2)) {
+      // closer artists (earlier in AudioMuse's list) match more strongly
+      addCandidate({ ...song, url: song.url || `/api/navidrome/stream/${song.id}` }, { source: 'sonic', weight: 0.75, matchScore: 0.85 - i * 0.05 });
+      count++;
+    }
+  }
+  console.log(`🔊 [BlendedScorer] AudioMuse similar artists: ${count} songs from ${artists.map((a) => a.name).join(', ') || 'none'}`);
+}
+
 async function gatherLastFmSimilarTracks(
   lastFm: LastFmClient,
   seedSong: { artist: string; title: string },
@@ -710,7 +768,9 @@ function scoreCandidate(
   // 1. Last.fm score - from sources (Aurral similar boosts if both agree)
   const lastFmSource = sources.find(s => s.source === 'lastfm');
   const aurralSource = sources.find(s => s.source === 'aurral_similar');
-  let lastFmScore = lastFmSource?.matchScore ?? 0.5;
+  // AudioMuse "sounds like" fills the similarity signal Last.fm used to (best of the sonic matches)
+  const sonicScore = Math.max(0, ...sources.filter(s => s.source === 'sonic').map(s => (s.matchScore ?? 0.5) * s.weight));
+  let lastFmScore = Math.max(lastFmSource?.matchScore ?? 0.5, sonicScore);
   // If Aurral also identified this as a similar-artist song, boost the similarity signal
   if (aurralSource && !lastFmSource) {
     lastFmScore = Math.max(lastFmScore, (aurralSource.matchScore ?? 0.5) * aurralSource.weight);
@@ -811,7 +871,7 @@ function scoreCandidate(
  * 4. Returns top recommendations
  */
 export async function getBlendedRecommendations(
-  seedSong: { artist: string; title: string; genre?: string; bpm?: number; key?: string; energy?: number },
+  seedSong: { id?: string; artist: string; title: string; genre?: string; bpm?: number; key?: string; energy?: number },
   options: BlendedRecommendationOptions = {}
 ): Promise<{ songs: Song[]; metadata: BlendedMetadata }> {
   const {
@@ -859,6 +919,27 @@ export async function getBlendedRecommendations(
     energy: djMatching?.currentEnergy || seedSong.energy,
   };
 
+  // DJ match needs BPM / key / energy, which the seed rarely carries (Navidrome has BPM tags on few
+  // files, no key) and the browser metadata cache doesn't exist here. AudioMuse has all three for
+  // every analysed song: fill what's missing on the seed and the candidates, keeping tagged values.
+  if (isAudioMuseConfigured()) {
+    try {
+      const feats = await getAudioFeatures([...(seedSong.id ? [seedSong.id] : []), ...songIds]);
+      const fill = (target: { bpm?: number; key?: string; energy?: number }, f?: { bpm?: number; key?: string; energy?: number }) => {
+        if (!f) return;
+        if (!target.bpm && f.bpm) target.bpm = f.bpm;
+        if (!target.key && f.key) target.key = f.key;
+        if (target.energy === undefined && f.energy !== undefined) target.energy = f.energy;
+      };
+      if (seedSong.id) fill(seedSongFull, feats.get(seedSong.id));
+      for (const song of songs) fill(song as Song & { bpm?: number; key?: string; energy?: number }, feats.get(song.id));
+      const seedInfo = [seedSongFull.bpm && `${seedSongFull.bpm} BPM`, seedSongFull.key, seedSongFull.energy !== undefined && `energy ${seedSongFull.energy.toFixed(2)}`].filter(Boolean).join(', ');
+      console.log(`🎚️ [BlendedScorer] AudioMuse features: seed ${seedInfo || 'none'}; ${songs.filter((x) => feats.has(x.id)).length}/${songs.length} candidates`);
+    } catch (error) {
+      console.warn('⚠️ [BlendedScorer] AudioMuse features failed:', error);
+    }
+  }
+
   // Transition re-ranking (flag-gated). Flag-off is a true no-op: empty score map
   // + transition weight 0, so no term is added and the other weights are untouched.
   let transitionScores = new Map<string, number>();
@@ -896,8 +977,8 @@ export async function getBlendedRecommendations(
         enrichedSongs.set(song.id, song);
       }
     } catch {
-      // IndexedDB not available on server-side, continue without DJ metadata
-      // DJ scoring will use neutral 0.5 scores
+      // IndexedDB not available on server-side: score with what the songs carry (tags, AudioMuse)
+      for (const song of songs) enrichedSongs.set(song.id, song as SongWithDJMetadata);
     }
   }
 
