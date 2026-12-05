@@ -24,7 +24,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Sparkles, X, Plus, Eye, Loader2 } from 'lucide-react';
+import { Check, Sparkles, X, Plus, Eye, Loader2 } from 'lucide-react';
 
 // Simple UUID generator for browser compatibility
 function generateId(): string {
@@ -538,19 +538,32 @@ export function SmartPlaylistEditor({
                         if (categoryPresets.length === 0) return null;
                         return (
                           <div key={key} className="space-y-2">
-                            <Label className="text-xs uppercase tracking-wider text-muted-foreground">{label}</Label>
+                            <Label className="px-1 text-[13px] font-semibold text-muted-foreground">{label}</Label>
                             <div className="grid gap-2">
                               {categoryPresets.map((preset) => (
                                 <button
                                   key={preset.id}
                                   type="button"
                                   onClick={() => loadPreset(preset.id)}
-                                  className={`p-3 border rounded-lg text-left transition-colors hover:bg-accent ${
-                                    selectedPreset === preset.id ? 'border-primary bg-primary/5' : ''
+                                  aria-pressed={selectedPreset === preset.id}
+                                  className={`flex items-center gap-3 rounded-2xl border px-3.5 py-3 text-left transition-colors duration-200 [-webkit-tap-highlight-color:transparent] ${
+                                    selectedPreset === preset.id
+                                      ? 'border-primary/60 bg-primary/10'
+                                      : 'border-transparent bg-foreground/[0.04] hover:bg-foreground/[0.07]'
                                   }`}
                                 >
-                                  <div className="font-semibold text-sm">{preset.name}</div>
-                                  <div className="text-xs text-muted-foreground">{preset.description}</div>
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block text-[15px] font-semibold">{preset.name}</span>
+                                    <span className="block text-[13px] text-muted-foreground">{preset.description}</span>
+                                  </span>
+                                  <span
+                                    aria-hidden
+                                    className={`grid size-6 shrink-0 place-items-center rounded-full border transition-colors duration-200 ${
+                                      selectedPreset === preset.id ? 'border-primary bg-primary text-primary-foreground' : 'border-foreground/20'
+                                    }`}
+                                  >
+                                    {selectedPreset === preset.id && <Check className="size-3.5" strokeWidth={3} />}
+                                  </span>
                                 </button>
                               ))}
                             </div>
@@ -798,10 +811,11 @@ export function SmartPlaylistEditor({
             )}
           </div>
 
-          <DialogFooter className="mt-4 flex-shrink-0 border-t pt-4">
+          {/* Phones: Preview left, Create right, the × closes; wider screens keep Cancel */}
+          <DialogFooter className="mt-4 flex-shrink-0 flex-row items-center justify-between gap-2 border-t pt-4 sm:justify-end">
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               onClick={handlePreview}
               disabled={isLoadingPreview || (!selectedPreset && rules.length === 0)}
               className="min-h-[44px]"
@@ -825,7 +839,7 @@ export function SmartPlaylistEditor({
                 resetForm();
                 setOpen(false);
               }}
-              className="min-h-[44px]"
+              className="hidden min-h-[44px] sm:inline-flex"
             >
               Cancel
             </Button>
@@ -834,7 +848,7 @@ export function SmartPlaylistEditor({
               disabled={createMutation.isPending || !name.trim()}
               className="min-h-[44px]"
             >
-              {createMutation.isPending ? 'Creating...' : 'Create Playlist'}
+              {createMutation.isPending ? 'Creating…' : 'Create'}
             </Button>
           </DialogFooter>
         </form>

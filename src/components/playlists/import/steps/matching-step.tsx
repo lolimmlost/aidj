@@ -96,18 +96,18 @@ export function MatchingStep({ isMatching, importJobData, importResult, onReview
 
       {/* Match Statistics */}
       <div className="grid grid-cols-3 gap-2 md:gap-4">
-        <div className="text-center p-2 md:p-4 rounded-lg bg-green-500/10 border border-green-500/20">
-          <CheckCircle2 className="h-4 w-4 md:h-6 md:w-6 text-green-500 mx-auto mb-1 md:mb-2" />
-          <p className="text-base md:text-2xl font-bold text-green-700 dark:text-green-400">
+        <div className="text-center p-2 md:p-4 rounded-2xl bg-success/10">
+          <CheckCircle2 className="h-4 w-4 md:h-6 md:w-6 text-success mx-auto mb-1 md:mb-2" />
+          <p className="text-base md:text-2xl font-bold text-success">
             {matchReport.summary.matched}
           </p>
           <p className="text-[10px] md:text-xs text-muted-foreground">Matched</p>
         </div>
 
         {matchReport.summary.pendingReview > 0 && (
-          <div className="text-center p-2 md:p-4 rounded-lg bg-yellow-500/10 border border-yellow-500/20">
-            <AlertCircle className="h-4 w-4 md:h-6 md:w-6 text-yellow-500 mx-auto mb-1 md:mb-2" />
-            <p className="text-base md:text-2xl font-bold text-yellow-700 dark:text-yellow-400">
+          <div className="text-center p-2 md:p-4 rounded-2xl bg-warning/10">
+            <AlertCircle className="h-4 w-4 md:h-6 md:w-6 text-warning mx-auto mb-1 md:mb-2" />
+            <p className="text-base md:text-2xl font-bold text-warning">
               {matchReport.summary.pendingReview}
             </p>
             <p className="text-[10px] md:text-xs text-muted-foreground">Review</p>
@@ -125,7 +125,7 @@ export function MatchingStep({ isMatching, importJobData, importResult, onReview
           </div>
         )}
 
-        <div className="text-center p-2 md:p-4 rounded-lg bg-muted border">
+        <div className="text-center p-2 md:p-4 rounded-2xl bg-muted border">
           <XCircle className="h-4 w-4 md:h-6 md:w-6 text-muted-foreground mx-auto mb-1 md:mb-2" />
           <p className="text-base md:text-2xl font-bold">
             {matchReport.summary.noMatch}
