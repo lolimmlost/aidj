@@ -10,11 +10,13 @@ import { useMixSong } from './FeaturedMixCard';
 import { cn } from '@/lib/utils';
 import { GlassBackdrop } from '@/components/glass/GlassBackdrop';
 import { isLikedSongsPlaylist } from '@/lib/playlists/liked';
+import { NewInLibrary, PinnedSection, pinKeyOf } from '@/components/playlists/GlassPinned';
+import { useLibraryPins } from '@/lib/library/pins';
 
 /**
  * Glass design: the mobile Home (drafts N / O). One list in the spirit
- * of a library tab: a stats caption, filter chips, four "jump back in" tiles
- * and two-line rows. Light or dark follows the app theme; the glow behind it
+ * of a library tab: a stats caption, filter chips, your pinned tiles (shared
+ * with Library), the newest albums, and two-line rows. Light or dark follows the app theme; the glow behind it
  * comes from the playing song's cover.
  */
 
@@ -26,6 +28,7 @@ interface PlaylistRow {
   actualSongCount?: number | null;
   smartPlaylistCriteria: unknown;
   updatedAt: string | null;
+  isLikedSongs?: boolean | null;
 }
 
 type Filter = 'all' | 'playlists' | 'mixes' | 'new';
@@ -136,9 +139,11 @@ export function GlassHome() {
     });
   }, [playlistsData]);
 
-  const tiles = sorted.slice(0, 4);
+  // Pinned playlists sit in the tiles above, so the "Recent" list leaves them out
+  const { pins } = useLibraryPins();
+  const pinned = useMemo(() => new Set(pins), [pins]);
   const listPlaylists =
-    filter === 'all' ? sorted.slice(4)
+    filter === 'all' ? sorted.filter((p) => !pinned.has(pinKeyOf(p)))
       : filter === 'playlists' ? sorted
         : filter === 'new' ? sorted.filter((p) => updatedAgo(p.updatedAt, now))
           : [];
@@ -205,20 +210,11 @@ export function GlassHome() {
           ))}
         </div>
 
-        {filter === 'all' && tiles.length > 0 && (
-          <section aria-label="Jump back in" className="mb-5 grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-2.5">
-            {tiles.map((p) => (
-              <Link
-                key={p.id}
-                to="/playlists/$id"
-                params={{ id: p.id }}
-                className="glass-surface flex h-[54px] items-center gap-2.5 overflow-hidden rounded-[14px] pr-2.5 text-foreground"
-              >
-                <PlaylistArt p={p} size="tile" />
-                <span className="truncate text-[13px] font-semibold">{isLiked(p) ? 'Liked Songs' : p.name}</span>
-              </Link>
-            ))}
-          </section>
+        {filter === 'all' && (
+          <>
+            <PinnedSection playlists={sorted} className="mb-5 block" />
+            <NewInLibrary className="mb-5" />
+          </>
         )}
 
         <section aria-labelledby="glass-home-list">
