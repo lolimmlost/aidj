@@ -38,6 +38,9 @@ export interface RecommendationSettings {
   // Queue Seeding - inject recommendations throughout queue immediately
   aiDJSeedQueueEnabled?: boolean; // Seed recommendations throughout queue when AI DJ is enabled
   aiDJSeedDensity?: number; // How many recommendations per 10 songs (1-5, default: 2)
+  // "More like this": how many picks per tap, and over how many upcoming songs they're spread
+  moreLikeThisCount?: number; // 1-10, default 5
+  moreLikeThisSpread?: number; // 3-30, default 10
   // Drip-feed model: add 1 recommendation every N songs (2-5, default: 3)
   aiDJDripInterval?: number;
   // Playlist Autoplay Queueing with Smart Transitions
