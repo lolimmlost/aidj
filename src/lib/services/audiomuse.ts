@@ -149,3 +149,42 @@ export function sonicMatchScore(distance: number): number {
   const t = Math.min(1, Math.max(0, (distance - 0.02) / 0.06));
   return 1 - t * 0.7;
 }
+
+export interface AudioFeatures {
+  /** AudioMuse tempo: quantized to its 16 kHz frame grid (±~3 BPM), fine for tempo bands */
+  bpm?: number;
+  /** "Dm", "F#", … (key + "m" for minor), the format getCamelotKey reads */
+  key?: string;
+  /** 0–1 */
+  energy?: number;
+}
+
+/** AudioMuse key + scale ("D", "minor") → "Dm". */
+export function toMusicalKey(key: unknown, scale: unknown): string | undefined {
+  if (typeof key !== 'string' || !/^[A-G][#b]?$/.test(key)) return undefined;
+  return String(scale).toLowerCase() === 'minor' ? `${key}m` : key;
+}
+
+/**
+ * Tempo, key and energy for library songs (Navidrome ids), in one call per 50 ids. Songs AudioMuse
+ * hasn't analysed are simply missing from the map.
+ */
+export async function getAudioFeatures(ids: string[], fetchImpl: typeof fetch = fetch): Promise<Map<string, AudioFeatures>> {
+  const out = new Map<string, AudioFeatures>();
+  const unique = [...new Set(ids.filter(Boolean))];
+  for (let i = 0; i < unique.length; i += 50) {
+    const data = (await getJson('/api/sync', { ids: unique.slice(i, i + 50).join(','), include_embeddings: 'false' }, fetchImpl)) as { tracks?: Record<string, unknown>[] } | null;
+    for (const t of data?.tracks ?? []) {
+      const id = String(t.id ?? t.item_id ?? '');
+      if (!id) continue;
+      const bpm = Number(t.tempo);
+      const energy = Number(t.energy);
+      out.set(id, {
+        bpm: bpm > 0 ? Math.round(bpm * 10) / 10 : undefined,
+        key: toMusicalKey(t.key, t.scale),
+        energy: energy >= 0 && energy <= 1 ? energy : undefined,
+      });
+    }
+  }
+  return out;
+}
