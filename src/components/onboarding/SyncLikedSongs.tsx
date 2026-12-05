@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
+import { StepFrame } from './StepFrame';
 import { Heart, Check, Loader2, SkipForward } from 'lucide-react';
 
 interface SyncLikedSongsProps {
@@ -73,7 +73,7 @@ export function SyncLikedSongs({ onComplete }: SyncLikedSongsProps) {
   }, [onComplete]);
 
   return (
-    <Card className="space-y-6 p-6">
+    <StepFrame className="space-y-6">
       <div>
         <h2 className="text-xl font-semibold">Sync Liked Songs</h2>
         <p className="text-sm text-muted-foreground">
@@ -126,6 +126,6 @@ export function SyncLikedSongs({ onComplete }: SyncLikedSongsProps) {
           </Button>
         )}
       </div>
-    </Card>
+    </StepFrame>
   );
 }
