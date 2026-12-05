@@ -1,5 +1,7 @@
 // AIDJ Service Worker - Enables background audio, PWA functionality, and offline-first features
-const CACHE_NAME = 'aidj-v3';
+// v4 (2026-12-05): scripts and styles no longer go through this cache. Bumping the name makes
+// activate delete aidj-v3, which could hold a cut-off script that broke every cold start.
+const CACHE_NAME = 'aidj-v4';
 const AUDIO_CACHE_NAME = 'aidj-audio-v1';
 const API_CACHE_NAME = 'aidj-api-v1';
 
@@ -42,7 +44,7 @@ const CACHEABLE_API_PATTERNS = [
 
 // Install event - cache static assets
 self.addEventListener('install', (event) => {
-  console.log('[SW] Installing service worker v3...');
+  console.log('[SW] Installing service worker v4...');
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
       console.log('[SW] Caching static assets');
@@ -62,7 +64,7 @@ self.addEventListener('install', (event) => {
 
 // Activate event - clean up old caches
 self.addEventListener('activate', (event) => {
-  console.log('[SW] Activating service worker v3...');
+  console.log('[SW] Activating service worker v4...');
   const currentCaches = [CACHE_NAME, AUDIO_CACHE_NAME, API_CACHE_NAME];
   event.waitUntil(
     caches.keys().then((cacheNames) => {
@@ -110,7 +112,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // For other requests, try cache first, then network
+  // App code (scripts, styles, the page itself) is left to the browser. Its files are hashed and
+  // served immutable, so the HTTP cache already keeps them, and the HTTP cache checks a response
+  // arrived whole; this cache doesn't, and a script cut off mid-download stayed in it and broke
+  // every cold start with "SyntaxError: Unexpected end of script" until the next deploy renamed it.
+  // The page HTML was never cached here, so none of this ever worked offline anyway.
+  if (event.request.mode === 'navigate' ||
+      event.request.destination === 'script' ||
+      event.request.destination === 'style' ||
+      event.request.destination === 'worker' ||
+      /\.(m?js|css|map)$/.test(url.pathname)) {
+    return;
+  }
+
+  // Images, fonts and the manifest: cache first, then network
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
@@ -118,20 +133,19 @@ self.addEventListener('fetch', (event) => {
       }
 
       return fetch(event.request).then((response) => {
-        // Don't cache non-successful responses
-        if (!response || response.status !== 200 || response.type !== 'basic') {
+        // Cache only whole, successful images / fonts
+        if (!response || response.status !== 200 || response.type !== 'basic' ||
+            !/\.(png|jpg|jpeg|gif|svg|ico|woff|woff2|webp)$/.test(url.pathname)) {
           return response;
         }
-
-        // Clone the response
-        const responseToCache = response.clone();
-
-        // Cache successful responses for static assets
-        if (url.pathname.match(/\.(js|css|png|jpg|jpeg|gif|svg|ico|woff|woff2)$/)) {
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseToCache);
-          });
-        }
+        const declared = Number(response.headers.get('content-length'));
+        response.clone().arrayBuffer().then((buf) => {
+          // with no encoding, Content-Length is the body's length: skip a body that came up short
+          if (response.headers.get('content-encoding') == null && declared > 0 && buf.byteLength !== declared) return;
+          if (buf.byteLength === 0) return;
+          return caches.open(CACHE_NAME).then((cache) =>
+            cache.put(event.request, new Response(buf, { status: 200, headers: response.headers })));
+        }).catch(() => {});
 
         return response;
       });
