@@ -25,7 +25,7 @@ import type { LastFmClient } from './lastfm';
 import { getLastFmClient } from './lastfm';
 import { getConfigAsync } from '@/lib/config/config';
 import { search, getRandomSongs, getSongsByIds } from './navidrome';
-import { getSonicArtists, getSonicNeighbours, isAudioMuseConfigured, sonicMatchScore } from './audiomuse';
+import { getAudioFeatures, getSonicArtists, getSonicNeighbours, isAudioMuseConfigured, sonicMatchScore } from './audiomuse';
 import { getCompoundScoreBoosts } from './compound-scoring';
 import { getTransitionScores } from './transition-scoring';
 import { calculateSkipScores } from './skip-scoring';
@@ -919,6 +919,27 @@ export async function getBlendedRecommendations(
     energy: djMatching?.currentEnergy || seedSong.energy,
   };
 
+  // DJ match needs BPM / key / energy, which the seed rarely carries (Navidrome has BPM tags on few
+  // files, no key) and the browser metadata cache doesn't exist here. AudioMuse has all three for
+  // every analysed song: fill what's missing on the seed and the candidates, keeping tagged values.
+  if (isAudioMuseConfigured()) {
+    try {
+      const feats = await getAudioFeatures([...(seedSong.id ? [seedSong.id] : []), ...songIds]);
+      const fill = (target: { bpm?: number; key?: string; energy?: number }, f?: { bpm?: number; key?: string; energy?: number }) => {
+        if (!f) return;
+        if (!target.bpm && f.bpm) target.bpm = f.bpm;
+        if (!target.key && f.key) target.key = f.key;
+        if (target.energy === undefined && f.energy !== undefined) target.energy = f.energy;
+      };
+      if (seedSong.id) fill(seedSongFull, feats.get(seedSong.id));
+      for (const song of songs) fill(song as Song & { bpm?: number; key?: string; energy?: number }, feats.get(song.id));
+      const seedInfo = [seedSongFull.bpm && `${seedSongFull.bpm} BPM`, seedSongFull.key, seedSongFull.energy !== undefined && `energy ${seedSongFull.energy.toFixed(2)}`].filter(Boolean).join(', ');
+      console.log(`🎚️ [BlendedScorer] AudioMuse features: seed ${seedInfo || 'none'}; ${songs.filter((x) => feats.has(x.id)).length}/${songs.length} candidates`);
+    } catch (error) {
+      console.warn('⚠️ [BlendedScorer] AudioMuse features failed:', error);
+    }
+  }
+
   // Transition re-ranking (flag-gated). Flag-off is a true no-op: empty score map
   // + transition weight 0, so no term is added and the other weights are untouched.
   let transitionScores = new Map<string, number>();
@@ -956,8 +977,8 @@ export async function getBlendedRecommendations(
         enrichedSongs.set(song.id, song);
       }
     } catch {
-      // IndexedDB not available on server-side, continue without DJ metadata
-      // DJ scoring will use neutral 0.5 scores
+      // IndexedDB not available on server-side: score with what the songs carry (tags, AudioMuse)
+      for (const song of songs) enrichedSongs.set(song.id, song as SongWithDJMetadata);
     }
   }
 

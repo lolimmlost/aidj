@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getSonicArtists, getSonicNeighbours, isAudioMuseConfigured, resetAudioMuseSession, sonicMatchScore } from '../audiomuse';
+import { getAudioFeatures, getSonicArtists, getSonicNeighbours, isAudioMuseConfigured, resetAudioMuseSession, sonicMatchScore, toMusicalKey } from '../audiomuse';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const loginOk = () => new Response(null, { status: 302, headers: { 'set-cookie': 'session=abc; HttpOnly; Path=/', location: '/' } });
@@ -73,4 +73,28 @@ describe('AudioMuse client', () => {
     expect(sonicMatchScore(0.05)).toBeCloseTo(0.65);
     expect(sonicMatchScore(0.2)).toBeCloseTo(0.3);
   });
+
+  it('audio features: tempo, key as "Dm", energy, in one call per 50 ids', async () => {
+    const calls: string[] = [];
+    const f = vi.fn(async (url: string) => {
+      if (url.endsWith('/auth')) return loginOk();
+      calls.push(url);
+      const ids = new URL(url).searchParams.get('ids')!.split(',');
+      return json({ tracks: ids.map((id) => ({ id, tempo: 125.0, key: id === 'a' ? 'D' : 'F#', scale: id === 'a' ? 'minor' : 'major', energy: 0.84 })) });
+    });
+    const ids = ['a', 'b', ...Array.from({ length: 60 }, (_, i) => `x${i}`), 'a'];
+    const m = await getAudioFeatures(ids, f as unknown as typeof fetch);
+    expect(calls).toHaveLength(2); // 62 unique ids
+    expect(m.get('a')).toEqual({ bpm: 125, key: 'Dm', energy: 0.84 });
+    expect(m.get('b')?.key).toBe('F#');
+    expect(calls[0]).toContain('include_embeddings=false');
+  });
+
+  it('maps AudioMuse key + scale to the Camelot table format', () => {
+    expect(toMusicalKey('C#', 'minor')).toBe('C#m');
+    expect(toMusicalKey('Bb', 'major')).toBe('Bb');
+    expect(toMusicalKey('', 'minor')).toBeUndefined();
+    expect(toMusicalKey(null, 'minor')).toBeUndefined();
+  });
 });
+
