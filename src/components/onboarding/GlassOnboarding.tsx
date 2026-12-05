@@ -183,7 +183,7 @@ export function GlassOnboardingSheet({ open, onOpenChange, initialStep = 1 }: { 
 function WizardBody({ initialStep, onClose }: { initialStep: number; onClose: () => void }) {
   const { currentStep, handleSkipAll, handleStepComplete, handleFinish } = useOnboardingWizard(initialStep, onClose);
   return (
-    <OnboardingGlassContext.Provider value>
+    <OnboardingGlassContext value>
       <div className="pb-1">
         <div className="flex items-center justify-between">
           <p className="text-[13px] text-muted-foreground">
@@ -214,6 +214,6 @@ function WizardBody({ initialStep, onClose }: { initialStep: number; onClose: ()
         {currentStep === 2 && <SyncLikedSongs onComplete={handleStepComplete} />}
         {currentStep === 3 && <LastfmImport onComplete={handleFinish} />}
       </div>
-    </OnboardingGlassContext.Provider>
+    </OnboardingGlassContext>
   );
 }
