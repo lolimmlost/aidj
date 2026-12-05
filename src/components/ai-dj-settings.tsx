@@ -3,7 +3,8 @@
 // back on failure), so there is no local copy to drift.
 
 import { useState } from 'react';
-import { AudioWaveform, Gauge, ListPlus, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { AudioWaveform, Gauge, ListMusic, ListPlus, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { NUDGE_DEFAULTS, NUDGE_LIMITS } from '@/lib/utils/nudge-placement';
 import { Button } from '@/components/ui/button';
 import { usePreferencesStore, type RecommendationSettings as Recs } from '@/lib/stores/preferences';
 import { useAudioStore } from '@/lib/stores/audio';
@@ -63,6 +64,26 @@ export function AIDJSettings() {
           checked={matching}
           onCheckedChange={(v) => save({ djMatchingEnabled: v })}
           disabled={off}
+        />
+      </SettingsSection>
+
+      <SettingsSection title="More like this" footer="Tapping More like this in the queue adds songs that sound like the one playing. The first lands in the next few songs; the rest are mixed in at random spots within the range you set.">
+        <SettingsStepperRow
+          icon={<Sparkles />}
+          label="Songs per tap"
+          value={recs.moreLikeThisCount ?? NUDGE_DEFAULTS.count}
+          min={NUDGE_LIMITS.count.min}
+          max={NUDGE_LIMITS.count.max}
+          onChange={(v) => save({ moreLikeThisCount: v })}
+        />
+        <SettingsStepperRow
+          icon={<ListMusic />}
+          label="Mix them into the next"
+          value={recs.moreLikeThisSpread ?? NUDGE_DEFAULTS.spread}
+          min={NUDGE_LIMITS.spread.min}
+          max={NUDGE_LIMITS.spread.max}
+          unit="songs"
+          onChange={(v) => save({ moreLikeThisSpread: v })}
         />
       </SettingsSection>
 
