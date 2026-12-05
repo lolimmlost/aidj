@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
+import { StepFrame } from './StepFrame';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { Radio, Check, Loader2, SkipForward } from 'lucide-react';
@@ -184,7 +184,7 @@ export function LastfmImport({ onComplete }: LastfmImportProps) {
   const phaseLabel = latestEvent ? PHASE_LABELS[latestEvent.phase] || '' : '';
 
   return (
-    <Card className="space-y-6 p-6">
+    <StepFrame className="space-y-6">
       <div>
         <h2 className="text-xl font-semibold">Connect Last.fm</h2>
         <p className="text-sm text-muted-foreground">
@@ -250,6 +250,6 @@ export function LastfmImport({ onComplete }: LastfmImportProps) {
           </Button>
         )}
       </div>
-    </Card>
+    </StepFrame>
   );
 }

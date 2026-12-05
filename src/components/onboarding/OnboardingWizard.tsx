@@ -6,14 +6,15 @@ import { ArtistPicker } from './ArtistPicker';
 import { SyncLikedSongs } from './SyncLikedSongs';
 import { LastfmImport } from './LastfmImport';
 
-const STEP_LABELS = ['Pick Your Artists', 'Sync Liked Songs', 'Connect Last.fm'];
-const TOTAL_STEPS = 3;
+export const STEP_LABELS = ['Pick Your Artists', 'Sync Liked Songs', 'Connect Last.fm'];
+export const TOTAL_STEPS = 3;
 
 interface OnboardingWizardProps {
   initialStep?: number;
 }
 
-export function OnboardingWizard({ initialStep = 1 }: OnboardingWizardProps) {
+/** The wizard's step state and server calls; shared by the classic card and the glass sheet. */
+export function useOnboardingWizard(initialStep = 1, onClose?: () => void) {
   const [currentStep, setCurrentStep] = useState(initialStep);
   const queryClient = useQueryClient();
 
@@ -24,10 +25,11 @@ export function OnboardingWizard({ initialStep = 1 }: OnboardingWizardProps) {
         credentials: 'include',
       });
       queryClient.invalidateQueries({ queryKey: ['onboarding-status'] });
+      onClose?.();
     } catch (err) {
       console.error('Failed to skip onboarding:', err);
     }
-  }, [queryClient]);
+  }, [queryClient, onClose]);
 
   const handleStepComplete = useCallback(() => {
     if (currentStep < TOTAL_STEPS) {
@@ -42,10 +44,17 @@ export function OnboardingWizard({ initialStep = 1 }: OnboardingWizardProps) {
         credentials: 'include',
       });
       queryClient.invalidateQueries({ queryKey: ['onboarding-status'] });
+      onClose?.();
     } catch (err) {
       console.error('Failed to complete onboarding:', err);
     }
-  }, [queryClient]);
+  }, [queryClient, onClose]);
+
+  return { currentStep, handleSkipAll, handleStepComplete, handleFinish };
+}
+
+export function OnboardingWizard({ initialStep = 1 }: OnboardingWizardProps) {
+  const { currentStep, handleSkipAll, handleStepComplete, handleFinish } = useOnboardingWizard(initialStep);
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6 p-4">

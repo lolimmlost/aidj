@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Card } from '@/components/ui/card';
+import { StepFrame } from './StepFrame';
 import { Badge } from '@/components/ui/badge';
 import { Search, X, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -108,7 +108,7 @@ export function ArtistPicker({ onComplete }: ArtistPickerProps) {
   const canContinue = selected.length >= MIN_ARTISTS;
 
   return (
-    <Card className="space-y-4 p-6">
+    <StepFrame className="space-y-4">
       <div>
         <h2 className="text-xl font-semibold">Pick Your Artists</h2>
         <p className="text-sm text-muted-foreground">
@@ -236,6 +236,6 @@ export function ArtistPicker({ onComplete }: ArtistPickerProps) {
           Continue
         </Button>
       </div>
-    </Card>
+    </StepFrame>
   );
 }
