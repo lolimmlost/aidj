@@ -16,10 +16,17 @@ export function isBouncedPlay(lastPauseAt: number, now: number, hidden: boolean)
 /**
  * A pause inside the glitch window still counts when it's the second one asked for within a few
  * seconds (#445). The OS glitch (#176) sends one stray pause; someone pressing pause again means it.
+ *
+ * "Again" means no real play came between the two pauses. A play in between is fine only when it was
+ * the bounce #445 is about (iOS answering the pause with a play, <BOUNCE_MS later). If the person
+ * paused and then really pressed play, that earlier pause is done with, and a pause right after the
+ * play is the #176 stray one: counting it stopped playback by itself.
  */
 export const REPEAT_PAUSE_MS = 8000;
-export function isRepeatPause(previousPauseRequestAt: number, now: number): boolean {
-  return previousPauseRequestAt > 0 && now - previousPauseRequestAt < REPEAT_PAUSE_MS;
+export function isRepeatPause(previousPauseRequestAt: number, now: number, lastPlayRequestAt = 0): boolean {
+  if (previousPauseRequestAt <= 0 || now - previousPauseRequestAt >= REPEAT_PAUSE_MS) return false;
+  const playCameBetween = lastPlayRequestAt > previousPauseRequestAt;
+  return !playCameBetween || lastPlayRequestAt - previousPauseRequestAt < BOUNCE_MS;
 }
 
 export interface UseMediaSessionOptions {
@@ -67,6 +74,8 @@ export function useMediaSession({
   const mediaSessionLastExecutedRef = useRef<{ action: 'play' | 'pause'; time: number } | null>(null);
   // when the lock screen last asked for pause, and the time before that (for isRepeatPause)
   const pauseRequestsRef = useRef<{ last: number; previous: number }>({ last: 0, previous: 0 });
+  // when the lock screen last asked for play (for isRepeatPause: was there a real play in between?)
+  const playRequestAtRef = useRef(0);
 
   const { setIsPlaying, markUserPause } = useAudioStore();
 
@@ -120,7 +129,7 @@ export function useMediaSession({
 
     if (action === 'pause' && audioIsPlaying && storeIsPlaying) {
       if (timeSinceLastAction < GLITCH_WINDOW_MS && lastExecTime > 0) {
-        if (!isRepeatPause(pauseRequestsRef.current.previous, Date.now())) {
+        if (!isRepeatPause(pauseRequestsRef.current.previous, Date.now(), playRequestAtRef.current)) {
           console.log(`🎛️ Media Session: ignoring pause - within glitch window`);
           return;
         }
@@ -241,6 +250,7 @@ export function useMediaSession({
       try {
         navigator.mediaSession.setActionHandler('play', () => {
           console.log('🎛️ Media Session: play requested');
+          playRequestAtRef.current = Date.now();
           // Resume AudioContext — this handler runs with user gesture context
           // from the lock screen, so iOS will allow ctx.resume() here.
           resumeContext?.();
