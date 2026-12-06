@@ -1,7 +1,41 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
-import { Song } from './useDualDeckAudio';
+import { Song, hasRealSong } from './useDualDeckAudio';
 import { isReleasedCopy } from '@/lib/services/replaced-copy';
+import { useSpeakerOutput } from '@/lib/stores/speaker-output';
+import { externalAudioOwner } from '@/lib/utils/audio-owner';
+
+/**
+ * Another app took the audio (a YouTube short, a video, a call): iOS pauses our deck while we're in
+ * the background, and nothing of ours asked for it. Honor that: mark the pause as the person's, so
+ * coming back to the app doesn't restart the song over the other app.
+ *
+ * - 'honor': still paused after OTHER_APP_CHECK_MS, the store still says playing, page still hidden.
+ * - 'wait': a Web Audio interruption is still settling (#176: those recover on their own); look again
+ *   once INTERRUPT_SETTLE_MS has passed since it.
+ * - 'ignore': anything else (we paused it, the song ended or failed, it's loading, it already resumed).
+ */
+export const OTHER_APP_CHECK_MS = 1500;
+export const INTERRUPT_SETTLE_MS = 5000;
+export interface OtherAppPauseState {
+  hidden: boolean;
+  deckPaused: boolean;
+  deckEnded: boolean;
+  deckFailed: boolean;
+  deckReadyState: number;
+  deckTime: number;
+  storePlaying: boolean;
+  /** crossfade, house speaker, the Lab, a released copy: something of ours owns the pause */
+  ourPause: boolean;
+  lastInterruptAt: number;
+  now: number;
+}
+export function otherAppPauseVerdict(s: OtherAppPauseState): 'honor' | 'wait' | 'ignore' {
+  if (!s.hidden || !s.deckPaused || !s.storePlaying || s.ourPause) return 'ignore';
+  if (s.deckEnded || s.deckFailed || s.deckReadyState < 2 || s.deckTime <= 0) return 'ignore';
+  if (s.lastInterruptAt > 0 && s.now - s.lastInterruptAt < INTERRUPT_SETTLE_MS) return 'wait';
+  return 'honor';
+}
 
 /**
  * A lock-screen play that comes straight back after a pause, while the app is in the background
@@ -69,6 +103,8 @@ export function useMediaSession({
   const mediaSessionLastExecutedRef = useRef<{ action: 'play' | 'pause'; time: number } | null>(null);
   // when the lock screen last asked for pause, and the time before that (for isRepeatPause)
   const pauseRequestsRef = useRef<{ last: number; previous: number }>({ last: 0, previous: 0 });
+  // pending otherAppPauseVerdict check after the deck paused in the background
+  const otherAppCheckRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const { setIsPlaying, markUserPause } = useAudioStore();
 
@@ -334,11 +370,44 @@ export function useMediaSession({
       registerHandlers();
     };
 
+    const checkOtherAppTookAudio = (deck: HTMLAudioElement, delayMs: number) => {
+      if (otherAppCheckRef.current) clearTimeout(otherAppCheckRef.current);
+      otherAppCheckRef.current = setTimeout(() => {
+        otherAppCheckRef.current = null;
+        const store = useAudioStore.getState();
+        const speaker = useSpeakerOutput.getState();
+        const now = Date.now();
+        const verdict = otherAppPauseVerdict({
+          hidden: document.visibilityState === 'hidden',
+          deckPaused: deck.paused,
+          deckEnded: deck.ended,
+          deckFailed: !!deck.error || !hasRealSong(deck),
+          deckReadyState: deck.readyState,
+          deckTime: deck.currentTime,
+          storePlaying: store.isPlaying,
+          ourPause: deck !== getActiveDeck() || crossfadeInProgressRef.current || !!speaker.active || speaker.connecting
+            || !!externalAudioOwner() || isReleasedCopy(),
+          lastInterruptAt: store._lastAudioContextInterrupt,
+          now,
+        });
+        if (verdict === 'wait') {
+          checkOtherAppTookAudio(deck, INTERRUPT_SETTLE_MS - (now - store._lastAudioContextInterrupt));
+          return;
+        }
+        if (verdict !== 'honor') return;
+        console.log(`🎛️ Media Session: another app took the audio at ${deck.currentTime.toFixed(1)}s — staying paused`);
+        markUserPause(); // first, so the store's pause handling doesn't auto-resume
+        setIsPlaying(false);
+        navigator.mediaSession.playbackState = 'paused';
+      }, Math.max(0, delayMs));
+    };
+
     const handlePause = (event: Event) => {
       if (crossfadeInProgressRef.current) return;
       const pausedDeck = event.target as HTMLAudioElement;
       const currentActive = getActiveDeck();
       if (pausedDeck !== currentActive) return;
+      if (document.visibilityState === 'hidden') checkOtherAppTookAudio(pausedDeck, OTHER_APP_CHECK_MS);
       // iOS fires a spurious pause event on visibility change even though
       // audio keeps playing. Delay slightly and re-check before telling
       // the lock screen we're paused, otherwise the controls show "paused"
@@ -433,6 +502,10 @@ export function useMediaSession({
       mediaSessionPendingActionRef.current = null;
 
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (otherAppCheckRef.current) {
+        clearTimeout(otherAppCheckRef.current);
+        otherAppCheckRef.current = null;
+      }
 
       [deckA, deckB].forEach(deck => {
         deck.removeEventListener('playing', handlePlaying);
@@ -451,5 +524,5 @@ export function useMediaSession({
         // Ignore cleanup errors
       }
     };
-  }, [currentSong, setIsPlaying, onPreviousTrack, onNextTrack, getActiveDeck, debouncedMediaAction, deckARef, deckBRef, activeDeckRef, crossfadeInProgressRef, setGainImmediate, resumeContext]);
+  }, [currentSong, setIsPlaying, markUserPause, onPreviousTrack, onNextTrack, getActiveDeck, debouncedMediaAction, deckARef, deckBRef, activeDeckRef, crossfadeInProgressRef, setGainImmediate, resumeContext]);
 }
