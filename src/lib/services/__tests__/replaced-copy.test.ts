@@ -115,4 +115,12 @@ describe('lock-screen bounce rules', () => {
     expect(isRepeatPause(20_000, 20_000 + REPEAT_PAUSE_MS + 1)).toBe(false);
     expect(isRepeatPause(0, 20_600)).toBe(false); // the #176 glitch: one stray pause
   });
+
+  it('pause → play → pause on the lock screen stops playback (iPhone, 2026-12-06)', () => {
+    // Logged presses: pause 39.7 s (accepted), play 42.5 s, pause 45.0 s, play 48.3 s, pause 49.6 s.
+    // The pauses at 45.0 and 49.6 land inside the glitch window after a play; a play in between must
+    // not reset the count, or both get swallowed and the music won't stop.
+    expect(isRepeatPause(39_700, 45_000)).toBe(true);
+    expect(isRepeatPause(45_000, 49_600)).toBe(true);
+  });
 });

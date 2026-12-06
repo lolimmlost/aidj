@@ -16,6 +16,8 @@ export function isBouncedPlay(lastPauseAt: number, now: number, hidden: boolean)
 /**
  * A pause inside the glitch window still counts when it's the second one asked for within a few
  * seconds (#445). The OS glitch (#176) sends one stray pause; someone pressing pause again means it.
+ * A play in between does NOT reset this: on a real iPhone, pause → play → pause within a few seconds
+ * is ordinary use, and resetting on the play swallowed both later pauses (tried and reverted 2026-12-06).
  */
 export const REPEAT_PAUSE_MS = 8000;
 export function isRepeatPause(previousPauseRequestAt: number, now: number): boolean {
