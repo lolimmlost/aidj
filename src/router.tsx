@@ -6,15 +6,7 @@ import { DefaultCatchBoundary } from "@/components/default-catch-boundary";
 import { DefaultNotFound } from "@/components/default-not-found";
 import { routeTree } from "./routeTree.gen";
 import { defaultQueryOptions } from "@/lib/query";
-import { supportsViewTransitionTypes } from "@/lib/utils/view-transition";
-
-function pageTransitionsOptIn(): boolean {
-  try {
-    return typeof window !== "undefined" && window.localStorage.getItem("aidj-page-transitions") === "on";
-  } catch {
-    return false;
-  }
-}
+import { supportsViewTransitionTypes, transitionsOptedIn } from "@/lib/utils/view-transition";
 
 export function getRouter() {
   const queryClient = new QueryClient({
@@ -47,7 +39,7 @@ export function getRouter() {
     // rendered in 40-80 ms: the transition snapshots both screens, and WebKit is slow to snapshot
     // the many backdrop-filter glass layers on Home. A 220 ms fade isn't worth that.
     // `localStorage['aidj-page-transitions'] = 'on'` brings them back (to compare in the nav log).
-    defaultViewTransition: supportsViewTransitionTypes() && pageTransitionsOptIn()
+    defaultViewTransition: supportsViewTransitionTypes() && transitionsOptedIn()
       ? { types: ({ pathChanged }) => (pathChanged ? ["page"] : false) }
       : false,
   });
