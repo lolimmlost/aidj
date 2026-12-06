@@ -15,9 +15,23 @@ function getStart(): StartViewTransition | null {
     : null;
 }
 
+/**
+ * View transitions are opt-in: on iPhone, WebKit takes ~2 s to snapshot a page full of
+ * backdrop-filter glass, which made every page change and the mini player → full screen morph
+ * lag (measured with the nav log, Dec 2026). `localStorage['aidj-page-transitions'] = 'on'`
+ * turns them back on, to compare.
+ */
+export function transitionsOptedIn(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem('aidj-page-transitions') === 'on';
+  } catch {
+    return false;
+  }
+}
+
 /** True when a view transition would actually animate. */
 export function canViewTransition(): boolean {
-  if (!getStart()) return false;
+  if (!getStart() || !transitionsOptedIn()) return false;
   return !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
