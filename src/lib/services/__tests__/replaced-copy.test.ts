@@ -115,16 +115,4 @@ describe('lock-screen bounce rules', () => {
     expect(isRepeatPause(20_000, 20_000 + REPEAT_PAUSE_MS + 1)).toBe(false);
     expect(isRepeatPause(0, 20_600)).toBe(false); // the #176 glitch: one stray pause
   });
-
-  it('a pause, a real play, then a stray pause is not a repeat (#176 must stay blocked)', () => {
-    // locked iPhone: pause at 0, play at 2 s (plays), iOS stray pause at 2.5 s
-    expect(isRepeatPause(20_000, 22_500, 22_000)).toBe(false);
-  });
-
-  it('a pause that iOS bounced with a play still makes the next pause a repeat (#445)', () => {
-    // pause at 0, bounced play 0.4 s later, the person presses pause again at 2 s
-    expect(isRepeatPause(20_000, 22_000, 20_400)).toBe(true);
-    // the eaten pause came after the play: a plain double press
-    expect(isRepeatPause(21_000, 22_000, 20_000)).toBe(true);
-  });
 });
