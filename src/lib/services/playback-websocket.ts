@@ -24,6 +24,50 @@ const pageTag = (ws: WebSocket) => {
   return page ? ` page=${page}` : '';
 };
 
+// When the server first saw each copy of the app, per user + device (#445). Copies of the app in one
+// browser share a deviceId; the newest copy is the one in use, and an older one left running holds
+// the lock screen and fights the new one over play/pause. Pruned after a day.
+const pageFirstSeen = new Map<string, number>();
+const PAGE_SEEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Which sockets should be told they've been replaced when `ws` binds (#445): every open socket of the
+ * same user and device from a copy first seen earlier, or `ws` itself when a newer copy is already open
+ * (an old copy reconnecting after the new one opened). Sockets of the same copy never replace each other.
+ */
+export function replacedCopies(
+  userSockets: Iterable<WebSocket>,
+  ws: WebSocket,
+  userId: string,
+  ids: { device: (w: WebSocket) => string | undefined; page: (w: WebSocket) => string | undefined },
+  firstSeen: Map<string, number> = pageFirstSeen,
+  now = Date.now(),
+): { socket: WebSocket; byPage: string }[] {
+  const device = ids.device(ws);
+  const page = ids.page(ws);
+  if (!device || !page) return [];
+  const key = (p: string) => `${userId}|${device}|${p}`;
+  for (const [k, t] of firstSeen) if (now - t > PAGE_SEEN_TTL_MS) firstSeen.delete(k);
+  if (!firstSeen.has(key(page))) firstSeen.set(key(page), now);
+  const mine = firstSeen.get(key(page))!;
+  const out: { socket: WebSocket; byPage: string }[] = [];
+  let newest: string | null = null;
+  let newestAt = mine;
+  for (const other of userSockets) {
+    if (other === ws || ids.device(other) !== device) continue;
+    const otherPage = ids.page(other);
+    if (!otherPage || otherPage === page) continue;
+    const seen = firstSeen.get(key(otherPage)) ?? 0;
+    if (seen < mine) out.push({ socket: other, byPage: page });
+    else if (seen > newestAt) {
+      newest = otherPage;
+      newestAt = seen;
+    }
+  }
+  if (newest) out.push({ socket: ws, byPage: newest });
+  return out;
+}
+
 // Message types
 interface PlaybackMessage {
   type: 'state_update' | 'transfer' | 'command' | 'sync_request' | 'heartbeat' | 'feedback_update' | 'feedback_refresh';
@@ -116,6 +160,12 @@ export function setupPlaybackWebSocket(
         if (message.deviceId && !wsDeviceIds.has(ws)) {
           wsDeviceIds.set(ws, message.deviceId);
           console.log(`[WS RX] user=${userId} device=${message.deviceId}${pageTag(ws)} bound to socket (first message)`);
+          // an older copy of the app on this device: tell it to let go of the lock screen (#445)
+          for (const { socket, byPage } of replacedCopies(connections.get(userId) ?? [], ws, userId, { device: (w) => wsDeviceIds.get(w), page: (w) => wsPageIds.get(w) })) {
+            if (socket.readyState !== 1) continue;
+            socket.send(JSON.stringify({ type: 'replaced', byPage }));
+            console.log(`[WS TX] type=replaced${pageTag(socket)} byPage=${byPage}`);
+          }
         }
 
         // Compact RX summary so the transfer/command/state flow is traceable
