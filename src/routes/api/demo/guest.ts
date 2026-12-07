@@ -6,11 +6,19 @@ import { createFileRoute } from '@tanstack/react-router';
 import { auth } from '~/lib/auth/auth';
 import { isDemoMode } from '~/lib/demo/demo-mode';
 
-const PER_IP_PER_HOUR = 10;
+// Phone carriers put many people behind one IP, so this is generous; the daily cap
+// (DEMO_MAX_GUESTS_PER_DAY) is the real backstop.
+const PER_IP_PER_HOUR = Number(process.env.DEMO_GUESTS_PER_IP_PER_HOUR || 30);
 const recent = new Map<string, number[]>();
+let lastPrune = 0;
 
 function rateLimited(ip: string): boolean {
   const now = Date.now();
+  // drop IPs idle for an hour, so a traffic spike doesn't grow the map forever
+  if (now - lastPrune > 10 * 60 * 1000) {
+    lastPrune = now;
+    for (const [k, v] of recent) if (!v.length || now - v[v.length - 1] > 60 * 60 * 1000) recent.delete(k);
+  }
   const hits = (recent.get(ip) ?? []).filter((t) => now - t < 60 * 60 * 1000);
   if (hits.length >= PER_IP_PER_HOUR) {
     recent.set(ip, hits);
