@@ -11,6 +11,7 @@ import { formatArtistTitle } from '~/lib/utils/song-artist-title';
 import topshelf from './topshelf-playlist.json';
 import { getAuthToken } from '~/lib/services/navidrome';
 import { GUEST_EMAIL_DOMAIN, GUEST_TTL_MS } from './demo-mode';
+import { buildSnapshots, writeSnapshots } from './guest-snapshot';
 
 const MAX_GUESTS_PER_DAY = Number(process.env.DEMO_MAX_GUESTS_PER_DAY || 500);
 
@@ -107,6 +108,31 @@ export async function deleteExpiredGuests(now = Date.now()): Promise<number> {
   if (expired.length === 0) return 0;
   const ids = expired.map((u) => u.id);
 
+  const tables = await db.execute<{ table_name: string }>(sql`
+    select c.table_name from information_schema.columns c
+    join information_schema.tables t on t.table_name = c.table_name and t.table_schema = c.table_schema
+    where c.table_schema = 'public' and c.column_name = 'user_id' and t.table_type = 'BASE TABLE'`);
+  const rows = (Array.isArray(tables) ? tables : (tables as { rows: { table_name: string }[] }).rows) as { table_name: string }[];
+
+  // Snapshot what these guests did before anything is deleted; if it can't be written, keep them
+  // for the next run rather than lose it.
+  try {
+    const asRows = (r: unknown) => (Array.isArray(r) ? r : (r as { rows: unknown[] }).rows) as Record<string, unknown>[];
+    const byTable: Record<string, Record<string, unknown>[]> = {};
+    for (const { table_name } of rows) {
+      byTable[table_name] = asRows(await db.execute(sql`select * from ${sql.identifier(table_name)} where user_id in ${ids}`));
+    }
+    // playlist contents hang off the playlist, not the user
+    byTable.playlist_songs = asRows(await db.execute(sql`
+      select ps.*, up.user_id from playlist_songs ps join user_playlists up on up.id = ps.playlist_id where up.user_id in ${ids}`));
+    const users = asRows(await db.execute(sql`select id, name, created_at, updated_at from "user" where id in ${ids}`));
+    const file = await writeSnapshots(buildSnapshots(users, byTable));
+    console.log(`[Demo] Snapshotted ${users.length} expiring guest(s) to ${file}`);
+  } catch (err) {
+    console.warn('[Demo] Guest snapshot failed; keeping the guests until the next run:', err);
+    return 0;
+  }
+
   const nd = await db
     .select({ username: navidromeUsers.navidromeUsername })
     .from(navidromeUsers)
@@ -118,11 +144,6 @@ export async function deleteExpiredGuests(now = Date.now()): Promise<number> {
     return 0; // keep the users so their Navidrome names stay known for the retry
   }
 
-  const tables = await db.execute<{ table_name: string }>(sql`
-    select c.table_name from information_schema.columns c
-    join information_schema.tables t on t.table_name = c.table_name and t.table_schema = c.table_schema
-    where c.table_schema = 'public' and c.column_name = 'user_id' and t.table_type = 'BASE TABLE'`);
-  const rows = (Array.isArray(tables) ? tables : (tables as { rows: { table_name: string }[] }).rows) as { table_name: string }[];
   for (const { table_name } of rows) {
     await db.execute(sql`delete from ${sql.identifier(table_name)} where user_id in ${ids}`);
   }
