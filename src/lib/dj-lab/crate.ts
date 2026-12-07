@@ -4,6 +4,7 @@
  * A crate is a Navidrome playlist (or Liked songs). Its tracks are analysed in the background
  * (fetch → decode at 11 kHz mono → analyseTrack) and cached in IndexedDB, so a crate is scanned once.
  */
+import { isDemoMode } from '@/lib/demo/demo-mode';
 import { analyseTrack, ANALYSIS_VERSION, V1_TRUSTED_BPM, dropLevelDb, fitOctave, meterName, type TrackAnalysis } from './analysis';
 import { meanOf } from './dsp';
 import { labBusy, labLog } from './log';
@@ -110,10 +111,19 @@ export const MAX_TRACK_SEC = 20 * 60;
 export async function listCrates(): Promise<CrateInfo[]> {
   const r = await subsonic<{ playlists?: { playlist?: { id: string; name: string; songCount: number }[] } }>('getPlaylists');
   const lists = (r.playlists?.playlist ?? []).map((p) => ({ id: p.id, name: p.name, songCount: p.songCount }));
-  return [{ id: LIKED_CRATE, name: 'Liked songs', songCount: 0 }, ...lists];
+  const liked = { id: LIKED_CRATE, name: 'Liked songs', songCount: 0 };
+  // the public demo: a guest has no playlists yet, so the whole (small) demo library is a crate
+  return isDemoMode() ? [{ id: DEMO_CRATE, name: 'Demo library', songCount: 0 }, liked, ...lists] : [liked, ...lists];
 }
 
+/** The public demo's whole library as one crate (VITE_DEMO_MODE) */
+export const DEMO_CRATE = 'demo:library';
+
 export async function loadCrate(id: string): Promise<LabSong[]> {
+  if (id === DEMO_CRATE) {
+    const r = await subsonic<{ searchResult3?: { song?: SubsonicSong[] } }>('search3?query=&songCount=500&artistCount=0&albumCount=0');
+    return (r.searchResult3?.song ?? []).filter((s) => !s.isDir).map(toSong);
+  }
   if (id === LIKED_CRATE) {
     const r = await subsonic<{ starred2?: { song?: SubsonicSong[] } }>('getStarred2');
     return (r.starred2?.song ?? []).map(toSong);

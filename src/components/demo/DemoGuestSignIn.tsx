@@ -19,7 +19,8 @@ export function DemoGuestSignIn({ redirectUrl }: { redirectUrl?: string }) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error || 'Could not start the demo');
       }
-      window.location.href = redirectUrl || '/dashboard';
+      // the demo opens on the Transition Lab, unless a shared link brought the visitor here
+      window.location.href = redirectUrl && redirectUrl !== '/dashboard' ? redirectUrl : '/dj/lab';
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not start the demo');
       setBusy(false);
@@ -29,7 +30,7 @@ export function DemoGuestSignIn({ redirectUrl }: { redirectUrl?: string }) {
   return (
     <div className="mb-6 space-y-3 rounded-xl border border-border bg-muted/40 p-4">
       <p className="text-sm text-muted-foreground">
-        Try AIDJ with a small library of free music. No sign-up: you get a guest account that is wiped after a day.
+        Hear AIDJ's Transition Lab beat-match and mix a set, then explore the app. No sign-up: you get a guest account that is wiped after a day.
       </p>
       <Button type="button" size="lg" className="group w-full" onClick={start} disabled={busy}>
         {busy ? <LoaderCircle className="animate-spin" /> : null}
