@@ -38,6 +38,33 @@ export function newGuestIdentity() {
  * A new guest's starting point: demo preferences, and the TOPSHELF BEATZ playlist (every beat, newest first), in the app
  * and mirrored to Navidrome so the Lab lists it as a crate too. Best effort: a guest without it still works.
  */
+/**
+ * Everything that makes AIDJ AIDJ is on for guests: AI DJ with queue seeding, DJ matching (BPM/key/energy,
+ * from AudioMuse), crossfade, and autoplay that keeps going when the queue ends. Recommendations stay
+ * inside the library (sourceMode 'library'): the demo can't download, so suggestions from outside it
+ * would be dead ends. In-browser BPM analysis stays off: AudioMuse already has every track's tempo.
+ */
+export const GUEST_PREFERENCES = {
+  recommendationSettings: {
+    aiEnabled: true,
+    aiDJEnabled: true,
+    aiDJSeedQueueEnabled: true,
+    aiDJUseCurrentContext: true,
+    djMatchingEnabled: true,
+    harmonicMixingEnabled: true,
+    harmonicMixingMode: 'flexible',
+    useFeedbackForPersonalization: true,
+    styleBasedPlaylists: true,
+    enableSeasonalRecommendations: true,
+    sourceMode: 'library',
+    autoplayEnabled: true,
+    autoplayBlendMode: 'crossfade',
+    autoplayTransitionDuration: 6,
+    autoplaySmartTransitions: true,
+  },
+  playbackSettings: { crossfadeDuration: 6, autoplayNext: true },
+} as const;
+
 export async function seedGuestLibrary(userId: string, name = 'Guest', email = ''): Promise<void> {
   const now = new Date();
   // the guest's own Navidrome account, before their first page asks for stars and playlists
@@ -49,10 +76,7 @@ export async function seedGuestLibrary(userId: string, name = 'Guest', email = '
   }
   // what makes AIDJ different is on from the first song: the AI DJ (seeding picks through the queue)
   // and the crossfade; the taste onboarding is skipped (its Last.fm step has nothing to talk to here)
-  const prefs = createDefaultPreferences(userId, {
-    recommendationSettings: { aiDJEnabled: true, aiDJSeedQueueEnabled: true },
-    playbackSettings: { crossfadeDuration: 6 },
-  } as Parameters<typeof createDefaultPreferences>[1]);
+  const prefs = createDefaultPreferences(userId, GUEST_PREFERENCES as Parameters<typeof createDefaultPreferences>[1]);
   await db
     .insert(userPreferences)
     .values({ ...prefs, onboardingStatus: { completed: false, skipped: true, skippedAt: now.toISOString() } } as unknown as typeof userPreferences.$inferInsert)

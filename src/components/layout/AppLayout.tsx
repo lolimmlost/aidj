@@ -1,4 +1,5 @@
 import React, { useState, useCallback, memo, useEffect } from 'react';
+import { DemoPlayerDefaults } from '@/components/demo/DemoPlayerDefaults';
 import { Link, useRouterState, useNavigate } from '@tanstack/react-router';
 import {
   Home,
@@ -282,6 +283,7 @@ export function AppLayout({ children }: AppLayoutProps) {
 
   return (
     <div className={cn("h-[100dvh] flex flex-col overflow-hidden bg-background", glass && "relative isolate")}>
+      <DemoPlayerDefaults />
       {/* Glass design, iPad and up: one cover-tinted glow behind everything (isolate keeps it above the page background) */}
       {glass && <GlassBackdropWide />}
       {/* Mobile Navigation - Only visible below md breakpoint */}
