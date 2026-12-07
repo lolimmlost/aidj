@@ -45,10 +45,10 @@ export function DemoTour({ className }: { className?: string }) {
         <Step to="/dj/lab" icon={<FlaskConical />} title="Hear a set mixed live">
           The Transition Lab beat-matches songs and plans every handover. Play the demo set and watch it on the timeline.
         </Step>
-        <Step to="/dj/settings" icon={<Sparkles />} title="AI DJ is on">
+        <Step to="/settings" search={{ tab: 'ai-dj' }} icon={<Sparkles />} title="AI DJ is on">
           It keeps your queue going with songs that fit what's playing, and seeds picks through the queue, not just at the end.
         </Step>
-        <Step to="/settings/playback" icon={<AudioWaveform />} title="Songs blend, never stop">
+        <Step to="/settings" search={{ tab: 'playback' }} icon={<AudioWaveform />} title="Songs blend, never stop">
           A 6-second crossfade is on, and smart transitions time each pair. Slide it from a hard cut to a long blend.
         </Step>
         <Step to="/library/search" icon={<Radio />} title="Radio from any song">
@@ -62,11 +62,13 @@ export function DemoTour({ className }: { className?: string }) {
   );
 }
 
-function Step({ to, icon, title, children }: { to: string; icon: ReactNode; title: string; children: ReactNode }) {
+function Step({ to, search, icon, title, children }: { to: string; search?: Record<string, string>; icon: ReactNode; title: string; children: ReactNode }) {
   return (
     <li>
       <Link
         to={to}
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the steps link to several routes
+        search={search as any}
         className="group flex items-start gap-3 py-3 [-webkit-tap-highlight-color:transparent] first:pt-2"
       >
         <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-primary/10 text-primary [&_svg]:size-[18px]">{icon}</span>

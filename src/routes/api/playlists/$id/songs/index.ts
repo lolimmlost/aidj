@@ -7,12 +7,13 @@ import { z } from 'zod';
 import { mirrorAddSong } from '../../../../../lib/services/playlist-navidrome-mirror';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 
-// Zod schema for adding song
-const AddSongSchema = z.object({
+// One song, or a batch ({ songs: [...] }, in order) such as "Save queue as playlist".
+const SongSchema = z.object({
   songId: z.string().min(1),
   artistName: z.string().min(1),
   songTitle: z.string().min(1),
 });
+const AddSongsSchema = z.union([SongSchema, z.object({ songs: z.array(SongSchema).min(1).max(1000) })]);
 
 export const Route = createFileRoute("/api/playlists/$id/songs/")({
   server: {
@@ -35,8 +36,18 @@ export const Route = createFileRoute("/api/playlists/$id/songs/")({
 
     try {
       const { id: playlistId } = params;
-      const body = await request.json();
-      const validatedData = AddSongSchema.parse(body);
+      // safeParse, not parse + instanceof: the server bundle can carry two copies of zod, and a
+      // ZodError from the other copy fell through to the 500 below instead of answering 400.
+      const parsed = AddSongsSchema.safeParse(await request.json().catch(() => null));
+      if (!parsed.success) {
+        return new Response(JSON.stringify({
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid song data',
+          errors: parsed.error.issues,
+        }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+      const batch = 'songs' in parsed.data;
+      const songs = batch ? (parsed.data as { songs: z.infer<typeof SongSchema>[] }).songs : [parsed.data as z.infer<typeof SongSchema>];
 
       // Verify playlist ownership
       const playlist = await db
@@ -59,18 +70,12 @@ export const Route = createFileRoute("/api/playlists/$id/songs/")({
         });
       }
 
-      // Check for duplicate song
-      const existingSong = await db
-        .select()
-        .from(playlistSongs)
-        .where(and(
-          eq(playlistSongs.playlistId, playlistId),
-          eq(playlistSongs.songId, validatedData.songId)
-        ))
-        .limit(1)
-        .then(rows => rows[0]);
-
-      if (existingSong) {
+      // Songs already in the playlist (and repeats within the batch) are skipped
+      const existing = new Set(
+        (await db.select({ songId: playlistSongs.songId }).from(playlistSongs).where(eq(playlistSongs.playlistId, playlistId)))
+          .map((r) => r.songId),
+      );
+      if (!batch && existing.has(songs[0].songId)) {
         return new Response(JSON.stringify({
           error: 'Song already in playlist',
           code: 'DUPLICATE_SONG'
@@ -87,55 +92,47 @@ export const Route = createFileRoute("/api/playlists/$id/songs/")({
         .where(eq(playlistSongs.playlistId, playlistId))
         .then(rows => rows[0]);
 
-      const nextPosition = (maxPositionResult?.maxPosition ?? -1) + 1;
+      let nextPosition = (maxPositionResult?.maxPosition ?? -1) + 1;
+      const now = new Date();
+      const added: (typeof playlistSongs.$inferInsert & { id: string; position: number })[] = [];
+      for (const song of songs) {
+        if (existing.has(song.songId)) continue;
+        existing.add(song.songId);
+        added.push({
+          id: crypto.randomUUID(),
+          playlistId,
+          songId: song.songId,
+          songArtistTitle: formatArtistTitle(song.artistName, song.songTitle),
+          position: nextPosition++,
+          addedAt: now,
+        });
+      }
 
-      // Add song to playlist
-      const newSong = {
-        id: crypto.randomUUID(),
-        playlistId,
-        songId: validatedData.songId,
-        songArtistTitle: formatArtistTitle(validatedData.artistName, validatedData.songTitle),
-        position: nextPosition,
-        addedAt: new Date(),
-      };
+      if (added.length) {
+        await db.insert(playlistSongs).values(added);
+        await db
+          .update(userPlaylists)
+          .set({ updatedAt: new Date() })
+          .where(eq(userPlaylists.id, playlistId));
 
-      await db.insert(playlistSongs).values(newSong);
-
-      // Update playlist updatedAt
-      await db
-        .update(userPlaylists)
-        .set({ updatedAt: new Date() })
-        .where(eq(userPlaylists.id, playlistId));
-
-      // Mirror the add to Navidrome (back-fills the playlist if it was still
-      // local-only). Fire-and-forget — the local add is the source of truth, so
-      // we don't block the response on a best-effort Navidrome round-trip whose
-      // result we discard. mirrorAddSong never throws; guard anyway.
-      void mirrorAddSong(playlistId, session.user.id, validatedData.songId).catch(() => {});
+        // Mirror the adds to Navidrome (back-fills the playlist if it was still local-only), one at
+        // a time so Navidrome keeps the same order. Fire-and-forget: the local add is the source of
+        // truth. mirrorAddSong never throws; guard anyway.
+        void (async () => {
+          for (const song of added) await mirrorAddSong(playlistId, session.user.id, song.songId).catch(() => {});
+        })();
+      }
 
       return new Response(JSON.stringify({
-        data: {
-          success: true,
-          position: nextPosition,
-          song: newSong,
-        }
+        data: batch
+          ? { success: true, added: added.length, skipped: songs.length - added.length }
+          : { success: true, position: added[0].position, song: added[0] },
       }), {
         status: 201,
         headers: { 'Content-Type': 'application/json' }
       });
     } catch (error: unknown) {
       console.error('Failed to add song to playlist:', error);
-
-      if (error instanceof z.ZodError) {
-        return new Response(JSON.stringify({
-          code: 'VALIDATION_ERROR',
-          message: 'Invalid song data',
-          errors: error.issues,
-        }), {
-          status: 400,
-          headers: { 'Content-Type': 'application/json' }
-        });
-      }
 
       const message = error instanceof Error ? error.message : 'Failed to add song to playlist';
       return new Response(JSON.stringify({

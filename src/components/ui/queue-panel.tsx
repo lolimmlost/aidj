@@ -579,7 +579,11 @@ export function QueuePanel() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          songs: queueSongs.map(song => song.id),
+          songs: queueSongs.map(song => ({
+            songId: song.id,
+            artistName: song.artist || 'Unknown Artist',
+            songTitle: song.title || song.name || 'Unknown',
+          })),
         }),
       });
 
