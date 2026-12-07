@@ -43,7 +43,7 @@ export function DemoGuestSignIn({ redirectUrl }: { redirectUrl?: string }) {
         </p>
       )}
       <p className="text-xs text-muted-foreground">
-        Music by TOPSHELF BEATZ and Creative Commons artists.{' '}
+        All music by TOPSHELF BEATZ.{' '}
         <Link to="/credits" className="underline underline-offset-4 hover:text-foreground">
           Credits
         </Link>
