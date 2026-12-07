@@ -11,12 +11,13 @@ const widthOf = (sec: number) => Math.round(Math.min(300, Math.max(132, sec * 0.
 
 /** The live set as a timeline, following the playhead. */
 export function SetTimeline({ engine, snap, className }: { engine: LabEngine; snap: EngineSnapshot; className?: string }) {
+  // it reads the engine's clocks on every tick: React Compiler would cache those calls on `engine`
+  'use no memo';
   useTicker(snap.status === 'playing', 500);
   const timeline = useMemo(() => timelineFromSnap(snap), [snap]);
   const dur = snap.now?.analysis?.duration ?? 0;
   const pos = engine.position('now');
   const progress = dur > 0 && pos !== null ? pos / dur : 0;
-  // read the clock as its own statement: inline in the JSX, React Compiler caches the call on `engine`
   const elapsed = engine.setSeconds();
   return <TimelineStrip timeline={timeline} progress={progress} elapsed={elapsed} className={className} />;
 }
