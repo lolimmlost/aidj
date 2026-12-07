@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as authRouteRouteImport } from './routes/(auth)/route'
+import { Route as CreditsRouteImport } from './routes/credits'
 import { Route as DashboardRouteRouteImport } from './routes/dashboard/route'
 import { Route as InviteRouteImport } from './routes/invite'
 import { Route as authForgotPasswordRouteImport } from './routes/(auth)/forgot-password'
@@ -78,6 +79,7 @@ import { Route as ApiCoverArtSaveRouteImport } from './routes/api/cover-art/save
 import { Route as ApiCoverArtSearchRouteImport } from './routes/api/cover-art/search'
 import { Route as ApiCoverArtSearchArtistRouteImport } from './routes/api/cover-art/search-artist'
 import { Route as ApiDebugLogsRouteImport } from './routes/api/debug/logs'
+import { Route as ApiDemoGuestRouteImport } from './routes/api/demo/guest'
 import { Route as ApiDiscoveryFeedIndexRouteImport } from './routes/api/discovery-feed/index'
 import { Route as ApiDiscoveryFeedAnalyticsRouteImport } from './routes/api/discovery-feed/analytics'
 import { Route as ApiDiscoveryFeedInteractionsRouteImport } from './routes/api/discovery-feed/interactions'
@@ -220,6 +222,11 @@ const IndexRoute = IndexRouteImport.update({
 } as any)
 const authRouteRoute = authRouteRouteImport.update({
   id: '/(auth)',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CreditsRoute = CreditsRouteImport.update({
+  id: '/credits',
+  path: '/credits',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DashboardRouteRoute = DashboardRouteRouteImport.update({
@@ -564,6 +571,11 @@ const ApiCoverArtSearchArtistRoute = ApiCoverArtSearchArtistRouteImport.update({
 const ApiDebugLogsRoute = ApiDebugLogsRouteImport.update({
   id: '/api/debug/logs',
   path: '/api/debug/logs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDemoGuestRoute = ApiDemoGuestRouteImport.update({
+  id: '/api/demo/guest',
+  path: '/api/demo/guest',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiDiscoveryFeedIndexRoute = ApiDiscoveryFeedIndexRouteImport.update({
@@ -1292,6 +1304,7 @@ const LibraryArtistsIdAlbumsAlbumIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/dashboard': typeof DashboardRouteRouteWithChildren
+  '/credits': typeof CreditsRoute
   '/invite': typeof InviteRoute
   '/forgot-password': typeof authForgotPasswordRoute
   '/login': typeof authLoginRoute
@@ -1358,6 +1371,7 @@ export interface FileRoutesByFullPath {
   '/api/cover-art/search': typeof ApiCoverArtSearchRoute
   '/api/cover-art/search-artist': typeof ApiCoverArtSearchArtistRoute
   '/api/debug/logs': typeof ApiDebugLogsRoute
+  '/api/demo/guest': typeof ApiDemoGuestRoute
   '/api/discovery-feed/analytics': typeof ApiDiscoveryFeedAnalyticsRoute
   '/api/discovery-feed/interactions': typeof ApiDiscoveryFeedInteractionsRoute
   '/api/dj/grids': typeof ApiDjGridsRoute
@@ -1495,6 +1509,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/credits': typeof CreditsRoute
   '/invite': typeof InviteRoute
   '/forgot-password': typeof authForgotPasswordRoute
   '/login': typeof authLoginRoute
@@ -1560,6 +1575,7 @@ export interface FileRoutesByTo {
   '/api/cover-art/search': typeof ApiCoverArtSearchRoute
   '/api/cover-art/search-artist': typeof ApiCoverArtSearchArtistRoute
   '/api/debug/logs': typeof ApiDebugLogsRoute
+  '/api/demo/guest': typeof ApiDemoGuestRoute
   '/api/discovery-feed/analytics': typeof ApiDiscoveryFeedAnalyticsRoute
   '/api/discovery-feed/interactions': typeof ApiDiscoveryFeedInteractionsRoute
   '/api/dj/grids': typeof ApiDjGridsRoute
@@ -1700,6 +1716,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/(auth)': typeof authRouteRouteWithChildren
   '/dashboard': typeof DashboardRouteRouteWithChildren
+  '/credits': typeof CreditsRoute
   '/invite': typeof InviteRoute
   '/(auth)/forgot-password': typeof authForgotPasswordRoute
   '/(auth)/login': typeof authLoginRoute
@@ -1766,6 +1783,7 @@ export interface FileRoutesById {
   '/api/cover-art/search': typeof ApiCoverArtSearchRoute
   '/api/cover-art/search-artist': typeof ApiCoverArtSearchArtistRoute
   '/api/debug/logs': typeof ApiDebugLogsRoute
+  '/api/demo/guest': typeof ApiDemoGuestRoute
   '/api/discovery-feed/analytics': typeof ApiDiscoveryFeedAnalyticsRoute
   '/api/discovery-feed/interactions': typeof ApiDiscoveryFeedInteractionsRoute
   '/api/dj/grids': typeof ApiDjGridsRoute
@@ -1906,6 +1924,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/dashboard'
+    | '/credits'
     | '/invite'
     | '/forgot-password'
     | '/login'
@@ -1972,6 +1991,7 @@ export interface FileRouteTypes {
     | '/api/cover-art/search'
     | '/api/cover-art/search-artist'
     | '/api/debug/logs'
+    | '/api/demo/guest'
     | '/api/discovery-feed/analytics'
     | '/api/discovery-feed/interactions'
     | '/api/dj/grids'
@@ -2109,6 +2129,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/credits'
     | '/invite'
     | '/forgot-password'
     | '/login'
@@ -2174,6 +2195,7 @@ export interface FileRouteTypes {
     | '/api/cover-art/search'
     | '/api/cover-art/search-artist'
     | '/api/debug/logs'
+    | '/api/demo/guest'
     | '/api/discovery-feed/analytics'
     | '/api/discovery-feed/interactions'
     | '/api/dj/grids'
@@ -2313,6 +2335,7 @@ export interface FileRouteTypes {
     | '/'
     | '/(auth)'
     | '/dashboard'
+    | '/credits'
     | '/invite'
     | '/(auth)/forgot-password'
     | '/(auth)/login'
@@ -2379,6 +2402,7 @@ export interface FileRouteTypes {
     | '/api/cover-art/search'
     | '/api/cover-art/search-artist'
     | '/api/debug/logs'
+    | '/api/demo/guest'
     | '/api/discovery-feed/analytics'
     | '/api/discovery-feed/interactions'
     | '/api/dj/grids'
@@ -2519,6 +2543,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   authRouteRoute: typeof authRouteRouteWithChildren
   DashboardRouteRoute: typeof DashboardRouteRouteWithChildren
+  CreditsRoute: typeof CreditsRoute
   InviteRoute: typeof InviteRoute
   ApiAuthOptionsRoute: typeof ApiAuthOptionsRoute
   ApiCacheRoute: typeof ApiCacheRoute
@@ -2572,6 +2597,7 @@ export interface RootRouteChildren {
   ApiCoverArtSearchRoute: typeof ApiCoverArtSearchRoute
   ApiCoverArtSearchArtistRoute: typeof ApiCoverArtSearchArtistRoute
   ApiDebugLogsRoute: typeof ApiDebugLogsRoute
+  ApiDemoGuestRoute: typeof ApiDemoGuestRoute
   ApiDiscoveryFeedAnalyticsRoute: typeof ApiDiscoveryFeedAnalyticsRoute
   ApiDiscoveryFeedInteractionsRoute: typeof ApiDiscoveryFeedInteractionsRoute
   ApiDjGridsRoute: typeof ApiDjGridsRoute
@@ -2697,6 +2723,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: ''
       preLoaderRoute: typeof authRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/credits': {
+      id: '/credits'
+      path: '/credits'
+      fullPath: '/credits'
+      preLoaderRoute: typeof CreditsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard': {
@@ -3166,6 +3199,13 @@ declare module '@tanstack/react-router' {
       path: '/api/debug/logs'
       fullPath: '/api/debug/logs'
       preLoaderRoute: typeof ApiDebugLogsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/demo/guest': {
+      id: '/api/demo/guest'
+      path: '/api/demo/guest'
+      fullPath: '/api/demo/guest'
+      preLoaderRoute: typeof ApiDemoGuestRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/discovery-feed/': {
@@ -4293,6 +4333,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   authRouteRoute: authRouteRouteWithChildren,
   DashboardRouteRoute: DashboardRouteRouteWithChildren,
+  CreditsRoute: CreditsRoute,
   InviteRoute: InviteRoute,
   ApiAuthOptionsRoute: ApiAuthOptionsRoute,
   ApiCacheRoute: ApiCacheRoute,
@@ -4347,6 +4388,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCoverArtSearchRoute: ApiCoverArtSearchRoute,
   ApiCoverArtSearchArtistRoute: ApiCoverArtSearchArtistRoute,
   ApiDebugLogsRoute: ApiDebugLogsRoute,
+  ApiDemoGuestRoute: ApiDemoGuestRoute,
   ApiDiscoveryFeedAnalyticsRoute: ApiDiscoveryFeedAnalyticsRoute,
   ApiDiscoveryFeedInteractionsRoute: ApiDiscoveryFeedInteractionsRoute,
   ApiDjGridsRoute: ApiDjGridsRoute,

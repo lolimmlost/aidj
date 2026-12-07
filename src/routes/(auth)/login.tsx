@@ -6,6 +6,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
 import { AuthError, AuthHeading, SocialSignIn } from "~/components/auth/auth-ui";
+import { DemoGuestSignIn } from "~/components/demo/DemoGuestSignIn";
 import authClient from "~/lib/auth/auth-client";
 import { withRedirectParam } from "~/lib/auth/safe-redirect";
 import { getLinkPreview } from "~/lib/link-preview/get-link-preview";
@@ -75,6 +76,8 @@ function LoginForm() {
   return (
     <div>
       <AuthHeading title="Welcome back">Sign in to your library.</AuthHeading>
+
+      <DemoGuestSignIn redirectUrl={redirectUrl} />
 
       <form method="post" onSubmit={handleSubmit} className="space-y-4">
         <div className="space-y-1.5">

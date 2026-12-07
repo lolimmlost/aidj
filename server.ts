@@ -22,6 +22,29 @@ import { user } from './src/lib/db/schema';
 import { eq, asc } from 'drizzle-orm';
 import { initializeReconciliation } from './src/lib/services/library-reconciliation';
 import { logPageRequest } from './src/lib/services/page-request-log';
+import { demoBlock, isDemoMode } from './src/lib/demo/demo-mode';
+
+const DEMO = isDemoMode();
+
+/** Public demo: answer requests for switched-off features here, before they reach the app. */
+function refuseInDemo(req: import('http').IncomingMessage, res: import('http').ServerResponse): boolean {
+  let pathname: string;
+  try {
+    pathname = new URL(req.url || '/', 'http://demo.invalid').pathname;
+  } catch {
+    pathname = '/';
+  }
+  const block = demoBlock(pathname);
+  if (!block) return false;
+  if (block.kind === 'page') {
+    res.writeHead(302, { Location: '/dashboard' });
+    res.end();
+  } else {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not available in the demo' }));
+  }
+  return true;
+}
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -36,6 +59,13 @@ const HOST = process.env.HOST || '0.0.0.0';
  * the earliest user. Failures never block server startup.
  */
 async function bootstrapBackgroundJobs() {
+  if (DEMO) {
+    // no library reconciliation (the demo library never changes); expire guest accounts instead
+    const { startGuestCleanup } = await import('./src/lib/demo/guest-accounts');
+    startGuestCleanup();
+    console.log('[Server] Demo mode: guest cleanup scheduled, reconciliation off');
+    return;
+  }
   try {
     let userId: string | undefined = process.env.RECONCILIATION_USER_ID?.trim() || undefined;
 
@@ -89,6 +119,7 @@ async function start() {
     handler = (req, res) => {
       // every HTML page request in the log, so a launch stuck on a white screen shows (#446)
       logPageRequest(req, res);
+      if (DEMO && refuseInDemo(req, res)) return;
       serve(req, res, () => ssrHandler(req, res));
     };
     console.log('[Server] Loaded handler from dist/server/server.js');
