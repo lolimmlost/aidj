@@ -38,8 +38,15 @@ export function newGuestIdentity() {
  * A new guest's starting point: demo preferences, and the TOPSHELF BEATZ playlist (every beat, newest first), in the app
  * and mirrored to Navidrome so the Lab lists it as a crate too. Best effort: a guest without it still works.
  */
-export async function seedGuestLibrary(userId: string): Promise<void> {
+export async function seedGuestLibrary(userId: string, name = 'Guest', email = ''): Promise<void> {
   const now = new Date();
+  // the guest's own Navidrome account, before their first page asks for stars and playlists
+  try {
+    const { ensureNavidromeUser } = await import('~/lib/services/navidrome-users');
+    await ensureNavidromeUser(userId, name, email);
+  } catch (err) {
+    console.warn('[Demo] Guest Navidrome account not ready yet (created on first use):', err);
+  }
   // what makes AIDJ different is on from the first song: the AI DJ (seeding picks through the queue)
   // and the crossfade; the taste onboarding is skipped (its Last.fm step has nothing to talk to here)
   const prefs = createDefaultPreferences(userId, {
