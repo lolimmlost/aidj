@@ -1,1 +1,98 @@
-{ "name": "AIDJ demo set", "setBpm": 125, "mode": "dropchain", "tracks": [] }
+{
+  "name": "AIDJ demo set",
+  "setBpm": 140,
+  "mode": "dropchain",
+  "tracks": [
+    {
+      "id": "4Wu8d2JSQJCsZekGLe5G6I",
+      "title": "The Unbroken Thread (The Molecules of Life Remix)",
+      "artist": "morgantj",
+      "album": "The Unbroken Thread (The Molecules of Life Remix)",
+      "albumId": "1IqyJUw4f7sFSQV92qhogx",
+      "duration": 243
+    },
+    {
+      "id": "09tgrRIInxhlysLrZd5tvM",
+      "title": "Season",
+      "artist": "TOPSHELF BEATZ",
+      "album": "Beat Tape Vol. 1",
+      "albumId": "77hixrGA2mzFZVerTIvsbo",
+      "duration": 195,
+      "recipe": {
+        "kind": "swap",
+        "bars": 16
+      }
+    },
+    {
+      "id": "10yunxoOBJCqExaTw9zgXG",
+      "title": "The Right Voice (MorganTJ Whirlwind Remix)",
+      "artist": "morgantj",
+      "album": "The Right Voice (MorganTJ Whirlwind Remix)",
+      "albumId": "6MAB6IT9QAxq95D92EIC75",
+      "duration": 219,
+      "recipe": {
+        "kind": "swap",
+        "bars": 16
+      }
+    },
+    {
+      "id": "0nOPAkSpyiuv40L8efhKZM",
+      "title": "Bounce",
+      "artist": "TOPSHELF BEATZ",
+      "album": "Beat Tape Vol. 1",
+      "albumId": "77hixrGA2mzFZVerTIvsbo",
+      "duration": 96,
+      "recipe": {
+        "kind": "swap",
+        "bars": 16
+      }
+    },
+    {
+      "id": "4BsI1bcV3sFS920y0GS04A",
+      "title": "Tight",
+      "artist": "TOPSHELF BEATZ",
+      "album": "Beat Tape Vol. 2",
+      "albumId": "5C1hmeCKKvGbCzXqjToeKi",
+      "duration": 156,
+      "recipe": {
+        "bars": 8
+      }
+    },
+    {
+      "id": "6q6dvfS2ABVDJTl0nZ8wSI",
+      "title": "Waking Me Softly Featuring SnowFlake",
+      "artist": "Ghost_k (Ghost Kollective)",
+      "album": "Waking Me Softly Featuring SnowFlake",
+      "albumId": "0wilKQTUQ9Jc8uBARSSYAH",
+      "duration": 226,
+      "recipe": {
+        "kind": "chain",
+        "bars": 8
+      }
+    },
+    {
+      "id": "7scLSIExpOorGksx7CgwC5",
+      "title": "1.15.4",
+      "artist": "TOPSHELF BEATZ",
+      "album": "Beat Tape Vol. 2",
+      "albumId": "5C1hmeCKKvGbCzXqjToeKi",
+      "duration": 233,
+      "recipe": {
+        "kind": "chain",
+        "bars": 8
+      }
+    },
+    {
+      "id": "4k9bT5rCIZJWzeJ1vsZGig",
+      "title": "Growl",
+      "artist": "TOPSHELF BEATZ",
+      "album": "Beat Tape Vol. 1",
+      "albumId": "77hixrGA2mzFZVerTIvsbo",
+      "duration": 159,
+      "recipe": {
+        "kind": "chain",
+        "bars": 8
+      }
+    }
+  ]
+}
