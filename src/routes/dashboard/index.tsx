@@ -21,6 +21,7 @@ import { AurralDiscoverySection } from '@/components/dashboard/AurralDiscoverySe
 import { RecentlyAddedSection } from '@/components/dashboard/RecentlyAddedSection';
 import { FeaturedMixCard } from '@/components/dashboard/FeaturedMixCard';
 import { GlassHome } from '@/components/dashboard/GlassHome';
+import { DemoTour } from '@/components/demo/DemoTour';
 import { useGlassUi } from '@/lib/hooks/useGlassUi';
 
 export const Route = createFileRoute("/dashboard/")({
@@ -173,6 +174,7 @@ function DashboardIndex() {
     <div className="min-h-screen bg-background pb-24 md:pb-20 overflow-x-hidden">
       {glassHome ? <GlassHome /> : (
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8 pt-[calc(env(safe-area-inset-top)+var(--top-bar)+0.5rem)] md:pt-[env(safe-area-inset-top)] space-y-4 sm:space-y-6 lg:space-y-8">
+        <DemoTour />
         {/* Hero Section */}
         <DashboardHero
           userName={session?.user?.name}

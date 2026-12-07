@@ -47,6 +47,14 @@ export const Route = createFileRoute('/api/demo/guest')({
             console.error(`[Demo] Guest sign-up failed: HTTP ${res.status} ${await res.text().catch(() => '')}`);
             return json({ error: 'Could not start a demo session' }, 500);
           }
+          // their starting library; never blocks the sign-in
+          try {
+            const { seedGuestLibrary } = await import('~/lib/demo/guest-accounts');
+            const body = (await res.clone().json()) as { user?: { id?: string } };
+            if (body.user?.id) await seedGuestLibrary(body.user.id);
+          } catch (err) {
+            console.warn('[Demo] Could not seed the guest library:', err);
+          }
           const cookies = new Headers();
           for (const c of res.headers.getSetCookie()) cookies.append('Set-Cookie', c);
           return json({ ok: true }, 200, cookies);

@@ -6,6 +6,7 @@ import { getCoverArtUrl } from '@/components/ui/album-art';
 import { FEATURED_MIX_ID } from '@/lib/config/featured-mix';
 import { GlassFeaturedMix, useMixSong } from './FeaturedMixCard';
 import { GlassOnboarding } from '@/components/onboarding/GlassOnboarding';
+import { DemoTour } from '@/components/demo/DemoTour';
 import { cn } from '@/lib/utils';
 import { GlassBackdrop } from '@/components/glass/GlassBackdrop';
 import { isLikedSongsPlaylist } from '@/lib/playlists/liked';
@@ -180,6 +181,7 @@ export function GlassHome() {
           ))}
         </div>
 
+        {filter === 'all' && <DemoTour className="mb-5" />}
         {filter === 'all' && <GlassOnboarding className="mb-5" />}
 
         {filter === 'all' && <PinnedSection playlists={sorted} className="mb-5 block" />}
