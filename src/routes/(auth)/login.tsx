@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
+import { DemoGuestSignIn } from "~/components/demo/DemoGuestSignIn";
 import authClient from "~/lib/auth/auth-client";
 import { useAuthOptions } from "~/lib/auth/use-auth-options";
 import { withRedirectParam } from "~/lib/auth/safe-redirect";
@@ -178,6 +179,8 @@ function LoginForm() {
                 Your AI DJ is building your perfect queue
               </p>
             </div>
+
+            <DemoGuestSignIn redirectUrl={redirectUrl} />
 
             {/* Form */}
             <form method="post" onSubmit={handleSubmit} className="space-y-4">

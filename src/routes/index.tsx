@@ -6,6 +6,7 @@ import MoodSection from '~/components/landing/MoodSection';
 import IntegrationsSection from '~/components/landing/IntegrationsSection';
 import TechStackSection from '~/components/landing/TechStackSection';
 import CTASection from '~/components/landing/CTASection';
+import { isDemoMode } from '~/lib/demo/demo-mode';
 
 export const Route = createFileRoute('/')({
   component: Home,
@@ -13,6 +14,10 @@ export const Route = createFileRoute('/')({
     // If user is logged in, redirect to dashboard
     if (context.user) {
       throw redirect({ to: '/dashboard' });
+    }
+    // the public demo opens straight on the one-tap sign-in
+    if (isDemoMode()) {
+      throw redirect({ to: '/login' });
     }
   },
   head: () => ({ meta: [{ name: "robots", content: "index, follow" }] }),
