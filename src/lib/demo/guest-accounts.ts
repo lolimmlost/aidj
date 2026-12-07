@@ -2,7 +2,7 @@
  * Demo guest accounts (server only): create one per visitor, delete them once they expire.
  * See demo-mode.ts for why each visitor gets their own account.
  */
-import { and, inArray, like, lt, sql } from 'drizzle-orm';
+import { and, gte, inArray, like, lt, sql } from 'drizzle-orm';
 import { getConfig } from '~/lib/config/config';
 import { db } from '~/lib/db';
 import { navidromeUsers, user } from '~/lib/db/schema';
@@ -20,7 +20,7 @@ export async function guestCapReached(): Promise<boolean> {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(user)
-    .where(and(like(user.email, `%@${GUEST_EMAIL_DOMAIN}`), sql`${user.createdAt} >= ${since}`));
+    .where(and(like(user.email, `%@${GUEST_EMAIL_DOMAIN}`), gte(user.createdAt, since)));
   return (row?.n ?? 0) >= MAX_GUESTS_PER_DAY;
 }
 
