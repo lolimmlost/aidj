@@ -5,7 +5,10 @@
 import { and, gte, inArray, like, lt, sql } from 'drizzle-orm';
 import { getConfig } from '~/lib/config/config';
 import { db } from '~/lib/db';
-import { navidromeUsers, user } from '~/lib/db/schema';
+import { navidromeUsers, playlistSongs, user, userPlaylists, userPreferences } from '~/lib/db/schema';
+import { createDefaultPreferences } from '~/lib/utils/preference-merge';
+import { formatArtistTitle } from '~/lib/utils/song-artist-title';
+import topshelf from './topshelf-playlist.json';
 import { getAuthToken } from '~/lib/services/navidrome';
 import { GUEST_EMAIL_DOMAIN, GUEST_TTL_MS } from './demo-mode';
 
@@ -28,6 +31,45 @@ export async function guestCapReached(): Promise<boolean> {
 export function newGuestIdentity() {
   const id = hex(4);
   return { email: `guest-${id}@${GUEST_EMAIL_DOMAIN}`, password: hex(24), name: `Guest ${id.slice(0, 4).toUpperCase()}` };
+}
+
+/**
+ * A new guest's starting point: demo preferences, and the TOPSHELF BEATZ playlist (every beat, newest first), in the app
+ * and mirrored to Navidrome so the Lab lists it as a crate too. Best effort: a guest without it still works.
+ */
+export async function seedGuestLibrary(userId: string): Promise<void> {
+  const now = new Date();
+  // what makes AIDJ different is on from the first song: the AI DJ (seeding picks through the queue)
+  // and the crossfade; the taste onboarding is skipped (its Last.fm step has nothing to talk to here)
+  const prefs = createDefaultPreferences(userId, {
+    recommendationSettings: { aiDJEnabled: true, aiDJSeedQueueEnabled: true },
+    playbackSettings: { crossfadeDuration: 6 },
+  } as Parameters<typeof createDefaultPreferences>[1]);
+  await db
+    .insert(userPreferences)
+    .values({ ...prefs, onboardingStatus: { completed: false, skipped: true, skippedAt: now.toISOString() } } as unknown as typeof userPreferences.$inferInsert)
+    .onConflictDoNothing();
+  const playlistId = crypto.randomUUID();
+  await db.insert(userPlaylists).values({
+    id: playlistId,
+    userId,
+    name: topshelf.name,
+    description: topshelf.description,
+    songCount: topshelf.songs.length,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.insert(playlistSongs).values(
+    topshelf.songs.map((song, position) => ({
+      playlistId,
+      songId: song.id,
+      songArtistTitle: formatArtistTitle(song.artist, song.title),
+      position,
+      addedAt: now,
+    })),
+  );
+  const { ensurePlaylistOnNavidrome } = await import('~/lib/services/playlist-navidrome-mirror');
+  void ensurePlaylistOnNavidrome(playlistId, userId).catch(() => {});
 }
 
 /** Remove a guest's Navidrome account (their stars, playlists and play counts live there). */
