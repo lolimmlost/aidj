@@ -99,6 +99,10 @@ export interface ReplayInfo {
   name: string;
   /** every song of the replayed set, opener first */
   songIds: string[];
+  /** the set goes round: after its last song it mixes back into the opener, and on */
+  loop?: boolean;
+  /** every song with the recipe it comes in with, opener first (for the timeline) */
+  entries: ReplayEntry[];
 }
 
 export interface EngineSnapshot {
@@ -185,8 +189,10 @@ export class LabEngine {
   private loadAbort: AbortController | null = null;
   private refLevel = 0;
   private skipped = new Set<string>();
-  /** the rest of a replayed set, in order */
+  /** the rest of a replayed set, in order (a looping replay keeps every song, opener first) */
   private replayQueue: ReplayEntry[] = [];
+  /** a looping replay: the index in replayQueue auto-lock takes next */
+  private replayCursor = 0;
   /** the locked song came off the queue: replacing it puts it back in front, failing moves on to the next */
   private lockedFromQueue: string | null = null;
   /** auto-picks that failed in a row; auto-lock pauses at AUTO_FAIL_LIMIT */
@@ -484,14 +490,24 @@ export class LabEngine {
    * Start a set on `song`, from its first bar (or `fromBar`). With `replay`, auto-lock locks those
    * songs in order, each with the choices it had last time, then goes back to its own picks.
    */
-  async start(song: LabSong, fromBar?: number, replay?: { name: string; entries: ReplayEntry[] }) {
+  async start(song: LabSong, fromBar?: number, replay?: { name: string; entries: ReplayEntry[]; loop?: boolean }) {
     this.stop();
     const ctx = this.unlockAudio();
     this.skipped.clear();
     this.autoFails = 0;
-    this.replayQueue = replay?.entries ?? [];
-    this.set({ choices: {}, pinned: [], queue: [], replay: replay ? { name: replay.name, songIds: [song.id, ...replay.entries.map((e) => e.song.id)] } : undefined });
-    if (replay) labLog('replay', { set: replay.name, songs: replay.entries.length + 1 });
+    const loop = !!replay?.loop && replay.entries.length > 0;
+    // a loop keeps the opener in the list, so the last song mixes back into it
+    this.replayQueue = replay ? (loop ? [{ song }, ...replay.entries] : replay.entries) : [];
+    this.replayCursor = loop ? 1 : 0;
+    this.set({
+      choices: {},
+      pinned: [],
+      queue: [],
+      replay: replay
+        ? { name: replay.name, songIds: [song.id, ...replay.entries.map((e) => e.song.id)], loop: loop || undefined, entries: [{ song }, ...replay.entries] }
+        : undefined,
+    });
+    if (replay) labLog('replay', { set: replay.name, songs: replay.entries.length + 1, loop });
     this.setId = `${Date.now().toString(36)}`;
     this.setStartedAt = new Date().toISOString();
     this.startBpm = this.snap.setBpm;
@@ -723,6 +739,7 @@ export class LabEngine {
     if (!this.snap.replay) return;
     labLog('replay ended', { set: this.snap.replay.name, played: this.snap.history.length });
     this.replayQueue = [];
+    this.replayCursor = 0;
     this.set({ replay: undefined });
   }
 
@@ -1049,6 +1066,20 @@ export class LabEngine {
    * With nothing locked: lock the front of the queue, or with auto-lock on the best pick (also called when the
    * crate grows).
    */
+  /** A looping replay's next song: the one after the cursor that isn't playing and hasn't failed. */
+  private nextLoopEntry(): ReplayEntry | null {
+    const n = this.replayQueue.length;
+    const nowId = this.snap.now?.song.id;
+    for (let i = 0; i < n; i++) {
+      const idx = (this.replayCursor + i) % n;
+      const e = this.replayQueue[idx];
+      if (this.skipped.has(e.song.id) || e.song.id === nowId) continue;
+      this.replayCursor = (idx + 1) % n;
+      return e;
+    }
+    return null;
+  }
+
   maybeAutoLock() {
     if (!this.snap.now || this.snap.next || this.snap.status !== 'playing') return;
     if (this.autoFails >= AUTO_FAIL_LIMIT) return;
@@ -1060,6 +1091,15 @@ export class LabEngine {
       return;
     }
     if (!this.snap.autoLock) return;
+    // a looping replay goes round its list; a song that failed to load or lock is left out from then on
+    if (this.snap.replay?.loop) {
+      const entry = this.nextLoopEntry();
+      if (entry) {
+        void this.lock(entry.song, undefined, true);
+        return;
+      }
+      this.endReplay(); // every song failed: auto-lock's own picks take over
+    }
     // a replay locks its next song not played or skipped yet; once it runs out, the set carries on
     const queued = this.replayQueue.find((e) => !played.has(e.song.id));
     if (this.snap.replay && !queued) this.endReplay();

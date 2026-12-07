@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { findSongs, getCachedAnalysis, isPhone, listCrates, MAX_STRETCH, syncGridsToServer } from '@/lib/dj-lab/crate';
+import { DEMO_CRATE, findSongs, getCachedAnalysis, isPhone, listCrates, MAX_STRETCH, syncGridsToServer } from '@/lib/dj-lab/crate';
 import { loadSets, replayRecipe, setWhen, syncSets, type SavedSet } from '@/lib/dj-lab/sets';
 import { fitOctave, meterName } from '@/lib/dj-lab/analysis';
 import type { LabEngine, ReplayEntry } from '@/lib/dj-lab/engine';
@@ -35,6 +35,10 @@ import { GlassLabOverview } from '@/components/dj-lab/GlassLabOverview';
 import { useKnownBook } from '@/components/dj-lab/KnownExits';
 import { exitsFrom, savedRecipe, takeOf, takeRecipe } from '@/lib/dj-lab/known-takes';
 import { canonicalNavidromeId } from '@/lib/utils/navidrome-id';
+import { SetTimeline } from '@/components/dj-lab/SetTimeline';
+import { DemoSetCard } from '@/components/dj-lab/DemoSetCard';
+import { isDemoMode } from '@/lib/demo/demo-mode';
+import { demoLabSet, demoSetEntries } from '@/lib/demo/lab-set';
 
 const stretchPct = (setBpm: number, bpm: number) => {
   const pct = (setBpm / bpm - 1) * 100;
@@ -44,7 +48,8 @@ const stretchPct = (setBpm: number, bpm: number) => {
 export const Route = createFileRoute('/dj/lab')({
   beforeLoad: async ({ context, location }) => {
     if (!context.user) throw loginRedirect(location);
-    if (context.user.role !== 'admin') throw redirect({ to: '/dj' });
+    // admin-only while it's a prototype (#345); the public demo shows it to every guest
+    if (context.user.role !== 'admin' && !isDemoMode()) throw redirect({ to: '/dj' });
   },
   component: DJLab,
 });
@@ -80,7 +85,8 @@ function DJLab() {
 
   useEffect(() => {
     try {
-      setCrateId(localStorage.getItem(CRATE_KEY));
+      // a demo guest starts on the whole demo library
+      setCrateId(localStorage.getItem(CRATE_KEY) ?? (isDemoMode() ? DEMO_CRATE : null));
     } catch {
       // no storage: pick again
     }
@@ -226,6 +232,20 @@ function DJLab() {
       setReplaying(null);
     }
   };
+  // the demo's ready-made set: plays on its own and goes round (VITE_DEMO_MODE)
+  const playDemoSet = () => {
+    // inside the tap: iOS only lets a tap start the audio
+    engine.unlockAudio();
+    const [first, ...rest] = demoSetEntries();
+    if (!first) return;
+    engine.setMode(demoLabSet.mode);
+    engine.setSetBpm(demoLabSet.setBpm);
+    setTempoManual(true);
+    if (!snap.autoLock) engine.setAutoLock(true);
+    clearResumePoint();
+    labLog('demo set', { songs: rest.length + 1 });
+    void engine.start(first.song, undefined, { name: demoLabSet.name, entries: rest, loop: true });
+  };
   // the page went away mid-set, or the set is open in another window (#439): offer to pick it back up
   const resumePoint = useSyncExternalStore(subscribeResume, resumeSnapshot, () => null);
   const [resuming, setResuming] = useState(false);
@@ -284,6 +304,12 @@ function DJLab() {
         ) : (
           <LiveBar engine={engine} snap={snap} />
         ))}
+        {live && snap.now && (
+          <Card className="p-3">
+            <SetTimeline engine={engine} snap={snap} />
+          </Card>
+        )}
+        {!live && isDemoMode() && demoLabSet.tracks.length > 0 && <DemoSetCard set={demoLabSet} onPlay={playDemoSet} />}
         <Card className="space-y-2 p-2.5">
           {live && (
             <button

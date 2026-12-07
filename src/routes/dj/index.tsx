@@ -6,6 +6,7 @@ import { Card } from "@/components/ui/card";
 import { PageLayout } from "@/components/ui/page-layout";
 import { AIDJToggle } from "@/components/ai-dj-toggle";
 import { LabHero } from "@/components/dj-lab/LabHero";
+import { isDemoMode } from "@/lib/demo/demo-mode";
 
 export const Route = createFileRoute("/dj/")({
   beforeLoad: async ({ context, location }) => {
@@ -36,7 +37,7 @@ function DJIndex() {
     <PageLayout title="DJ" icon={<Disc className="h-5 w-5" />} backLink="" compact>
       <div className="mx-auto max-w-3xl space-y-3">
         {/* the Lab is admin-only while it's a prototype (#345) */}
-        {user?.role === "admin" && <LabHero />}
+        {(user?.role === "admin" || isDemoMode()) && <LabHero />}
 
         <Card className="p-3 sm:p-4">
           <AIDJToggle />
