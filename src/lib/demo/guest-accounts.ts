@@ -82,7 +82,7 @@ export async function deleteExpiredGuests(now = Date.now()): Promise<number> {
     where c.table_schema = 'public' and c.column_name = 'user_id' and t.table_type = 'BASE TABLE'`);
   const rows = (Array.isArray(tables) ? tables : (tables as { rows: { table_name: string }[] }).rows) as { table_name: string }[];
   for (const { table_name } of rows) {
-    await db.execute(sql`delete from ${sql.identifier(table_name)} where user_id = any(${ids})`);
+    await db.execute(sql`delete from ${sql.identifier(table_name)} where user_id in ${ids}`);
   }
   await db.delete(user).where(inArray(user.id, ids));
   return ids.length;
