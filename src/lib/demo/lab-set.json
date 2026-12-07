@@ -4,12 +4,12 @@
   "mode": "dropchain",
   "tracks": [
     {
-      "id": "4Wu8d2JSQJCsZekGLe5G6I",
-      "title": "The Unbroken Thread (The Molecules of Life Remix)",
-      "artist": "morgantj",
-      "album": "The Unbroken Thread (The Molecules of Life Remix)",
-      "albumId": "1IqyJUw4f7sFSQV92qhogx",
-      "duration": 243
+      "id": "5YZAW89p1gd0TgwCZ69tVW",
+      "title": "Bixby / Drugs",
+      "artist": "TOPSHELF BEATZ",
+      "album": "Beat Tape Vol. 1",
+      "albumId": "77hixrGA2mzFZVerTIvsbo",
+      "duration": 216
     },
     {
       "id": "09tgrRIInxhlysLrZd5tvM",
@@ -24,12 +24,12 @@
       }
     },
     {
-      "id": "10yunxoOBJCqExaTw9zgXG",
-      "title": "The Right Voice (MorganTJ Whirlwind Remix)",
-      "artist": "morgantj",
-      "album": "The Right Voice (MorganTJ Whirlwind Remix)",
-      "albumId": "6MAB6IT9QAxq95D92EIC75",
-      "duration": 219,
+      "id": "0hjECWMUVLSP9yvjJ6lpPD",
+      "title": "3.8v2",
+      "artist": "TOPSHELF BEATZ",
+      "album": "Beat Tape Vol. 2",
+      "albumId": "5C1hmeCKKvGbCzXqjToeKi",
+      "duration": 196,
       "recipe": {
         "kind": "swap",
         "bars": 16
@@ -59,12 +59,12 @@
       }
     },
     {
-      "id": "6q6dvfS2ABVDJTl0nZ8wSI",
-      "title": "Waking Me Softly Featuring SnowFlake",
-      "artist": "Ghost_k (Ghost Kollective)",
-      "album": "Waking Me Softly Featuring SnowFlake",
-      "albumId": "0wilKQTUQ9Jc8uBARSSYAH",
-      "duration": 226,
+      "id": "6LkFYgCniOzIHiEoQHcoKa",
+      "title": "Perct",
+      "artist": "TOPSHELF BEATZ",
+      "album": "Beat Tape Vol. 1",
+      "albumId": "77hixrGA2mzFZVerTIvsbo",
+      "duration": 110,
       "recipe": {
         "kind": "chain",
         "bars": 8
