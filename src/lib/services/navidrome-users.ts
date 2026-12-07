@@ -10,6 +10,7 @@
  */
 
 import { eq } from 'drizzle-orm';
+import { singleFlight } from '@/lib/utils/single-flight';
 import { db } from '../db';
 import { navidromeUsers, user } from '../db/schema';
 import { getConfig } from '../config/config';
@@ -240,7 +241,20 @@ export async function getNavidromeUserCreds(appUserId: string): Promise<Subsonic
  * Ensure a Navidrome account exists for the user. Creates one if needed.
  * Idempotent — safe to call on every user-scoped operation.
  */
-export async function ensureNavidromeUser(
+// One creation per user at a time: a new account's first page fires several user-scoped requests
+// at once, and without this each saw "no account", raced to create it, and all but one failed
+// (username conflict) with NAVIDROME_USER_UNAVAILABLE (503).
+const ensureInFlight = new Map<string, Promise<SubsonicCreds>>();
+
+export function ensureNavidromeUser(
+  appUserId: string,
+  name: string,
+  email: string
+): Promise<SubsonicCreds> {
+  return singleFlight(ensureInFlight, appUserId, () => ensureNavidromeUserOnce(appUserId, name, email));
+}
+
+async function ensureNavidromeUserOnce(
   appUserId: string,
   name: string,
   email: string
