@@ -16,7 +16,9 @@ export function SetTimeline({ engine, snap, className }: { engine: LabEngine; sn
   const dur = snap.now?.analysis?.duration ?? 0;
   const pos = engine.position('now');
   const progress = dur > 0 && pos !== null ? pos / dur : 0;
-  return <TimelineStrip timeline={timeline} progress={progress} elapsed={engine.setSeconds()} className={className} />;
+  // read the clock as its own statement: inline in the JSX, React Compiler caches the call on `engine`
+  const elapsed = engine.setSeconds();
+  return <TimelineStrip timeline={timeline} progress={progress} elapsed={elapsed} className={className} />;
 }
 
 /** A timeline strip: songs sized by how long they play, joined by how each one comes in. */
