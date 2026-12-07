@@ -28,6 +28,29 @@ import { initializeReconciliation } from './src/lib/services/library-reconciliat
 import { sweepStaleJobs } from './src/lib/services/stale-job-sweep';
 import { logPageRequest } from './src/lib/services/page-request-log';
 import { legacyRedirect } from './src/lib/utils/legacy-redirects';
+import { demoBlock, isDemoMode } from './src/lib/demo/demo-mode';
+
+const DEMO = isDemoMode();
+
+/** Public demo: answer requests for switched-off features here, before they reach the app. */
+function refuseInDemo(req: import('http').IncomingMessage, res: import('http').ServerResponse): boolean {
+  let pathname: string;
+  try {
+    pathname = new URL(req.url || '/', 'http://demo.invalid').pathname;
+  } catch {
+    pathname = '/';
+  }
+  const block = demoBlock(pathname);
+  if (!block) return false;
+  if (block.kind === 'page') {
+    res.writeHead(302, { Location: '/dashboard' });
+    res.end();
+  } else {
+    res.writeHead(403, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not available in the demo' }));
+  }
+  return true;
+}
 
 /** Old page addresses (bookmarks, history) answered with a redirect instead of a 404. */
 function redirectLegacy(req: import('http').IncomingMessage, res: import('http').ServerResponse): boolean {
@@ -60,6 +83,13 @@ const HOST = process.env.HOST || '0.0.0.0';
  * It also sweeps download/import jobs left at `processing` by a restart (#423).
  */
 async function bootstrapBackgroundJobs() {
+  if (DEMO) {
+    // no library reconciliation (the demo library never changes); expire guest accounts instead
+    const { startGuestCleanup } = await import('./src/lib/demo/guest-accounts');
+    startGuestCleanup();
+    console.log('[Server] Demo mode: guest cleanup scheduled, reconciliation off');
+    return;
+  }
   // Jobs run in this process, so a restart kills any that were running and
   // leaves their rows at `processing`. Mark old ones failed (#423).
   try {
@@ -124,6 +154,7 @@ async function start() {
     handler = (req, res) => {
       // every HTML page request in the log, so a launch stuck on a white screen shows (#446)
       logPageRequest(req, res);
+      if (DEMO && refuseInDemo(req, res)) return;
       if (redirectLegacy(req, res)) return;
       serve(req, res, () => ssrHandler(req, res));
     };
