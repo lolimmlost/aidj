@@ -937,7 +937,13 @@ export class LabEngine {
     return posAt(d, this.ctx.currentTime);
   }
 
-  /** Seconds until the locked blend starts (negative once it has). */
+  /** Seconds since the set's first song started (audio clock), or null before it does. */
+  setSeconds(): number | null {
+    const first = this.snap.history[0];
+    return first && this.ctx ? Math.max(0, this.ctx.currentTime - first.at) : null;
+  }
+
+    /** Seconds until the locked blend starts (negative once it has). */
   secondsToBlend(): number | null {
     const p = this.snap.next?.placed;
     return p && this.ctx ? p.tEntry - this.ctx.currentTime : null;

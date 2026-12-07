@@ -295,7 +295,13 @@ function DJLab() {
           <>
             {/* Glass UI (phones): canvas draft AD; desktop keeps the slim live bar */}
             <div className="md:hidden">
-              <GlassLabOverview engine={engine} snap={snap} pool={pool} crateName={crateName} />
+              <GlassLabOverview
+                engine={engine}
+                snap={snap}
+                pool={pool}
+                crateName={crateName}
+                afterDeck={<SetTimeline engine={engine} snap={snap} className="glass-surface rounded-[20px] p-3" />}
+              />
             </div>
             <div className="hidden md:contents">
               <LiveBar engine={engine} snap={snap} />
@@ -305,7 +311,8 @@ function DJLab() {
           <LiveBar engine={engine} snap={snap} />
         ))}
         {live && snap.now && (
-          <Card className="p-3">
+          // the glass overview (phones) shows it under the playing deck instead
+          <Card className={cn('p-3', glass && 'max-md:hidden')}>
             <SetTimeline engine={engine} snap={snap} />
           </Card>
         )}

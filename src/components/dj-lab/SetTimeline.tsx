@@ -10,17 +10,30 @@ const EASE = 'ease-[cubic-bezier(0.22,0.8,0.2,1)]';
 const widthOf = (sec: number) => Math.round(Math.min(300, Math.max(132, sec * 0.55)));
 
 /** The live set as a timeline, following the playhead. */
-export function SetTimeline({ engine, snap }: { engine: LabEngine; snap: EngineSnapshot }) {
+export function SetTimeline({ engine, snap, className }: { engine: LabEngine; snap: EngineSnapshot; className?: string }) {
   useTicker(snap.status === 'playing', 500);
   const timeline = useMemo(() => timelineFromSnap(snap), [snap]);
   const dur = snap.now?.analysis?.duration ?? 0;
   const pos = engine.position('now');
   const progress = dur > 0 && pos !== null ? pos / dur : 0;
-  return <TimelineStrip timeline={timeline} progress={progress} />;
+  return <TimelineStrip timeline={timeline} progress={progress} elapsed={engine.setSeconds()} className={className} />;
 }
 
 /** A timeline strip: songs sized by how long they play, joined by how each one comes in. */
-export function TimelineStrip({ timeline, progress = 0, title = 'Set timeline', className }: { timeline: Timeline; progress?: number; title?: string; className?: string }) {
+export function TimelineStrip({
+  timeline,
+  progress = 0,
+  elapsed = null,
+  title = 'Set timeline',
+  className,
+}: {
+  timeline: Timeline;
+  progress?: number;
+  /** seconds since the set started, when it's playing */
+  elapsed?: number | null;
+  title?: string;
+  className?: string;
+}) {
   const scroller = useRef<HTMLOListElement>(null);
   const nowRef = useRef<HTMLLIElement>(null);
   const nowKey = timeline.items.find((i) => i.state === 'now')?.key;
@@ -34,7 +47,6 @@ export function TimelineStrip({ timeline, progress = 0, title = 'Set timeline', 
   }, [nowKey]);
 
   if (!timeline.items.length) return null;
-  const total = timeline.items.reduce((s, i) => s + i.seconds, 0);
   const played = timeline.items.filter((i) => i.state === 'played').length;
 
   return (
@@ -42,8 +54,9 @@ export function TimelineStrip({ timeline, progress = 0, title = 'Set timeline', 
       <div className="flex items-baseline gap-2">
         <h2 className="font-mono text-[10px] font-semibold tracking-[0.14em] text-muted-foreground uppercase">{title}</h2>
         <span className="ml-auto font-mono text-[10px] tracking-[0.08em] text-muted-foreground uppercase tabular-nums">
-          {played ? `${played} played · ` : ''}~{clock(total)}
-          {timeline.loop ? ` · loop${timeline.lap > 1 ? ` ${timeline.lap}` : 's'}` : ''}
+          {elapsed !== null ? `${clock(elapsed)} in` : `${timeline.items.length} tracks`}
+          {played ? ` · ${played} played` : ''}
+          {timeline.loop ? (timeline.lap > 1 ? ` · lap ${timeline.lap}` : ' · loops') : ''}
         </span>
       </div>
       <ol

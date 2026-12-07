@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Lock, Pause, Play, SkipForward } from 'lucide-react';
 import { GlassCover } from '@/components/glass/rows';
 import { cn } from '@/lib/utils';
@@ -127,7 +127,20 @@ function Sparkline({ values }: { values: number[] }) {
  * engine's plan, and cover cards to lock what's next. LabMix stays below for
  * the full detail.
  */
-export function GlassLabOverview({ engine, snap, pool, crateName }: { engine: LabEngine; snap: EngineSnapshot; pool: Pool; crateName?: string }) {
+export function GlassLabOverview({
+  engine,
+  snap,
+  pool,
+  crateName,
+  afterDeck,
+}: {
+  engine: LabEngine;
+  snap: EngineSnapshot;
+  pool: Pool;
+  crateName?: string;
+  /** shown right under the playing deck (the whole-set timeline) */
+  afterDeck?: ReactNode;
+}) {
   useTicker(true, 250);
   const starred = useStarredIds();
   const now = snap.now;
@@ -479,6 +492,7 @@ export function GlassLabOverview({ engine, snap, pool, crateName }: { engine: La
           </button>
         )}
       </section>
+      {afterDeck}
 
       <section className="glass-surface space-y-2.5 rounded-[20px] p-3" aria-label="Next transition">
         {next && timeline ? (
