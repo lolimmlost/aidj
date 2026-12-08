@@ -1005,6 +1005,16 @@ function applyDiversityRules(
     }
   }
 
+  // A pool with too few artists to fill the batch (a one-artist library, or a niche seed) returned
+  // fewer songs than asked for, so AI DJ added one song at a time. Fill the rest from the best
+  // remaining candidates rather than come back short.
+  if (results.length < limit && uniqueArtists.size < limit) {
+    for (const candidate of scoredCandidates) {
+      if (results.length >= limit) break;
+      if (!results.includes(candidate)) results.push(candidate);
+    }
+  }
+
   // Add slight randomization in top 20% to avoid staleness
   const top20Percent = Math.ceil(results.length * 0.2);
   if (top20Percent > 1) {
