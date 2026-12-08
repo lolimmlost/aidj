@@ -29,6 +29,7 @@ import { sweepStaleJobs } from './src/lib/services/stale-job-sweep';
 import { logPageRequest } from './src/lib/services/page-request-log';
 import { legacyRedirect } from './src/lib/utils/legacy-redirects';
 import { demoBlock, isDemoMode } from './src/lib/demo/demo-mode';
+import { legacyRedirect } from './src/lib/utils/legacy-redirects';
 
 const DEMO = isDemoMode();
 
