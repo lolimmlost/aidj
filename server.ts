@@ -23,6 +23,7 @@ import { eq, asc } from 'drizzle-orm';
 import { initializeReconciliation } from './src/lib/services/library-reconciliation';
 import { logPageRequest } from './src/lib/services/page-request-log';
 import { demoBlock, isDemoMode } from './src/lib/demo/demo-mode';
+import { legacyRedirect } from './src/lib/utils/legacy-redirects';
 
 const DEMO = isDemoMode();
 
@@ -43,6 +44,22 @@ function refuseInDemo(req: import('http').IncomingMessage, res: import('http').S
     res.writeHead(403, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not available in the demo' }));
   }
+  return true;
+}
+
+/** Old page addresses (bookmarks, history) answered with a redirect instead of a 404. */
+function redirectLegacy(req: import('http').IncomingMessage, res: import('http').ServerResponse): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  let url: URL;
+  try {
+    url = new URL(req.url || '/', 'http://app.invalid');
+  } catch {
+    return false;
+  }
+  const to = legacyRedirect(url.pathname, url.search);
+  if (!to) return false;
+  res.writeHead(302, { Location: to });
+  res.end();
   return true;
 }
 
@@ -120,6 +137,7 @@ async function start() {
       // every HTML page request in the log, so a launch stuck on a white screen shows (#446)
       logPageRequest(req, res);
       if (DEMO && refuseInDemo(req, res)) return;
+      if (redirectLegacy(req, res)) return;
       serve(req, res, () => ssrHandler(req, res));
     };
     console.log('[Server] Loaded handler from dist/server/server.js');
