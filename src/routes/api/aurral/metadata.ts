@@ -5,9 +5,13 @@ import {
   errorResponse,
   serviceUnavailableResponse,
 } from '../../../lib/utils/api-response';
+import { isDemoMode } from '../../../lib/demo/demo-mode';
 
 const GET = withAuthAndErrorHandling(
   async ({ request }) => {
+    // The demo runs no artist-lookup service: answer "nothing found" instead of a 503 per artist page.
+    if (isDemoMode()) return successResponse({ metadata: null, found: false });
+
     const { isAurralConfigured, getEnrichedArtist, AurralUnavailableError } = await import('../../../lib/services/aurral');
 
     if (!(await isAurralConfigured())) {
