@@ -65,7 +65,7 @@ export async function GET({ request }: { request: Request }) {
     return Response.json({ data: [] });
   }
   type T = { id?: string; title?: string; artist?: string; at?: number; kind?: string; bars?: number; cues?: { entryA?: number; cueB?: number } };
-  type S = { id?: string; startedAt?: string; updatedAt?: string; setBpm?: number; mode?: string; tracks?: T[] };
+  type S = { id?: string; startedAt?: string; updatedAt?: string; setBpm?: number; mode?: string; replayOf?: string; tracks?: T[] };
   const sets: S[] = [];
   for (const f of files) {
     try {
@@ -85,6 +85,7 @@ export async function GET({ request }: { request: Request }) {
       updatedAt: s.updatedAt,
       setBpm: s.setBpm,
       mode: s.mode,
+      replayOf: typeof s.replayOf === 'string' ? s.replayOf : undefined,
       tracks: s.tracks!.map((t) => ({
         id: typeof t.id === 'string' ? canonicalNavidromeId(t.id) : '',
         title: t.title ?? '',
