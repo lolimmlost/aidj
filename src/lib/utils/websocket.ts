@@ -15,6 +15,11 @@ export interface ReconnectingWSOptions {
   onMessage?: (event: MessageEvent) => void;
 }
 
+/** close code the playback server sends a socket it can't tie to a session (server.ts / vite-ws-plugin) */
+export const WS_UNAUTHORIZED = 4001;
+/** how long a connection must stay open before it counts as a success and the backoff starts over */
+const STABLE_MS = 5000;
+
 /**
  * Create a WebSocket with automatic reconnection
  *
@@ -39,6 +44,9 @@ export function createReconnectingWebSocket(
   let ws: WebSocket | null = null;
   let retryCount = 0;
   let retryTimeout: ReturnType<typeof setTimeout> | null = null;
+  // the retry count resets once a connection has stayed open a while, not the moment it opens: a server
+  // that accepts and then closes straight away would otherwise be retried every second forever
+  let stableTimer: ReturnType<typeof setTimeout> | null = null;
   let isDestroyed = false;
   const messageQueue: string[] = [];
 
@@ -57,7 +65,10 @@ export function createReconnectingWebSocket(
     }
 
     ws.onopen = () => {
-      retryCount = 0; // Reset on successful connection
+      if (stableTimer) clearTimeout(stableTimer);
+      stableTimer = setTimeout(() => {
+        retryCount = 0;
+      }, STABLE_MS);
 
       // Flush any queued messages
       while (messageQueue.length > 0) {
@@ -71,6 +82,8 @@ export function createReconnectingWebSocket(
     };
 
     ws.onclose = (event) => {
+      if (stableTimer) clearTimeout(stableTimer);
+      stableTimer = null;
       onClose?.();
 
       if (isDestroyed) return;
@@ -78,6 +91,11 @@ export function createReconnectingWebSocket(
       // Don't reconnect on normal closure (code 1000)
       if (event.code === 1000) {
         console.log('[WS] Normal closure, not reconnecting');
+        return;
+      }
+      // Not signed in: retrying can't help (it hammered the server from the sign-in page every 2 s)
+      if (event.code === WS_UNAUTHORIZED) {
+        console.log('[WS] Not signed in, not reconnecting');
         return;
       }
 
@@ -125,6 +143,7 @@ export function createReconnectingWebSocket(
         return () => {
           isDestroyed = true;
           if (retryTimeout) clearTimeout(retryTimeout);
+          if (stableTimer) clearTimeout(stableTimer);
           ws?.close(1000, 'Client closed');
         };
       }
