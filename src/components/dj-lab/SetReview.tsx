@@ -1,11 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, Check, Loader2, Wrench } from 'lucide-react';
+import { ArrowDown, Check, Loader2, ThumbsUp, Wrench } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
 import { GlassSheet } from '@/components/glass/GlassSheet';
 import { getCoverArtUrl } from '@/components/ui/album-art';
 import type { KnownTechniquePick, KnownTransition, TransitionRole, TransitionStatus } from '@/lib/db/schema/known-transitions.schema';
 import type { SavedSet } from '@/lib/dj-lab/sets';
+import { liveThumbs, loadVotes } from '@/lib/dj-lab/votes';
+import { canonicalNavidromeId } from '@/lib/utils/navidrome-id';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { ROLE_META, STATUS_META } from './transition-meta';
@@ -18,13 +20,18 @@ interface Step {
   toTitle: string;
   toArtist: string;
   take: KnownTechniquePick;
+  /** you gave it a 👍 while the set played */
+  liked?: boolean;
 }
 
 const ROLES = Object.keys(ROLE_META) as TransitionRole[];
 const SWIPE_PX = 90;
 
-/** Every transition of a set, in play order (the take is how it was mixed in THIS set). */
-function stepsOf(set: SavedSet): Step[] {
+/**
+ * Every transition of a set (the take is how it was mixed in THIS set): the ones you gave a 👍 while it
+ * played first, then the rest, each group in play order.
+ */
+export function stepsOf(set: SavedSet, thumbs: Map<string, 'up' | 'down'> = new Map()): Step[] {
   const out: Step[] = [];
   for (let i = 1; i < set.tracks.length; i++) {
     const a = set.tracks[i - 1];
@@ -33,9 +40,10 @@ function stepsOf(set: SavedSet): Step[] {
     out.push({
       fromId: a.id, toId: b.id, fromTitle: a.title, fromArtist: a.artist, toTitle: b.title, toArtist: b.artist,
       take: { kind: b.kind, bars: b.bars, entryA: b.cues?.entryA ?? null, cueB: b.cues?.cueB ?? null },
+      liked: thumbs.get(`${canonicalNavidromeId(a.id)}>${canonicalNavidromeId(b.id)}`) === 'up',
     });
   }
-  return out;
+  return [...out.filter((s) => s.liked), ...out.filter((s) => !s.liked)];
 }
 
 const Cover = ({ id }: { id: string }) => (
@@ -48,7 +56,9 @@ const Cover = ({ id }: { id: string }) => (
  */
 export function SetReview({ set, onClose }: { set: SavedSet | null; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const steps = useMemo(() => (set ? stepsOf(set) : []), [set]);
+  // your live thumbs are in this browser (votes.ts), read when a set opens for review
+  const steps = useMemo(() => (set ? stepsOf(set, liveThumbs(loadVotes())) : []), [set]);
+  const likedCount = useMemo(() => steps.filter((s) => s.liked).length, [steps]);
   const [i, setI] = useState(0);
   const [tally, setTally] = useState({ proven: 0, needs_work: 0, skipped: 0 });
   const [dx, setDx] = useState(0);
@@ -118,7 +128,11 @@ export function SetReview({ set, onClose }: { set: SavedSet | null; onClose: () 
       tall
       title="Review the set"
       subtitle={done ? 'All done' : steps.length ? `Transition ${Math.min(i + 1, steps.length)} of ${steps.length}` : 'No transitions in this set'}
-      description="Mark each transition proven or needs work, or swipe it away"
+      description={
+        likedCount
+          ? `The ${likedCount === 1 ? 'one' : likedCount} you liked during the set ${likedCount === 1 ? 'comes' : 'come'} first. Mark each proven or needs work, or swipe it away`
+          : 'Mark each transition proven or needs work, or swipe it away'
+      }
       footer={
         !done && step ? (
           <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
@@ -191,6 +205,11 @@ export function SetReview({ set, onClose }: { set: SavedSet | null; onClose: () 
             setDx(0);
           }}
         >
+          {step.liked && (
+            <p className="mb-3 flex items-center gap-1.5 font-mono text-[11px] tracking-[0.06em] text-primary">
+              <ThumbsUp className="size-3.5" aria-hidden /> YOU LIKED THIS ONE LIVE
+            </p>
+          )}
           <div className="flex items-center gap-3">
             <Cover id={step.fromId} />
             <span className="min-w-0 flex-1">
