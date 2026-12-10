@@ -41,6 +41,8 @@ export interface SavedSet {
   setBpm: number;
   mode: MixMode;
   tracks: SavedTrack[];
+  /** the set this one plays again (a replay, or a replay continued from where it stopped, #569) */
+  replayOf?: string;
 }
 
 const KEY = 'aidj:dj-lab:sets';
@@ -121,3 +123,45 @@ export function replayRecipe(t: SavedTrack): Recipe | undefined {
   return undefined;
 }
 
+
+/** Where a stopped replay of `set` got to (#569): continue there. */
+export interface Continuation {
+  /** index in `set.tracks` of the song that was playing when the replay stopped */
+  from: number;
+  /** that song's bar it came in at in the replay, so it starts where it was mixed in */
+  fromBar?: number;
+  /** the replay that got there */
+  via: string;
+}
+
+/**
+ * The newest replay of `set` that stopped before its end, and where in `set` it got to. A replay names
+ * its set (replayOf); one saved before that existed counts when it opened with the same song and
+ * played only `set`'s songs, in `set`'s order. A replay that reached the last song has nothing to continue.
+ */
+export function continuation(set: SavedSet, sets: SavedSet[]): Continuation | null {
+  const started = Date.parse(set.startedAt) || 0;
+  const replays = sets
+    .filter((s) => s.id !== set.id && (Date.parse(s.startedAt) || 0) > started && s.tracks.length > 0)
+    .sort((a, b) => (Date.parse(b.startedAt) || 0) - (Date.parse(a.startedAt) || 0));
+  for (const r of replays) {
+    if (r.replayOf ? r.replayOf !== set.id : r.tracks[0].id !== set.tracks[0]?.id) continue;
+    // walk the replay through the set: each song found after the one before it. A continued replay can
+    // run past the set's end into auto-lock's own picks: those are skipped.
+    let at = -1;
+    let inOrder = true;
+    for (const t of r.tracks) {
+      const j = set.tracks.findIndex((o, k) => k > at && o.id === t.id);
+      if (j < 0) inOrder = false;
+      else at = j;
+    }
+    if (!r.replayOf && (!inOrder || r.tracks.length < 2)) continue;
+    if (at < 0) continue;
+    // the newest replay decides: if it finished, there's nothing to continue
+    if (at >= set.tracks.length - 1) return null;
+    const last = r.tracks[r.tracks.length - 1];
+    const fromBar = last.id === set.tracks[at].id && last.cues && Number.isFinite(last.cues.cueB) ? last.cues.cueB : undefined;
+    return { from: at, fromBar, via: r.id };
+  }
+  return null;
+}

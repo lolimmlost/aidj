@@ -194,16 +194,18 @@ function DJLab() {
     clearResumePoint();
     void engine.start(p.song);
   };
-  // a saved set played again: same songs, order, tempo and mode; auto-lock follows it
+  // a saved set played again: same songs, order, tempo and mode; auto-lock follows it. `from` starts it at
+  // that song (Continue / Start here, #569), at `fromBar` when given (where it was mixed in last time).
   const [replaying, setReplaying] = useState<string | null>(null);
-  const replaySet = async (set: SavedSet) => {
+  const replaySet = async (set: SavedSet, from = 0, fromBar?: number) => {
     // inside the tap: iOS only lets a tap start the audio
     engine.unlockAudio();
     setReplaying(set.id);
     try {
-      const songs = await findSongs(set.tracks, crate.songs);
+      const tracks = set.tracks.slice(from);
+      const songs = await findSongs(tracks, crate.songs);
       const entries: ReplayEntry[] = [];
-      set.tracks.forEach((t, i) => {
+      tracks.forEach((t, i) => {
         const song = songs[i];
         if (song && !entries.some((e) => e.song.id === song.id)) entries.push({ song, recipe: replayRecipe(t) });
       });
@@ -211,15 +213,18 @@ function DJLab() {
         toast.error("None of that set's songs are in the library any more");
         return;
       }
-      const lost = set.tracks.length - entries.length;
-      if (lost) toast.warning(`${lost} of ${set.tracks.length} songs weren't found: the replay skips them`);
+      const lost = tracks.length - entries.length;
+      if (lost) toast.warning(`${lost} of ${tracks.length} songs weren't found: the replay skips them`);
       engine.setMode(set.mode);
       engine.setSetBpm(set.setBpm);
       setTempoManual(true);
       if (!snap.autoLock) engine.setAutoLock(true);
       const [first, ...rest] = entries;
       clearResumePoint();
-      void engine.start(first.song, undefined, { name: setWhen(set.startedAt), entries: rest });
+      // the opener of a continued set starts where it came in, if it's still the song that was there
+      const bar = from > 0 && first.song.id === tracks[0].id ? fromBar : undefined;
+      if (from > 0) labLog('continue set', { set: set.id, from: from + 1, of: set.tracks.length, song: `${first.song.artist} – ${first.song.title}`, fromBar: bar });
+      void engine.start(first.song, bar, { name: setWhen(set.startedAt), entries: rest, of: set.id });
     } catch (e) {
       toast.error(`Couldn't replay: ${(e as Error).message}`);
     } finally {
@@ -480,7 +485,7 @@ function DJLab() {
                   </ul>
                 )}
                 {query && !shownOpeners.length && <p className="text-xs text-muted-foreground">Nothing matches “{query}”.</p>}
-                <RecentSets onReplay={(set) => void replaySet(set)} replaying={replaying} />
+                <RecentSets onReplay={(set, from, fromBar) => void replaySet(set, from, fromBar)} replaying={replaying} />
               </section>
             )}
           </TabsContent>
