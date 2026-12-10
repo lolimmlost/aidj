@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ---
 
-## [1.6.0] — 2026-11-28
+## [1.6.0] — 2026-12-10
 
 > **Final 1.6.0.** Everything in rc.2 and rc.3, plus the changes below. **The glass design is now the default** on every device. A device that switched it off keeps the classic look, and Settings › Appearance switches either way.
 
@@ -23,7 +23,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
   - The glass design now works on iPad and desktop, not just phones: floating frosted sidebars and player bar, one cover-tinted glow behind the app.
   - Home, Artists, Playlists, artist and album pages use their glass versions at every size.
 - 🔐 **Sign-in security.** better-auth 1.5.6 → 1.7.28 fixes a set of critical and high advisories (incl. account takeover via email-code sign-in). Rehearsed against a copy of production's accounts before going live.
-- 📦 **Dependencies refreshed.** `npm audit`: 29 → 4 (dev-only, moderate). CI now tests on Node 26, the version production runs.
+- 📦 **Dependencies refreshed.** `npm audit`: 29 → 5 (dev-only: 4 moderate, 1 low; none high or critical). CI now tests on Node 26, the version production runs.
 
 ### Added
 
@@ -68,6 +68,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **Playback settings:**
   - re-rendered on every playback tick;
   - reset the player's volume each time the page opened.
+- **New accounts:** a new user's first page could answer 503 on starred songs and playlists, because several requests raced to create the same Navidrome account. One creation per user now runs at a time (#537).
+- **Save queue as playlist** created the playlist but left it empty; bad add-song requests answered 500 instead of 400 (#538).
+- **Saved AI DJ, crossfade and autoplay settings** only reached the player on a few pages, so Glass Home, the Lab or a playlist played with stale values (a new account got crossfade 0). They now apply on every page, and the AI DJ fills batches that come back short (#563).
 - **Tests:** 101 tests failed on Node 25+ (its own localStorage hid jsdom's).
 - **Sign-in rate limiting:** each person's real IP is used behind Cloudflare and Traefik. better-auth 1.6+ would otherwise put everyone in one bucket.
 
@@ -76,6 +79,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **better-auth 1.7.28** (#467): fixes GHSA-qq9h-g4jm-xgf3, GHSA-965c-763c-88jm, GHSA-pw9m-5jxm-xr6h and the rest of the 1.5.6 bundle.
 - **seroval 1.6.12:** script and code injection advisories.
 - **`npm audit fix`:** eslint, typescript-eslint and minimatch.
+- **ws 8.23.2** (#580): GHSA-37g9-w4hg-h9qr, memory exhaustion through unbounded pong replies on the sync WebSocket.
+- **@tailwindcss/vite 4.1.18** (#580): its oxide no longer pulls in `tar` (build-time only; GHSA-25mm-r35j-6hgm and others). Held to 4.1.x so the CSS engine moves only a patch for this release.
+- **cross-spawn 7.1.2** (#580): GHSA-ghv9-86vm-4v8m and others (Windows-only).
 
 ### Removed
 
