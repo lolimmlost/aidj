@@ -3,6 +3,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import { admin, twoFactor } from "better-auth/plugins";
+import { APIError } from "better-auth/api";
 
 import { env } from "~/env/server";
 import { db } from "~/lib/db";
@@ -12,6 +13,7 @@ import {
   sendVerificationEmail,
 } from "~/lib/email/auth-emails";
 import { buildSocialProviders, getAuthOptions } from "~/lib/auth/auth-options";
+import { INVITE_ONLY_MESSAGE, mayCreateAccount } from "~/lib/auth/invite-only";
 
 // Email one-time codes are offered as a 2FA method only when a working sender
 // is configured (see getAuthOptions); otherwise /two-factor/send-otp answers
@@ -25,6 +27,21 @@ const getAuthConfig = createServerOnlyFn(() =>
     database: drizzleAdapter(db, {
       provider: "pg",
     }),
+
+    // Invite-only (INVITE_ONLY / INVITE_EMAILS, see invite-only.ts): every path that creates a user
+    // (email sign-up, /api/auth/register, a first GitHub/Google sign-in) passes through this hook.
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (user, ctx) => {
+            if (!mayCreateAccount(user.email, process.env, ctx?.path)) {
+              console.warn(`[auth] Sign-up refused (invite-only): ${user.email} via ${ctx?.path ?? "unknown"}`);
+              throw new APIError("FORBIDDEN", { message: INVITE_ONLY_MESSAGE, code: "INVITE_ONLY" });
+            }
+          },
+        },
+      },
+    },
 
     // https://www.better-auth.com/docs/concepts/session-management
     session: {
