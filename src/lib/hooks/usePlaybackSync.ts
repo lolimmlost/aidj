@@ -11,6 +11,7 @@
 import { useEffect, useRef, useMemo } from 'react';
 import { useAudioStore } from '../stores/audio';
 import { createReconnectingWebSocket } from '../utils/websocket';
+import authClient from '../auth/auth-client';
 import { getDeviceInfo } from '../utils/device';
 import { labLog, pageId } from '../dj-lab/log';
 import { isReleasedCopy, releaseReplacedCopy } from '../services/replaced-copy';
@@ -471,7 +472,12 @@ export function usePlaybackSync(): void {
     isShuffled: boolean;
   } | null>(null);
 
+  // Only signed in: on the sign-in page every request is refused, and the socket used to retry every 2 s
+  const { data: session } = authClient.useSession();
+  const userId = session?.user?.id;
+
   useEffect(() => {
+    if (!userId) return;
     // Create debounced sync inside effect where ref access is valid
     const debouncedSync = createDebounced(() => {
       pushStateToServer();
@@ -652,5 +658,5 @@ export function usePlaybackSync(): void {
       wsRef.current = null;
       _wsRef = null;
     };
-  }, [deviceInfo]);
+  }, [deviceInfo, userId]);
 }
