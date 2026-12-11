@@ -1,10 +1,9 @@
 import { useState, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from '@/lib/toast';
-import { Link2, Loader2, Unplug, Upload, ExternalLink } from 'lucide-react';
+import { ChevronRight, ClipboardPaste, ExternalLink, Link2, Loader2, Unplug, Upload } from 'lucide-react';
 import { SpotifyPlaylistPicker } from '../spotify-playlist-picker';
 import type { SpotifyPlaylistSummary } from '@/lib/services/spotify';
 
@@ -129,8 +128,13 @@ export function FileUploadStep({
     }
   };
 
+  const showSpotifyAccount = spotifyEnabled && !!spotifyStatus?.configured && !!onSpotifyPlaylistSelect;
+  const showSpotifyLink = spotifyEnabled && !!onUrlSubmit;
+  // Exportify is a CSV download, so it works for everyone, Spotify set up or not
+  const showExportify = !isSpotifyConnected;
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* Hidden file input */}
       <input
         ref={fileInputRef}
@@ -140,184 +144,32 @@ export function FileUploadStep({
         className="hidden"
       />
 
-      {/* Spotify OAuth — Connect & Browse */}
-      {spotifyEnabled && spotifyStatus?.configured && onSpotifyPlaylistSelect && (
-        <div>
-          <Label className="text-sm md:text-base font-medium mb-2 block">
-            Import from Spotify
-          </Label>
-
-          {!isSpotifyConnected ? (
-            <div className="space-y-2">
-              <Button
-                onClick={onSpotifyConnect}
-                variant="outline"
-                className="w-full gap-2"
-                size="sm"
-              >
-                <svg viewBox="0 0 24 24" className="h-4 w-4 fill-[#1DB954]" aria-hidden>
-                  <path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z" />
-                </svg>
-                Connect Spotify Account
-              </Button>
-              <p className="text-xs text-muted-foreground">
-                Connect your Spotify account to browse and import your private playlists.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">
-                  Connected as <span className="font-medium text-foreground">{spotifyStatus.username}</span>
-                </span>
-                {onSpotifyDisconnect && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={onSpotifyDisconnect}
-                    className="h-7 text-xs text-muted-foreground hover:text-destructive gap-1"
-                  >
-                    <Unplug className="h-3 w-3" />
-                    Disconnect
-                  </Button>
-                )}
-              </div>
-              <SpotifyPlaylistPicker onSelect={onSpotifyPlaylistSelect} />
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Exportify guided flow — shown when Spotify OAuth is not available */}
-      {spotifyEnabled && !spotifyStatus?.connected && (
-        <>
-          {spotifyStatus?.configured && onSpotifyPlaylistSelect && (
-            <Divider text="Or export via Exportify" />
-          )}
-          {!spotifyStatus?.configured && (
-            <Label className="text-sm md:text-base font-medium mb-2 block">
-              Import from Spotify
-            </Label>
-          )}
-          <div className="space-y-2">
-            {!showExportifySteps ? (
-              <Button
-                onClick={() => setShowExportifySteps(true)}
-                variant="outline"
-                className="w-full gap-2"
-                size="sm"
-              >
-                <svg viewBox="0 0 24 24" className="h-4 w-4 fill-[#1DB954]" aria-hidden>
-                  <path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z" />
-                </svg>
-                Import via Exportify
-              </Button>
-            ) : (
-              <div className="rounded-lg border bg-card p-3 space-y-3">
-                <p className="text-sm font-medium">Export your Spotify playlist in 3 steps:</p>
-                <ol className="space-y-2.5 text-sm">
-                  <li className="flex gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground text-xs font-bold">1</span>
-                    <span>
-                      Open{' '}
-                      <a
-                        href="https://exportify.net"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-primary underline underline-offset-2 inline-flex items-center gap-0.5"
-                      >
-                        exportify.net <ExternalLink className="h-3 w-3" />
-                      </a>
-                      {' '}and log in with Spotify
-                    </span>
-                  </li>
-                  <li className="flex gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground text-xs font-bold">2</span>
-                    <span>Find your playlist and click <strong>Export</strong> to download a CSV file</span>
-                  </li>
-                  <li className="flex gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground text-xs font-bold">3</span>
-                    <span>Upload the CSV file here:</span>
-                  </li>
-                </ol>
-                <Button
-                  onClick={handleChooseFile}
-                  variant="default"
-                  className="w-full gap-2"
-                  size="sm"
-                >
-                  <Upload className="h-4 w-4" />
-                  Upload CSV File
-                </Button>
-              </div>
-            )}
-          </div>
-        </>
-      )}
-
-      {/* Spotify URL Import (public playlists) */}
-      {spotifyEnabled && onUrlSubmit && (
-        <>
-          <Divider text="Or paste a public Spotify link" />
-          <div className="space-y-2">
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <Link2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="https://open.spotify.com/playlist/..."
-                  value={spotifyUrl}
-                  onChange={(e) => setSpotifyUrl(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && isValidSpotifyUrl) {
-                      handleSpotifySubmit();
-                    }
-                  }}
-                  className="pl-9 font-mono text-sm"
-                  disabled={isLoadingUrl}
-                />
-              </div>
-              <Button
-                onClick={handleSpotifySubmit}
-                disabled={!isValidSpotifyUrl || isLoadingUrl}
-                size="sm"
-                className="shrink-0"
-              >
-                {isLoadingUrl ? (
-                  <>
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                    Fetching...
-                  </>
-                ) : (
-                  'Import'
-                )}
-              </Button>
-            </div>
-          </div>
-        </>
-      )}
-
-      {/* File Upload + Paste Content */}
-      <Divider text="Or upload a file" />
-      <div className="space-y-3">
-        <Button
+      {/* From a file: the one every user can do */}
+      <section className="space-y-2">
+        <SectionLabel>From a file</SectionLabel>
+        <button
+          type="button"
           onClick={handleChooseFile}
-          variant="outline"
-          className="w-full gap-2"
-          size="sm"
+          className="group flex w-full items-center gap-3 rounded-2xl border border-dashed border-foreground/20 bg-foreground/[0.03] p-3 text-left transition-colors duration-200 [-webkit-tap-highlight-color:transparent] hover:border-primary/50 hover:bg-primary/5 active:scale-[0.99]"
         >
-          <Upload className="h-4 w-4" />
-          Choose File
-        </Button>
-        <p className="text-xs text-muted-foreground text-center">
-          M3U, XSPF, JSON, or CSV
-        </p>
+          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary/15 text-primary">
+            <Upload className="size-5" aria-hidden />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] font-semibold">Choose a file</span>
+            <span className="block text-[13px] text-muted-foreground">M3U, XSPF, JSON or CSV</span>
+          </span>
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:translate-x-1" aria-hidden />
+        </button>
 
         {!showPasteArea ? (
           <button
+            type="button"
             onClick={() => setShowPasteArea(true)}
-            className="w-full text-xs text-muted-foreground hover:text-foreground transition-colors py-1"
+            className="flex h-9 items-center gap-1.5 px-1 text-[13px] font-semibold text-primary [-webkit-tap-highlight-color:transparent]"
           >
-            Or paste content manually...
+            <ClipboardPaste className="size-4" aria-hidden />
+            Paste playlist text instead
           </button>
         ) : (
           <div className="space-y-2">
@@ -328,31 +180,148 @@ export function FileUploadStep({
               className="min-h-[100px] font-mono text-sm resize-y"
               autoFocus
             />
-            <Button
-              onClick={handlePaste}
-              disabled={!pastedContent.trim()}
-              variant="outline"
-              className="w-full"
-              size="sm"
-            >
-              Import from Pasted Content
+            <Button onClick={handlePaste} disabled={!pastedContent.trim()} variant="outline" className="w-full">
+              Import pasted text
             </Button>
           </div>
         )}
-      </div>
+      </section>
+
+      {(showSpotifyAccount || showSpotifyLink || showExportify) && (
+        <section className="space-y-2.5">
+          <SectionLabel>From Spotify</SectionLabel>
+
+          {/* Spotify OAuth — Connect & Browse */}
+          {showSpotifyAccount && (
+            !isSpotifyConnected ? (
+              <div className="space-y-1.5">
+                <Button onClick={onSpotifyConnect} variant="outline" className="w-full gap-2">
+                  <SpotifyIcon />
+                  Connect Spotify account
+                </Button>
+                <p className="px-1 text-xs text-muted-foreground">
+                  Browse and import your private playlists.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">
+                    Connected as <span className="font-medium text-foreground">{spotifyStatus?.username}</span>
+                  </span>
+                  {onSpotifyDisconnect && (
+                    <button
+                      type="button"
+                      onClick={onSpotifyDisconnect}
+                      className="flex h-9 items-center gap-1 px-1 text-xs text-muted-foreground transition-colors hover:text-destructive"
+                    >
+                      <Unplug className="h-3 w-3" aria-hidden />
+                      Disconnect
+                    </button>
+                  )}
+                </div>
+                {onSpotifyPlaylistSelect && <SpotifyPlaylistPicker onSelect={onSpotifyPlaylistSelect} />}
+              </div>
+            )
+          )}
+
+          {/* Spotify URL Import (public playlists) */}
+          {showSpotifyLink && (
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Link2 className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                <Input
+                  aria-label="Public Spotify playlist link"
+                  placeholder="Paste a public playlist link"
+                  value={spotifyUrl}
+                  onChange={(e) => setSpotifyUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && isValidSpotifyUrl) {
+                      handleSpotifySubmit();
+                    }
+                  }}
+                  className="pl-9 text-sm"
+                  disabled={isLoadingUrl}
+                />
+              </div>
+              <Button onClick={handleSpotifySubmit} disabled={!isValidSpotifyUrl || isLoadingUrl} className="shrink-0">
+                {isLoadingUrl ? <Loader2 className="h-4 w-4 animate-spin" aria-label="Fetching" /> : 'Import'}
+              </Button>
+            </div>
+          )}
+
+          {/* Exportify guided flow — a CSV, so it needs no Spotify setup */}
+          {showExportify && (
+            !showExportifySteps ? (
+              <button
+                type="button"
+                onClick={() => setShowExportifySteps(true)}
+                className="group flex w-full items-center gap-3 rounded-2xl bg-foreground/[0.04] p-3 text-left transition-colors duration-200 [-webkit-tap-highlight-color:transparent] hover:bg-foreground/[0.07]"
+              >
+                <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-[#1DB954]/15">
+                  <SpotifyIcon />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-semibold">Export with Exportify</span>
+                  <span className="block text-[13px] text-muted-foreground">Any playlist, as a CSV you upload here</span>
+                </span>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-hover:translate-x-1" aria-hidden />
+              </button>
+            ) : (
+              <div className="space-y-3 rounded-2xl bg-foreground/[0.04] p-3">
+                <p className="text-sm font-semibold">Export your Spotify playlist in 3 steps</p>
+                <ol className="space-y-2.5 text-sm">
+                  <li className="flex gap-2.5">
+                    <StepNumber n={1} />
+                    <span>
+                      Open{' '}
+                      <a
+                        href="https://exportify.net"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 text-primary underline underline-offset-2"
+                      >
+                        exportify.net <ExternalLink className="h-3 w-3" aria-hidden />
+                      </a>{' '}
+                      and log in with Spotify
+                    </span>
+                  </li>
+                  <li className="flex gap-2.5">
+                    <StepNumber n={2} />
+                    <span>Find your playlist and tap <strong>Export</strong> to download a CSV</span>
+                  </li>
+                  <li className="flex gap-2.5">
+                    <StepNumber n={3} />
+                    <span>Upload the CSV here</span>
+                  </li>
+                </ol>
+                <Button onClick={handleChooseFile} className="w-full gap-2">
+                  <Upload className="h-4 w-4" aria-hidden />
+                  Upload CSV
+                </Button>
+              </div>
+            )
+          )}
+        </section>
+      )}
     </div>
   );
 }
 
-function Divider({ text }: { text: string }) {
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return <h3 className="px-1 text-[13px] font-semibold text-muted-foreground">{children}</h3>;
+}
+
+function StepNumber({ n }: { n: number }) {
   return (
-    <div className="relative">
-      <div className="absolute inset-0 flex items-center">
-        <div className="w-full border-t" />
-      </div>
-      <div className="relative flex justify-center text-xs uppercase">
-        <span className="bg-background px-2 text-muted-foreground">{text}</span>
-      </div>
-    </div>
+    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-primary-foreground">{n}</span>
+  );
+}
+
+function SpotifyIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0 fill-[#1DB954]" aria-hidden>
+      <path d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141C9.6 9.9 15 10.561 18.72 12.84c.361.181.54.78.241 1.2zm.12-3.36C15.24 8.4 8.82 8.16 5.16 9.301c-.6.179-1.2-.181-1.38-.721-.18-.601.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.721 1.621.539.3.719 1.02.419 1.56-.299.421-1.02.599-1.559.3z" />
+    </svg>
   );
 }

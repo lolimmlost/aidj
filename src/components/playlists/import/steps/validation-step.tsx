@@ -53,12 +53,12 @@ export function ValidationStep({
   return (
     <div className="space-y-4 md:space-y-6">
       {/* Validation Status */}
-      <div className="flex items-start gap-3 p-4 md:p-5 rounded-lg border bg-muted/30">
+      <div className="flex items-start gap-3 p-4 md:p-5 rounded-2xl bg-foreground/[0.04]">
         {validationResult.valid ? (
           <>
-            <CheckCircle2 className="h-5 w-5 md:h-6 md:w-6 text-green-500 mt-0.5 flex-shrink-0" />
+            <CheckCircle2 className="h-5 w-5 md:h-6 md:w-6 text-success mt-0.5 flex-shrink-0" />
             <div className="flex-1 min-w-0">
-              <p className="font-medium md:text-lg text-green-700 dark:text-green-400">
+              <p className="font-medium md:text-lg text-success">
                 Playlist validated successfully
               </p>
               <p className="text-sm md:text-base text-muted-foreground mt-1">
