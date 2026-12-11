@@ -23,6 +23,7 @@ import { Route as ApiAuthOptionsRouteImport } from './routes/api/auth-options'
 import { Route as ApiCacheRouteImport } from './routes/api/cache'
 import { Route as ApiConfigRouteImport } from './routes/api/config'
 import { Route as ApiDebugLibraryRouteImport } from './routes/api/debug-library'
+import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiPlaylistRouteImport } from './routes/api/playlist'
 import { Route as ApiPreferencesRouteImport } from './routes/api/preferences'
 import { Route as ApiRecommendationsRouteImport } from './routes/api/recommendations'
@@ -280,6 +281,11 @@ const ApiConfigRoute = ApiConfigRouteImport.update({
 const ApiDebugLibraryRoute = ApiDebugLibraryRouteImport.update({
   id: '/api/debug-library',
   path: '/api/debug-library',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiHealthRoute = ApiHealthRouteImport.update({
+  id: '/api/health',
+  path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPlaylistRoute = ApiPlaylistRouteImport.update({
@@ -1302,6 +1308,7 @@ export interface FileRoutesByFullPath {
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
   '/api/debug-library': typeof ApiDebugLibraryRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/playlist': typeof ApiPlaylistRoute
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
@@ -1505,6 +1512,7 @@ export interface FileRoutesByTo {
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
   '/api/debug-library': typeof ApiDebugLibraryRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/playlist': typeof ApiPlaylistRoute
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
@@ -1710,6 +1718,7 @@ export interface FileRoutesById {
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
   '/api/debug-library': typeof ApiDebugLibraryRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/playlist': typeof ApiPlaylistRoute
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
@@ -1916,6 +1925,7 @@ export interface FileRouteTypes {
     | '/api/cache'
     | '/api/config'
     | '/api/debug-library'
+    | '/api/health'
     | '/api/playlist'
     | '/api/preferences'
     | '/api/recommendations'
@@ -2119,6 +2129,7 @@ export interface FileRouteTypes {
     | '/api/cache'
     | '/api/config'
     | '/api/debug-library'
+    | '/api/health'
     | '/api/playlist'
     | '/api/preferences'
     | '/api/recommendations'
@@ -2323,6 +2334,7 @@ export interface FileRouteTypes {
     | '/api/cache'
     | '/api/config'
     | '/api/debug-library'
+    | '/api/health'
     | '/api/playlist'
     | '/api/preferences'
     | '/api/recommendations'
@@ -2524,6 +2536,7 @@ export interface RootRouteChildren {
   ApiCacheRoute: typeof ApiCacheRoute
   ApiConfigRoute: typeof ApiConfigRoute
   ApiDebugLibraryRoute: typeof ApiDebugLibraryRoute
+  ApiHealthRoute: typeof ApiHealthRoute
   ApiPlaylistRoute: typeof ApiPlaylistRoute
   ApiPreferencesRoute: typeof ApiPreferencesRoute
   ApiRecommendationsRoute: typeof ApiRecommendationsRouteWithChildren
@@ -2781,6 +2794,13 @@ declare module '@tanstack/react-router' {
       path: '/api/debug-library'
       fullPath: '/api/debug-library'
       preLoaderRoute: typeof ApiDebugLibraryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/health': {
+      id: '/api/health'
+      path: '/api/health'
+      fullPath: '/api/health'
+      preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/playlist': {
@@ -4298,6 +4318,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCacheRoute: ApiCacheRoute,
   ApiConfigRoute: ApiConfigRoute,
   ApiDebugLibraryRoute: ApiDebugLibraryRoute,
+  ApiHealthRoute: ApiHealthRoute,
   ApiPlaylistRoute: ApiPlaylistRoute,
   ApiPreferencesRoute: ApiPreferencesRoute,
   ApiRecommendationsRoute: ApiRecommendationsRouteWithChildren,
