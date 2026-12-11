@@ -14,6 +14,7 @@
 | WS port | same server (vite plugin) |
 | Build | `npm run build` (node-server target) or `npm run build:cloudflare` |
 | Test | `npm test` (vitest, `src/**` only; CI runs it). `npm run test:e2e` (Playwright) runs locally only, not in CI |
+| Typecheck | CI's `typecheck` job is a ratchet (`scripts/ci/tsc-ratchet.mjs`): a PR fails only if a file has more `tsc` errors than on `main`. Main still has existing errors (371 on 2026-12-11), so plain `npx tsc --noEmit` fails |
 | DB | `npm run db` (drizzle-kit), `npm run db:studio` |
 | Deploy target | Prod: Docker image (`Dockerfile`, Node 26) on Coolify, deployed from `main`. Alternative: Cloudflare Pages |
 | Migrations | `drizzle/*.sql`. **Not run on deploy**: apply new ones to prod by hand before deploying |

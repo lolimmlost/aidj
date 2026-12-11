@@ -32,6 +32,44 @@ jobs:
       - name: Run unit tests
         run: npx vitest run
 
+  # Typecheck ratchet (#243). Main has a few hundred existing tsc errors, so a
+  # plain `tsc --noEmit` would always fail. On a pull request this counts the
+  # errors per file on the branch and on main, and fails only when a file gets
+  # worse. On a push to main it only reports the count.
+  typecheck:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Count errors on this branch
+        run: node scripts/ci/tsc-ratchet.mjs count "$RUNNER_TEMP/head-tsc.json"
+
+      - name: Count errors on the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "origin/$BASE_REF"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/base/node_modules"
+          node scripts/ci/tsc-ratchet.mjs count "$RUNNER_TEMP/base-tsc.json" "$RUNNER_TEMP/base"
+
+      - name: Typecheck (no new errors)
+        if: github.event_name == 'pull_request'
+        run: node scripts/ci/tsc-ratchet.mjs compare "$RUNNER_TEMP/base-tsc.json" "$RUNNER_TEMP/head-tsc.json"
+
   # TODO(e2e): The Playwright job was removed 2026-07-28 because it never
   # actually ran tests — `npm run dev` (Playwright's webServer) crashloops on
   # startup env validation since the job provides no env vars. Restoring it

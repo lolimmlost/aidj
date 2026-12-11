@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ---
 
+## [Unreleased]
+
+### Internal
+
+- **Typecheck in CI:** a new `typecheck` job fails a pull request only when a file has more TypeScript errors than on `main`, so the existing errors never block a merge and the count can only go down (#243).
+
+---
+
 ## [1.6.1] — 2026-12-11
 
 > Follow-up fixes to 1.6.0: playback on iPhone, cold starts, speed, and the playlist sheets.
