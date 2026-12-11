@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { GalleryVerticalEnd, LoaderCircle, ArrowLeft } from "lucide-react";
+import { LoaderCircle, ArrowLeft } from "lucide-react";
+import { AuthError, AuthHeading } from "~/components/auth/auth-ui";
 import { useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -52,75 +53,39 @@ function ForgotPasswordForm() {
 
   if (success) {
     return (
-      <div className="flex flex-col gap-6 max-w-sm mx-auto">
-        <div className="flex flex-col items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-md">
-            <GalleryVerticalEnd className="size-6" />
-          </div>
-          <h1 className="text-xl font-bold">Check your email</h1>
-          <p className="text-muted-foreground text-center text-sm max-w-xs">
-            If an account exists with that email, we&apos;ve sent a password
-            reset link. Check your inbox and spam folder.
-          </p>
-        </div>
-        <Link to="/login">
-          <Button variant="outline" className="w-full">
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to login
-          </Button>
-        </Link>
+      <div>
+        <AuthHeading title="Check your email">
+          If an account exists with that email, we&apos;ve sent a password reset link. Check your inbox and spam folder.
+        </AuthHeading>
+        <Button asChild variant="outline" className="w-full">
+          <Link to="/login">
+            <ArrowLeft className="h-4 w-4" />
+            Back to sign in
+          </Link>
+        </Button>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-6 max-w-sm mx-auto">
-      <form onSubmit={handleSubmit}>
-        <div className="flex flex-col gap-6">
-          <div className="flex flex-col items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-md">
-              <GalleryVerticalEnd className="size-6" />
-            </div>
-            <h1 className="text-xl font-bold">Forgot your password?</h1>
-            <p className="text-muted-foreground text-center text-sm max-w-xs">
-              Enter your email and we&apos;ll send you a link to reset your
-              password.
-            </p>
-          </div>
-          <div className="flex flex-col gap-5">
-            <div className="grid gap-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                name="email"
-                type="email"
-                placeholder="hello@example.com"
-                readOnly={isLoading}
-                required
-              />
-            </div>
-            <Button
-              type="submit"
-              className="w-full"
-              size="lg"
-              disabled={isLoading}
-            >
-              {isLoading && <LoaderCircle className="animate-spin" />}
-              {isLoading ? "Sending..." : "Send Reset Link"}
-            </Button>
-          </div>
-          {errorMessage && (
-            <span className="text-destructive text-center text-sm">
-              {errorMessage}
-            </span>
-          )}
+    <div>
+      <AuthHeading title="Forgot your password?">Enter your email and we&apos;ll send you a link to reset it.</AuthHeading>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="email">Email</Label>
+          <Input id="email" name="email" type="email" autoComplete="email" placeholder="hello@example.com" readOnly={isLoading} required />
         </div>
+        {errorMessage && <AuthError>{errorMessage}</AuthError>}
+        <Button type="submit" className="w-full" size="lg" disabled={isLoading}>
+          {isLoading && <LoaderCircle className="animate-spin" />}
+          {isLoading ? "Sending..." : "Send reset link"}
+        </Button>
       </form>
-      <div className="text-center text-sm">
-        <Link to="/login" className="underline underline-offset-4">
-          Back to login
+      <p className="mt-6 text-center text-sm">
+        <Link to="/login" className="text-muted-foreground underline underline-offset-4 hover:text-foreground">
+          Back to sign in
         </Link>
-      </div>
+      </p>
     </div>
   );
 }

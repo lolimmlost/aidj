@@ -39,6 +39,7 @@ import { cn } from '@/lib/utils';
 import { AIDJToggle } from '@/components/ai-dj-toggle';
 import { SleepTimerButton } from '@/components/player/SleepTimerButton';
 import { LikeHeart } from '@/components/player/LikeHeart';
+import { PickFeedback } from '@/components/player/PickFeedback';
 import { haptic } from '@/lib/utils/haptics';
 import { AddToPlaylistButton } from '@/components/playlists/AddToPlaylistButton';
 import { useAudioStore } from '@/lib/stores/audio';
@@ -417,6 +418,7 @@ export function NowPlayingFullscreen({
                   <p className="text-sm sm:text-base text-white/60 mt-1 truncate">{songArtist}</p>
                 )}
               </div>
+              <PickFeedback song={currentSong} onSkip={onNext} className={cn('shrink-0', glass ? 'md:hidden' : 'hidden')} iconClass="size-5" />
               {glass && (
                 <button
                   type="button"
@@ -528,6 +530,7 @@ export function NowPlayingFullscreen({
                 >
                   <LikeHeart liked={isLiked} effect={likeEffect} className="h-5 w-5" burst={18} />
                 </Button>
+                <PickFeedback song={currentSong} onSkip={onNext} className={cn(glass && 'max-md:hidden')} iconClass="size-5" />
                 {glass && phone ? (
                   <>
                     <Button

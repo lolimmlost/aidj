@@ -1,21 +1,13 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router';
+import { createFileRoute, Link } from '@tanstack/react-router';
 import { loginRedirect } from '~/lib/auth/login-redirect';
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PageLayout } from '@/components/ui/page-layout';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { toast } from '@/lib/toast';
-import { Youtube, Download, Music, Video, List, Trash2, CheckCircle, AlertCircle, Loader2, Info } from 'lucide-react';
+import { Youtube, Download, Music, Video, List, Trash2, CheckCircle, AlertCircle, Loader2, Info, Clock, Link as LinkIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { Banner, DlRow, DlSection, EmptyCard, GlassCard, PillLink, RowIcon, RowList, rowButton, rowIconButton } from '@/components/downloads/glass-downloads';
 import { queryKeys, queryPresets, createSmartPollingInterval } from '@/lib/query';
 
 export const Route = createFileRoute('/downloads/youtube')({
@@ -58,7 +50,6 @@ interface MeTubeStatus {
 }
 
 function YouTubeDownloadPage() {
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [url, setUrl] = useState('');
   const [format, setFormat] = useState<'mp3' | 'mp4'>('mp3');
@@ -143,254 +134,177 @@ function YouTubeDownloadPage() {
     }
   };
 
+  const queued = Object.values(status?.queue ?? {});
+  const history = Array.isArray(status?.history) ? status.history : [];
+  const configure = (
+    <Link to="/settings" search={{ tab: 'services' }} className="shrink-0 text-[13px] font-bold underline underline-offset-4">
+      Set up
+    </Link>
+  );
+
   return (
     <PageLayout
-      title="YouTube / SoundCloud"
-      description="Download from video platforms via MeTube"
-      icon={<Youtube className="h-5 w-5" />}
+      title="YouTube & SoundCloud"
+      description="Paste a link; MeTube saves the audio"
       backLink="/downloads"
       backLabel="Downloads"
       actions={
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => navigate({ to: '/downloads' })}>
-            Lidarr Downloads
-          </Button>
-          <Button variant="outline" onClick={() => navigate({ to: '/downloads/status' })}>
-            Download Status
-          </Button>
-        </div>
+        <PillLink to="/downloads/status">
+          <Clock className="size-4" />
+          Lidarr queue
+        </PillLink>
       }
     >
-      {/* Connection Status */}
       {statusError ? (
-        <Card className="border-destructive">
-          <CardContent className="py-4">
-            <div className="flex items-center gap-2 text-destructive">
-              <AlertCircle className="h-5 w-5" />
-              <span>MeTube not configured or unreachable. Please check your settings.</span>
-              <Button variant="link" onClick={() => navigate({ to: '/settings', search: { tab: 'services' } })}>
-                Configure MeTube
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+        <Banner tone="bad" icon={<AlertCircle className="size-5" />} action={configure}>
+          MeTube isn&apos;t set up or can&apos;t be reached.
+        </Banner>
       ) : status && !status.connected ? (
-        <Card className="border-yellow-500">
-          <CardContent className="py-4">
-            <div className="flex items-center gap-2 text-yellow-600">
-              <AlertCircle className="h-5 w-5" />
-              <span>{status.error || 'MeTube connection failed'}</span>
-              <Button variant="link" onClick={() => navigate({ to: '/settings', search: { tab: 'services' } })}>
-                Configure MeTube
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      ) : status?.connected ? (
-        <Card className="border-green-500">
-          <CardContent className="py-4">
-            <div className="flex items-center gap-2 text-green-600">
-              <CheckCircle className="h-5 w-5" />
-              <span>MeTube connected (v{status.version})</span>
-            </div>
-          </CardContent>
-        </Card>
+        <Banner tone="warn" icon={<AlertCircle className="size-5" />} action={configure}>
+          {status.error || 'MeTube connection failed'}
+        </Banner>
       ) : null}
 
-      {/* Download Form */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Add Download</CardTitle>
-          <CardDescription>
-            Paste a YouTube, SoundCloud, or Bandcamp URL to download
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="flex flex-col sm:flex-row gap-2">
-              <Input
-                placeholder="https://youtube.com/watch?v=... or search term"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                onKeyDown={handleKeyDown}
-                disabled={addDownload.isPending || !status?.connected}
-                className="flex-1"
-              />
-              <Select value={format} onValueChange={(v) => setFormat(v as 'mp3' | 'mp4')}>
-                <SelectTrigger className="w-[120px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="mp3">
-                    <div className="flex items-center gap-2">
-                      <Music className="h-4 w-4" />
-                      MP3
-                    </div>
-                  </SelectItem>
-                  <SelectItem value="mp4">
-                    <div className="flex items-center gap-2">
-                      <Video className="h-4 w-4" />
-                      MP4
-                    </div>
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <Button
-                type="submit"
-                disabled={addDownload.isPending || !url.trim() || !status?.connected}
-              >
-                {addDownload.isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                ) : (
-                  <Download className="h-4 w-4 mr-2" />
-                )}
-                Download
-              </Button>
-            </div>
-            <div className="flex items-center gap-4 text-sm text-muted-foreground">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isPlaylist}
-                  onChange={(e) => setIsPlaylist(e.target.checked)}
-                  className="rounded"
-                />
-                <List className="h-4 w-4" />
-                Download as playlist
-              </label>
-              <span>Supported: YouTube, SoundCloud, Bandcamp, Vimeo, Dailymotion</span>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-
-      {/* Where do files go? */}
-      <Card className="border-blue-500/30 bg-blue-500/5">
-        <CardContent className="py-4">
-          <div className="flex gap-3">
-            <Info className="h-5 w-5 text-blue-500 shrink-0 mt-0.5" />
-            <div className="text-sm text-muted-foreground space-y-1">
-              <p className="font-medium text-foreground">Where do downloaded files go?</p>
-              <p>
-                Files are saved to MeTube's configured output folder. To make them appear in your
-                music library, ensure MeTube's output directory is inside (or moved to) the folder
-                that Navidrome scans. You can configure this in MeTube's settings or set up a
-                post-download script to move files automatically.
-              </p>
-            </div>
+      <GlassCard className="space-y-3">
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div className="glass-flat flex h-12 items-center gap-2 rounded-2xl pl-3.5 pr-1.5">
+            <LinkIcon className="size-[18px] shrink-0 text-muted-foreground" />
+            <input
+              type="url"
+              inputMode="url"
+              enterKeyHint="go"
+              aria-label="Link to download"
+              placeholder="youtube.com/watch?v=… or a SoundCloud link"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={addDownload.isPending || !status?.connected}
+              className="min-w-0 flex-1 bg-transparent text-[15px] font-semibold outline-none placeholder:font-medium placeholder:text-foreground/60"
+            />
+            <button type="submit" className={rowButton} disabled={addDownload.isPending || !url.trim() || !status?.connected}>
+              {addDownload.isPending ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+              Get
+            </button>
           </div>
-        </CardContent>
-      </Card>
-
-      {/* Queue Status */}
-      {statusLoading ? (
-        <Card>
-          <CardHeader>
-            <Skeleton className="h-6 w-32" />
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2">
-              {[...Array(3)].map((_, i) => (
-                <Skeleton key={i} className="h-12 w-full" />
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      ) : status && Object.keys(status.queue).length > 0 ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Loader2 className="h-5 w-5 animate-spin" />
-              Downloading ({Object.keys(status.queue).length})
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              {Object.values(status.queue).map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between p-3 border rounded-lg"
-                >
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium truncate">{item.title || 'Downloading...'}</p>
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <span>{item.status}</span>
-                      {item.percent !== undefined && <span>{item.percent}%</span>}
-                      {item.speed && <span>{item.speed}</span>}
-                      {item.eta && <span>ETA: {item.eta}</span>}
-                    </div>
-                  </div>
-                  {item.percent !== undefined && (
-                    <div className="w-24 h-2 bg-muted rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-primary transition-all"
-                        style={{ width: `${item.percent}%` }}
-                      />
-                    </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="radiogroup" aria-label="Format" className="glass-flat flex h-9 rounded-full p-0.5">
+              {(['mp3', 'mp4'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  role="radio"
+                  aria-checked={format === f}
+                  onClick={() => setFormat(f)}
+                  className={cn(
+                    'flex items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors',
+                    format === f ? 'bg-foreground text-background' : 'text-muted-foreground',
                   )}
-                </div>
+                >
+                  {f === 'mp3' ? <Music className="size-3.5" /> : <Video className="size-3.5" />}
+                  {f === 'mp3' ? 'Audio' : 'Video'}
+                </button>
               ))}
             </div>
-          </CardContent>
-        </Card>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isPlaylist}
+              onClick={() => setIsPlaylist(!isPlaylist)}
+              className={cn(
+                'flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors',
+                isPlaylist ? 'bg-foreground text-background' : 'glass-flat text-muted-foreground',
+              )}
+            >
+              <List className="size-3.5" />
+              Whole playlist
+            </button>
+            {status?.connected && (
+              <span className="ml-auto flex items-center gap-1.5 text-xs font-semibold text-success">
+                <span className="size-2 rounded-full bg-current" />
+                MeTube {status.version ? `v${status.version}` : 'connected'}
+              </span>
+            )}
+          </div>
+        </form>
+        <p className="text-xs text-muted-foreground">YouTube, SoundCloud, Bandcamp, Vimeo and Dailymotion.</p>
+      </GlassCard>
+
+      {statusLoading ? (
+        <RowList>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex items-center gap-3 py-2.5">
+              <Skeleton className="size-12 rounded-xl" />
+              <div className="flex-1 space-y-2">
+                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-3 w-1/3" />
+              </div>
+            </div>
+          ))}
+        </RowList>
       ) : null}
 
-      {/* Download History */}
-      {status && Array.isArray(status.history) && status.history.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent Downloads ({status.history.length})</CardTitle>
-            <CardDescription>
-              Downloaded files are saved to your MeTube output folder
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2">
-              {status.history.slice(0, 20).map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between p-3 border rounded-lg"
-                >
-                  <div className="flex items-center gap-3 flex-1 min-w-0">
-                    {item.status === 'finished' ? (
-                      <CheckCircle className="h-5 w-5 text-green-500 flex-shrink-0" />
-                    ) : (
-                      <AlertCircle className="h-5 w-5 text-red-500 flex-shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <p className="font-medium truncate">{item.title}</p>
-                      {item.filename && (
-                        <p className="text-sm text-muted-foreground truncate">{item.filename}</p>
-                      )}
-                    </div>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
+      {queued.length > 0 && (
+        <DlSection title="Downloading" aside={queued.length}>
+          <RowList>
+            {queued.map((item) => (
+              <DlRow
+                key={item.id}
+                lead={
+                  <RowIcon className="text-primary">
+                    <Loader2 className="size-5 animate-spin" />
+                  </RowIcon>
+                }
+                title={item.title || 'Downloading…'}
+                sub={[item.status, item.percent !== undefined && `${Math.round(item.percent)}%`, item.speed, item.eta && `${item.eta} left`].filter(Boolean).join(' · ')}
+                progress={item.percent}
+              />
+            ))}
+          </RowList>
+        </DlSection>
+      )}
+
+      {history.length > 0 && (
+        <DlSection title="Recent" aside={history.length}>
+          <RowList>
+            {history.slice(0, 20).map((item) => (
+              <DlRow
+                key={item.id}
+                lead={
+                  <RowIcon className={item.status === 'finished' ? 'text-success' : 'text-destructive'}>
+                    {item.status === 'finished' ? <CheckCircle className="size-5" /> : <AlertCircle className="size-5" />}
+                  </RowIcon>
+                }
+                title={item.title}
+                sub={item.filename || (item.status === 'finished' ? 'Saved' : 'Failed')}
+                trailing={
+                  <button
+                    type="button"
+                    className={rowIconButton}
+                    aria-label={`Remove ${item.title} from the list`}
                     onClick={() => deleteDownload.mutate([item.id])}
                     disabled={deleteDownload.isPending}
                   >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
+                    <Trash2 className="size-4" />
+                  </button>
+                }
+              />
+            ))}
+          </RowList>
+        </DlSection>
       )}
 
-      {/* Empty State */}
-      {status && (!Array.isArray(status.history) || status.history.length === 0) && Object.keys(status.queue || {}).length === 0 && (
-        <Card>
-          <CardContent className="py-12 text-center">
-            <Youtube className="h-12 w-12 mx-auto mb-4 text-muted-foreground opacity-50" />
-            <h3 className="font-semibold text-lg mb-2">No downloads yet</h3>
-            <p className="text-muted-foreground">
-              Paste a YouTube URL above to start downloading music
-            </p>
-          </CardContent>
-        </Card>
+      {status && history.length === 0 && queued.length === 0 && (
+        <EmptyCard icon={<Youtube className="size-10" />} title="No downloads yet">
+          Paste a link above to save its audio.
+        </EmptyCard>
       )}
+
+      <Banner tone="info" icon={<Info className="size-5" />}>
+        <span className="font-normal text-muted-foreground">
+          <span className="font-semibold text-foreground">Where files go: </span>
+          MeTube saves to its own output folder. Point it inside the folder Navidrome scans (or move files there) and they show up in your library.
+        </span>
+      </Banner>
     </PageLayout>
   );
 }

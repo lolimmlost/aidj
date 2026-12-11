@@ -38,6 +38,8 @@ const PreferencesSchema = z.object({
     djMatchingEnabled: z.boolean().optional(),
     bpmAnalysisEnabled: z.boolean().optional(),
     djMatchingMinScore: z.number().min(0).max(1).optional(),
+    moreLikeThisCount: z.number().int().min(1).max(10).optional(),
+    moreLikeThisSpread: z.number().int().min(3).max(30).optional(),
     // Queue Seeding Settings
     aiDJSeedQueueEnabled: z.boolean().optional(),
     aiDJSeedDensity: z.number().min(1).max(5).optional(),

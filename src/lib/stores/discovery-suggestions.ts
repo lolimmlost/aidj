@@ -561,8 +561,6 @@ export const useDiscoverySuggestionsStore = create<DiscoverySuggestionsState>()(
 
         const { data } = await response.json();
         set({ settings: data });
-
-        toast.success('Settings updated');
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to update settings';
         toast.error(message);

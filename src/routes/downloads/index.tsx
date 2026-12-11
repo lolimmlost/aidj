@@ -1,15 +1,13 @@
-import { createFileRoute, useSearch, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link, useSearch } from '@tanstack/react-router'
 import { loginRedirect } from '~/lib/auth/login-redirect';
 import { useState, useEffect } from 'react'
-import { search } from '@/lib/services/lidarr'
+import type { Album, Artist } from '@/lib/services/lidarr'
 import { search as searchNavidrome } from '@/lib/services/navidrome'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/lib/toast'
-import { Youtube, Music, Download, Clock } from 'lucide-react'
+import { Check, ChevronRight, Clock, Disc3, Download, History, Loader2, Mic2, Plus, Search, Youtube } from 'lucide-react'
 import { PageLayout } from '@/components/ui/page-layout'
+import { DlRow, DlSection, EmptyCard, PillLink, RowIcon, RowList, rowButton } from '@/components/downloads/glass-downloads'
 
 export const Route = createFileRoute('/downloads/')({
   validateSearch: (search: Record<string, unknown>) => {
@@ -39,11 +37,12 @@ interface SearchResult {
 
 function DownloadsPage() {
   const { search: initialSearch } = useSearch({ from: '/downloads/' })
-  const navigate = useNavigate()
   const [searchQuery, setSearchQuery] = useState(initialSearch || '')
   const [searchResults, setSearchResults] = useState<SearchResult[]>([])
   const [isSearching, setIsSearching] = useState(false)
   const [isAdding, setIsAdding] = useState<string | null>(null)
+  // "Nothing found" only after a search ran, not while typing the first one.
+  const [hasSearched, setHasSearched] = useState(false)
 
   const handleSearch = async () => {
     if (!searchQuery.trim()) return
@@ -52,7 +51,15 @@ function DownloadsPage() {
     try {
       // Search in both Lidarr and Navidrome
       const [lidarrResults, navidromeResults] = await Promise.all([
-        search(searchQuery),
+        // Server route: the Lidarr key never reaches the browser, so a client-side lookup found nothing.
+        fetch('/api/lidarr/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: searchQuery }),
+        }).then(async (res) => {
+          if (!res.ok) throw new Error(`Lidarr search failed (${res.status})`)
+          return (await res.json()) as { artists: Artist[]; albums: Album[] }
+        }),
         searchNavidrome(searchQuery, 0, 10)
       ])
 
@@ -64,6 +71,7 @@ function DownloadsPage() {
           id: artist.id,
           name: artist.name,
           type: 'artist',
+          coverUrl: artist.image,
           inNavidrome: false, // Will be checked below
           inLidarr: true
         })
@@ -78,23 +86,23 @@ function DownloadsPage() {
           artist: album.artistId,
           title: album.title,
           year: album.releaseDate ? new Date(album.releaseDate).getFullYear() : undefined,
+          coverUrl: album.images?.find((i) => i.coverType === 'cover' && /^https?:/.test(i.url))?.url,
           inNavidrome: false, // Will be checked below
           inLidarr: true
         })
       })
 
       // Check Navidrome availability
-      navidromeResults.forEach(song => {
-        const existing = combinedResults.find(r =>
-          r.name.toLowerCase() === song.name.toLowerCase() ||
-          (r.artist && r.artist.toLowerCase() === song.artist?.toLowerCase())
-        )
-        if (existing) {
-          existing.inNavidrome = true
-        }
+      // A result is "in your library" when a library song's artist or album has its name.
+      const owned = new Set(
+        navidromeResults.flatMap((song) => [song.artist, song.album]).filter(Boolean).map((n) => String(n).toLowerCase()),
+      )
+      combinedResults.forEach((r) => {
+        if (owned.has(r.name.toLowerCase())) r.inNavidrome = true
       })
 
       setSearchResults(combinedResults)
+      setHasSearched(true)
     } catch (error) {
       console.error('Search error:', error)
       toast.error('Failed to search. Please try again.')
@@ -143,11 +151,6 @@ function DownloadsPage() {
     }
   }
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      handleSearch()
-    }
-  }
 
   // Auto-search when page loads with search param
   useEffect(() => {
@@ -161,210 +164,129 @@ function DownloadsPage() {
     <PageLayout
       title="Downloads"
       description="Add music to your library"
-      icon={<Download className="h-5 w-5" />}
       backLink=""
       actions={
         <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            onClick={() => navigate({ to: '/downloads/status' })}
-            className="min-h-[44px] text-sm"
-          >
-            <Clock className="h-4 w-4 mr-2" />
+          <PillLink to="/downloads/status">
+            <Clock className="size-4" />
             Queue
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => navigate({ to: '/downloads/history' })}
-            className="min-h-[44px] text-sm"
-          >
+          </PillLink>
+          <PillLink to="/downloads/history">
+            <History className="size-4" />
             History
-          </Button>
+          </PillLink>
         </div>
       }
     >
-      {/* Download Options */}
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card
-          className="cursor-pointer hover:border-primary transition-colors"
-          onClick={() => navigate({ to: '/downloads/youtube' })}
-        >
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Youtube className="h-6 w-6 text-red-500" />
-              YouTube / SoundCloud
-            </CardTitle>
-            <CardDescription>
-              Download audio from YouTube, SoundCloud, Bandcamp, and more via MeTube
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button className="w-full" variant="secondary">
-              Open YouTube Downloader
-            </Button>
-          </CardContent>
-        </Card>
+      {/* Lidarr search: the main way in, so it leads */}
+      <form
+        className="glass-flat flex h-12 items-center gap-2 rounded-2xl pl-3.5 pr-1.5"
+        onSubmit={(e) => {
+          e.preventDefault()
+          handleSearch()
+        }}
+      >
+        <Search className="size-[18px] shrink-0 text-muted-foreground" />
+        <input
+          type="search"
+          enterKeyHint="search"
+          aria-label="Search Lidarr for artists or albums"
+          placeholder="Artist or album"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          disabled={isSearching}
+          className="min-w-0 flex-1 bg-transparent text-[15px] font-semibold outline-none placeholder:font-medium placeholder:text-foreground/60"
+        />
+        <button type="submit" className={rowButton} disabled={isSearching || !searchQuery.trim()}>
+          {isSearching ? <Loader2 className="size-4 animate-spin" /> : 'Search'}
+        </button>
+      </form>
 
-        <Card className="border-primary">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Music className="h-6 w-6 text-primary" />
-              Lidarr Search
-            </CardTitle>
-            <CardDescription>
-              Search and download full albums from Lidarr's music database
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-muted-foreground mb-2">Search below</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Lidarr Search Interface */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Music className="h-5 w-5" />
-            Search Lidarr
-          </CardTitle>
-          <CardDescription>
-            Find artists or albums to add to your download queue
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="flex gap-2">
-            <Input
-              placeholder="Search for artists or albums..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={handleKeyDown}
-              disabled={isSearching}
-            />
-            <Button
-              onClick={handleSearch}
-              disabled={isSearching || !searchQuery.trim()}
-            >
-              {isSearching ? 'Searching...' : 'Search'}
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Search Loading Skeleton */}
       {isSearching && (
-        <Card>
-          <CardHeader>
-            <div className="flex items-center gap-2">
-              <div className="animate-spin h-4 w-4 border-2 border-primary border-t-transparent rounded-full" />
-              <CardTitle>Searching...</CardTitle>
-            </div>
-            <CardDescription>
-              Looking for "{searchQuery}" in Lidarr and your library
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {[...Array(6)].map((_, i) => (
-                <Card key={i} className="overflow-hidden">
-                  <Skeleton className="aspect-square" />
-                  <CardContent className="p-4 space-y-2">
-                    <Skeleton className="h-5 w-3/4" />
-                    <Skeleton className="h-4 w-1/2" />
-                    <Skeleton className="h-9 w-full" />
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
+        <DlSection title="Results" aside={`Looking for “${searchQuery}”`}>
+          <RowList>
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="flex items-center gap-3 py-2.5">
+                <Skeleton className="size-12 rounded-xl" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-4 w-2/3" />
+                  <Skeleton className="h-3 w-1/3" />
+                </div>
+              </div>
+            ))}
+          </RowList>
+        </DlSection>
       )}
 
-      {/* Search Results */}
       {!isSearching && searchResults.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Search Results</CardTitle>
-            <CardDescription>
-              Click "Add to Queue" to download
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {searchResults.map((item) => (
-                <Card key={item.id} className="overflow-hidden">
-                  <div className="aspect-square bg-muted flex items-center justify-center">
-                    {item.coverUrl ? (
-                      <img
-                        src={item.coverUrl}
-                        alt={item.name}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="text-muted-foreground text-4xl">
-                        {item.type === 'artist' ? '🎵' : '💿'}
-                      </div>
-                    )}
-                  </div>
-                  <CardContent className="p-4">
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between">
-                        <div className="space-y-1">
-                          <h3 className="font-medium leading-tight">{item.name}</h3>
-                          {item.artist && (
-                            <p className="text-sm text-muted-foreground">
-                              by {item.artist}
-                            </p>
-                          )}
-                          {(item.year ?? 0) > 0 && (
-                            <p className="text-sm text-muted-foreground">
-                              {item.year}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex flex-col gap-1">
-                          {item.inNavidrome && (
-                            <div className="text-xs bg-green-500/10 text-green-600 dark:text-green-400 px-2 py-1 rounded">
-                              In Library
-                            </div>
-                          )}
-                          <div className={`text-xs px-2 py-1 rounded ${
-                            item.type === 'artist'
-                              ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
-                              : 'bg-muted text-muted-foreground'
-                          }`}>
-                            {item.type}
-                          </div>
-                        </div>
-                      </div>
-                      <Button
-                        className="w-full"
-                        size="sm"
-                        onClick={() => handleAddToLidarr(item)}
-                        disabled={item.inNavidrome || isAdding === item.id}
-                      >
-                        {isAdding === item.id ? 'Adding...' :
-                         item.inNavidrome ? 'Already in Library' : 'Add to Queue'}
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
+        <DlSection title="Results" aside={searchResults.length}>
+          <RowList>
+            {searchResults.map((item) => (
+              <DlRow
+                key={`${item.type}-${item.id}-${item.name}`}
+                lead={
+                  item.coverUrl ? (
+                    <img src={item.coverUrl} alt="" className={item.type === 'artist' ? 'size-12 rounded-full object-cover' : 'size-12 rounded-xl object-cover'} />
+                  ) : (
+                    <RowIcon className={item.type === 'artist' ? 'rounded-full' : undefined}>
+                      {item.type === 'artist' ? <Mic2 className="size-5" /> : <Disc3 className="size-5" />}
+                    </RowIcon>
+                  )
+                }
+                title={item.name}
+                sub={
+                  <>
+                    {item.type === 'artist' ? 'Artist' : 'Album'}
+                    {(item.year ?? 0) > 0 && ` · ${item.year}`}
+                    {item.inNavidrome && <span className="ml-1.5 font-semibold text-success">· In your library</span>}
+                  </>
+                }
+                trailing={
+                  item.inNavidrome ? (
+                    <Check className="mr-3 size-5 text-success" aria-label="Already in your library" />
+                  ) : (
+                    <button type="button" className={rowButton} onClick={() => handleAddToLidarr(item)} disabled={isAdding === item.id}>
+                      {isAdding === item.id ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />}
+                      Get
+                    </button>
+                  )
+                }
+              />
+            ))}
+          </RowList>
+        </DlSection>
       )}
 
-      {/* Empty State */}
-      {searchResults.length === 0 && searchQuery && !isSearching && (
-        <Card>
-          <CardContent className="text-center py-8">
-            <p className="text-muted-foreground">
-              No results found for "{searchQuery}"
-            </p>
-          </CardContent>
-        </Card>
+      {searchResults.length === 0 && searchQuery && !isSearching && hasSearched && (
+        <EmptyCard icon={<Search className="size-10" />} title="Nothing found">
+          Lidarr has no artist or album matching “{searchQuery}”.
+        </EmptyCard>
       )}
+
+      <DlSection title="Other ways to get music">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Link to="/downloads/youtube" className="glass-surface group flex items-center gap-3 rounded-[20px] p-4 [-webkit-tap-highlight-color:transparent]">
+            <RowIcon className="bg-red-500/15 text-red-500">
+              <Youtube className="size-6" />
+            </RowIcon>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[15px] font-semibold">YouTube, SoundCloud and more</span>
+              <span className="block text-[13px] text-muted-foreground">Paste a link; MeTube saves the audio</span>
+            </span>
+            <ChevronRight className="size-5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+          </Link>
+          <Link to="/downloads/status" className="glass-surface group flex items-center gap-3 rounded-[20px] p-4 [-webkit-tap-highlight-color:transparent]">
+            <RowIcon className="bg-primary/15 text-primary">
+              <Download className="size-6" />
+            </RowIcon>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[15px] font-semibold">What&apos;s downloading</span>
+              <span className="block text-[13px] text-muted-foreground">Lidarr&apos;s queue, progress and what&apos;s wanted</span>
+            </span>
+            <ChevronRight className="size-5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+          </Link>
+        </div>
+      </DlSection>
     </PageLayout>
   )
 }

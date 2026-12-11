@@ -50,6 +50,9 @@ export const userPreferences = pgTable("user_preferences", {
     // Queue Seeding Settings
     aiDJSeedQueueEnabled?: boolean; // Seed recommendations throughout queue when AI DJ enabled
     aiDJSeedDensity?: number; // How many recommendations per 10 songs (1-5)
+    // "More like this": picks per tap, and how many upcoming songs they're spread over
+    moreLikeThisCount?: number; // 1-10
+    moreLikeThisSpread?: number; // 3-30
   }>().default({
     aiEnabled: true,
     frequency: 'always',

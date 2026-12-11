@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { NUDGE_DEFAULTS, placeNudgePicks } from '@/lib/utils/nudge-placement';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type { Song } from '@/lib/types/song';
 import { fromSyncSong } from '@/lib/types/sync';
@@ -1336,7 +1337,7 @@ export const useAudioStore = create<AudioState>()(
         const allExclusions = [...new Set([...recentlyRecommended, ...allPlaylistSongIds, ...persistedPlayed])];
 
         // Call API - use larger batch for nudge mode
-        const batchSize = Math.max(recommendationSettings.aiDJBatchSize || 3, 5);
+        const batchSize = recommendationSettings.moreLikeThisCount ?? NUDGE_DEFAULTS.count;
 
         const response = await fetch('/api/ai-dj/recommendations', {
           method: 'POST',
@@ -1374,45 +1375,19 @@ export const useAudioStore = create<AudioState>()(
           return;
         }
 
-        // 3. Insert songs at RANDOM positions in the upcoming queue
-        // This creates a more natural DJ feel where recommendations blend in
-        const upcomingStart = state.currentSongIndex + 1;
-        const upcomingLength = state.playlist.length - upcomingStart;
-
-        // Create new playlist with songs inserted at random positions
-        let newPlaylist = [...state.playlist];
+        // 3. Blend the picks in at random spots within the next N songs (Settings → AI DJ → More like this)
+        const shuffledRecs = [...recommendations].sort(() => Math.random() - 0.5);
+        const newPlaylist = placeNudgePicks(
+          state.playlist,
+          state.currentSongIndex,
+          shuffledRecs,
+          recommendationSettings.moreLikeThisSpread ?? NUDGE_DEFAULTS.spread,
+        );
         const newQueuedIds = new Set(state.aiQueuedSongIds);
         const now = Date.now();
         const newRecentlyRecommended = [...state.aiDJRecentlyRecommended];
 
-        // Shuffle recommendations first for variety
-        const shuffledRecs = [...recommendations].sort(() => Math.random() - 0.5);
-
-        shuffledRecs.forEach((song: Song, i: number) => {
-          // Calculate insertion position:
-          // - First song: insert 1-3 positions after current (play soon)
-          // - Other songs: spread randomly throughout upcoming queue
-          let insertPos: number;
-
-          if (i === 0 && upcomingLength > 0) {
-            // First recommendation plays soon (within next 1-3 songs)
-            insertPos = upcomingStart + Math.floor(Math.random() * Math.min(3, upcomingLength + 1));
-          } else if (upcomingLength === 0) {
-            // No upcoming songs, just append
-            insertPos = newPlaylist.length;
-          } else {
-            // Spread other songs randomly in the upcoming queue
-            const maxPos = newPlaylist.length;
-            insertPos = upcomingStart + Math.floor(Math.random() * (maxPos - upcomingStart + 1));
-          }
-
-          // Insert song at calculated position
-          newPlaylist = [
-            ...newPlaylist.slice(0, insertPos),
-            song,
-            ...newPlaylist.slice(insertPos),
-          ];
-
+        shuffledRecs.forEach((song: Song) => {
           // Track the song
           newQueuedIds.add(song.id);
           newRecentlyRecommended.push({

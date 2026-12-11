@@ -2,6 +2,7 @@
  * Lab votes and flags, kept in this browser for the prototype (#349 moves them into the DB).
  * Export gives a JSON file shaped for docs/design/dj-transitions/votes and regression/labels.tsv.
  */
+import { canonicalNavidromeId } from '@/lib/utils/navidrome-id';
 import type { LockResult } from './lock';
 import type { Recipe, TransitionPlan } from './plan';
 
@@ -52,6 +53,17 @@ export function loadVotes(): LabVote[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * Your live thumbs per transition, "fromId>toId" → up or down; the newest thumb on a pair wins. Ids are the
+ * ones Navidrome uses now, so thumbs given before 0.64 re-encoded them still match a set's tracks.
+ */
+export function liveThumbs(votes: LabVote[]): Map<string, 'up' | 'down'> {
+  const out = new Map<string, 'up' | 'down'>();
+  const flags = votes.filter((v) => v.kind === 'flag' && v.thumb).sort((x, y) => (Date.parse(x.at) || 0) - (Date.parse(y.at) || 0));
+  for (const v of flags) out.set(`${canonicalNavidromeId(v.a.id)}>${canonicalNavidromeId(v.b.id)}`, v.thumb!);
+  return out;
 }
 
 export function saveVote(v: LabVote): LabVote[] {
