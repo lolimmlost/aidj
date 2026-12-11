@@ -12,6 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 - **Health check:** `GET /api/health` answers 200 when the database replies within 3 seconds and 503 when it doesn't, with no sign-in and no error text. For Coolify's health check and uptime monitors.
 
+### Internal
+
+- **Typecheck in CI:** a new `typecheck` job fails a pull request only when a file has more TypeScript errors than on `main`, so the existing errors never block a merge and the count can only go down (#243).
+
 ---
 
 ## [1.6.1] — 2026-12-11
