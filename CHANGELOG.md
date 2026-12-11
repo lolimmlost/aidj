@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ## [Unreleased]
 
+### Added
+
+- **Health check:** `GET /api/health` answers 200 when the database replies within 3 seconds and 503 when it doesn't, with no sign-in and no error text. For Coolify's health check and uptime monitors.
+
 ### Fixed
 
 - **Silent song after a transfer on iPhone:** a skip sent from another device could create the Web Audio graph without a tap, which iOS starts suspended, so the new song played silently for about 10 s. The graph is now only created inside a tap (or on a context that already runs); until then songs play on the plain audio element and change with a hard cut, and the next tap creates it (#583).

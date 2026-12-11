@@ -17,6 +17,7 @@
 | Typecheck | CI's `typecheck` job is a ratchet (`scripts/ci/tsc-ratchet.mjs`): a PR fails only if a file has more `tsc` errors than on `main`. Main still has existing errors (371 on 2026-12-11), so plain `npx tsc --noEmit` fails |
 | DB | `npm run db` (drizzle-kit), `npm run db:studio` |
 | Deploy target | Prod: Docker image (`Dockerfile`, Node 26) on Coolify, deployed from `main`. Alternative: Cloudflare Pages |
+| Health | `GET /api/health`: 200 when the database answers within 3 s, 503 otherwise. No sign-in, no error text |
 | Migrations | `drizzle/*.sql`. **Not run on deploy**: apply new ones to prod by hand before deploying |
 | UI design | Classic, plus the glass design (phones) behind a switch: `useGlassUi()` / `setGlassUi()`, `?glass=1`. Recipe: `docs/design/glass-ui-recipe.md` |
 
