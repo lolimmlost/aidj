@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Health check:** `GET /api/health` answers 200 when the database replies within 3 seconds and 503 when it doesn't, with no sign-in and no error text. For Coolify's health check and uptime monitors.
+
+---
+
 ## [1.6.1] — 2026-12-11
 
 > Follow-up fixes to 1.6.0: playback on iPhone, cold starts, speed, and the playlist sheets.
