@@ -22,6 +22,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **Old page addresses** (`/settings/<page>`, `/library`, `/discover`, `/dashboard/recommendations`) redirect instead of answering 404 (#568).
 - **Songs whose files are gone** are left out of artist, album and random lists (#516).
 - **Playlist import, export and smart playlist sheets** follow the glass design, and sheet dialogs no longer sit against the right edge (#529).
+- **Song match picker on phones:** the round selectors in "Review song matches" stretched into tall pills, because the phone tap-size rule gave them a 44 px height. Radio buttons and checkboxes now keep their size.
 
 ### Changed
 
