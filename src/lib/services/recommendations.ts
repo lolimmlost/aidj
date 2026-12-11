@@ -251,6 +251,7 @@ async function getSimilarSongs(
     try {
       const { songs, metadata } = await getBlendedRecommendations(
         {
+          id: request.currentSongId,
           artist: currentSong.artist,
           title: currentSong.title,
           genre: currentSong.genre,

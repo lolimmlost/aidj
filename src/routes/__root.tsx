@@ -23,6 +23,7 @@ import { useServiceWorker } from "~/lib/hooks/useServiceWorker";
 import { useEruda } from "~/lib/hooks/useEruda";
 import { useDocumentTitle } from "~/lib/hooks/useDocumentTitle";
 import { usePageLog } from "~/lib/hooks/usePageLog";
+import { useNavTiming } from "~/lib/hooks/useNavTiming";
 import { BOOT_SCRIPT } from "~/lib/utils/boot-watchdog";
 
 // Default link-preview image (#361). Absolute: unfurlers (iMessage, Discord, Slack) skip relative og:image URLs.
@@ -167,6 +168,9 @@ function RootComponent() {
 
   // How this page started, what it goes through, and other copies of the app open next to it (#446)
   usePageLog();
+
+  // Where each page change spends its time (`nav` lines in the page log)
+  useNavTiming();
 
   // Use new AppLayout for main app routes (dashboard, library, playlists, dj, settings, music-identity)
   const useNewLayout = currentPath.startsWith('/dashboard') ||

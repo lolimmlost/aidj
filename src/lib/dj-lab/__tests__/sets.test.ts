@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cuesOf, replayRecipe, type SavedTrack } from '../sets';
+import { continuation, cuesOf, replayRecipe, type SavedSet, type SavedTrack } from '../sets';
 import { findSongs, type LabSong } from '../crate';
 import type { TransitionPlan } from '../plan';
 
@@ -66,5 +66,42 @@ describe('findSongs', () => {
     );
     expect(found[0]?.id).toBe('n2');
     expect(found[1]).toBeNull();
+  });
+});
+
+describe('continuation (#569)', () => {
+  const mk = (id: string, day: number, ids: string[], patch: Partial<SavedSet> = {}): SavedSet => ({
+    id,
+    startedAt: new Date(Date.UTC(2026, 11, day)).toISOString(),
+    updatedAt: new Date(Date.UTC(2026, 11, day)).toISOString(),
+    setBpm: 128,
+    mode: 'dropchain',
+    tracks: ids.map((t, i) => track({ id: t, at: i * 180 })),
+    ...patch,
+  });
+  const original = mk('orig', 1, ['a', 'b', 'c', 'd', 'e', 'f']);
+
+  it('finds where a replay saved before replayOf stopped, from its tracklist', () => {
+    const replay = mk('r1', 7, ['a', 'b', 'c']);
+    replay.tracks[2].cues = { kind: 'chain', entryA: 64, cueB: 20, N: 16, S: 16, kill: 0, bass: 'swap', endA: 80, deB: 36, hold: 0 } as SavedTrack['cues'];
+    expect(continuation(original, [original, replay])).toEqual({ from: 2, fromBar: 20, via: 'r1' });
+  });
+
+  it('follows the newest replay, through a continued one that names the set', () => {
+    const first = mk('r1', 7, ['a', 'b', 'c']);
+    const cont = mk('r2', 8, ['c', 'd', 'e'], { replayOf: 'orig' });
+    expect(continuation(original, [original, first, cont])).toMatchObject({ from: 4, via: 'r2' });
+  });
+
+  it('has nothing to continue once a replay reached the last song', () => {
+    const done = mk('r2', 8, ['d', 'e', 'f', 'x'], { replayOf: 'orig' });
+    expect(continuation(original, [original, mk('r1', 7, ['a', 'b']), done])).toBeNull();
+  });
+
+  it('ignores sets that only share an opener, older sets, and replays of other sets', () => {
+    const other = mk('other', 7, ['a', 'z', 'b']);
+    const older = mk('old', 0, ['a', 'b']);
+    const elsewhere = mk('r3', 8, ['a', 'b'], { replayOf: 'someone-else' });
+    expect(continuation(original, [original, other, older, elsewhere])).toBeNull();
   });
 });

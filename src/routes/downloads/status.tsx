@@ -1,16 +1,16 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link } from '@tanstack/react-router'
 import { loginRedirect } from '~/lib/auth/login-redirect';
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { PageLayout } from '@/components/ui/page-layout'
 import { toast } from '@/lib/toast'
-import { Clock } from 'lucide-react'
+import { AlertCircle, CheckCircle, ChevronRight, Disc3, Download, EyeOff, History, Loader2, RefreshCw, RotateCcw, Search, X } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { DlRow, DlSection, EmptyCard, GlassCard, PillLink, RowIcon, RowList, rowIconButton } from '@/components/downloads/glass-downloads'
 import {
   type DownloadStatus,
   formatFileSize,
   formatDate,
-  getStatusColor,
   STATUS_REFRESH_INTERVAL,
 } from '@/lib/utils/downloads'
 
@@ -24,7 +24,6 @@ export const Route = createFileRoute('/downloads/status')({
 })
 
 function DownloadStatusPage() {
-  const navigate = useNavigate()
   const [status, setStatus] = useState<DownloadStatus>({
     queue: [],
     history: [],
@@ -163,314 +162,203 @@ function DownloadStatusPage() {
     }
   }, [fetchStatus])
 
-  if (isLoading) {
-    return (
-      <PageLayout
-        title="Download Queue"
-        description="Active and queued downloads"
-        icon={<Clock className="h-5 w-5" />}
-        backLink="/downloads"
-        backLabel="Downloads"
-      >
-        <div className="flex items-center justify-center h-64">
-          <div className="text-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto"></div>
-            <p className="mt-4 text-muted-foreground">Loading download status...</p>
-          </div>
-        </div>
-      </PageLayout>
-    )
-  }
+  const refresh = (
+    <button
+      type="button"
+      onClick={() => {
+        setIsRefreshing(true)
+        fetchStatus()
+      }}
+      disabled={isRefreshing}
+      className="glass-flat inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold disabled:opacity-60 [-webkit-tap-highlight-color:transparent]"
+    >
+      <RefreshCw className={cn('size-4', isRefreshing && 'animate-spin')} />
+      Refresh
+    </button>
+  )
+
+  const stats = [
+    { label: 'Queued', value: status.stats.totalQueued, tone: 'text-(--aidj-amber)' },
+    { label: 'Downloading', value: status.stats.totalDownloading, tone: 'text-info' },
+    { label: 'Searching', value: status.stats.totalWanted, tone: 'text-warning' },
+    { label: 'Completed', value: status.stats.totalCompleted, tone: 'text-success' },
+    { label: 'Failed', value: status.stats.totalFailed, tone: 'text-destructive' },
+    { label: 'Total size', value: formatFileSize(status.stats.totalSize), tone: '' },
+  ]
 
   return (
     <PageLayout
-      title="Download Queue"
-      description="Active and queued downloads"
-      icon={<Clock className="h-5 w-5" />}
+      title="Download queue"
+      description="What Lidarr is fetching and looking for"
       backLink="/downloads"
       backLabel="Downloads"
       actions={
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            onClick={() => navigate({ to: '/downloads' })}
-          >
-            Search Music
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setIsRefreshing(true)
-              fetchStatus()
-            }}
-            disabled={isRefreshing}
-          >
-            {isRefreshing ? 'Refreshing...' : 'Refresh'}
-          </Button>
+        <div className="flex flex-wrap gap-2">
+          {refresh}
+          <PillLink to="/downloads/history">
+            <History className="size-4" />
+            History
+          </PillLink>
         </div>
       }
     >
-      {/* Statistics */}
-      <div className="grid gap-4 grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
-        <Card>
-          <CardContent className="p-4">
-            <div className="text-2xl font-bold text-(--aidj-amber)">{status.stats.totalQueued}</div>
-            <p className="text-sm text-muted-foreground">Queued</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="text-2xl font-bold text-info">{status.stats.totalDownloading}</div>
-            <p className="text-sm text-muted-foreground">Downloading</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="text-2xl font-bold text-warning">{status.stats.totalWanted}</div>
-            <p className="text-sm text-muted-foreground">Searching</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="text-2xl font-bold text-success">{status.stats.totalCompleted}</div>
-            <p className="text-sm text-muted-foreground">Completed</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="text-2xl font-bold text-destructive">{status.stats.totalFailed}</div>
-            <p className="text-sm text-muted-foreground">Failed</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="text-2xl font-bold">{formatFileSize(status.stats.totalSize)}</div>
-            <p className="text-sm text-muted-foreground">Total Size</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Current Queue */}
-      {status.queue.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Download Queue</CardTitle>
-            <CardDescription>
-              Currently {status.queue.length} item(s) in queue
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              {status.queue.map((item) => (
-                <div key={item.id} className="flex flex-col gap-3 p-4 border border-border/50 rounded-lg bg-card/50">
-                  <div className="flex-1 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-semibold text-foreground truncate">{item.artistName}</h3>
-                      <span className={`text-xs font-medium px-2.5 py-1 rounded-full flex-shrink-0 ${getStatusColor(item.status)}`}>
-                        {item.status}
-                      </span>
-                    </div>
-
-                    {item.progress !== undefined && (
-                      <div className="space-y-1">
-                        <div className="flex justify-between text-sm text-muted-foreground">
-                          <span>Progress</span>
-                          <span>{item.progress}%</span>
-                        </div>
-                        <div className="w-full bg-muted rounded-full h-2">
-                          <div
-                            className="bg-primary h-2 rounded-full transition-all duration-300"
-                            style={{ width: `${item.progress}%` }}
-                          ></div>
-                        </div>
-                      </div>
-                    )}
-
-                    {item.estimatedCompletion && (
-                      <p className="text-sm text-muted-foreground">
-                        Estimated completion: {formatDate(item.estimatedCompletion)}
-                      </p>
-                    )}
-
-                    <p className="text-xs text-muted-foreground">
-                      Added: {formatDate(item.addedAt)}
-                    </p>
-
-                    {item.errorMessage && (
-                      <p className="text-xs text-destructive">
-                        Error: {item.errorMessage}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex gap-2 sm:self-end">
-                    {item.status === 'failed' && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleRetryDownload(item.id, item.artistName)}
-                        className="border-warning/50 text-warning hover:bg-warning/10"
-                      >
-                        Retry
-                      </Button>
-                    )}
-                    {(item.status === 'queued' || item.status === 'downloading' || item.status === 'failed') && (
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => handleCancelDownload(item.id)}
-                      >
-                        {item.status === 'failed' ? 'Remove' : 'Cancel'}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Download History Link */}
-      {status.history.length > 0 && (
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="font-medium">{status.history.length} completed downloads</p>
-                <p className="text-sm text-muted-foreground">View your full download history</p>
+      {isLoading ? (
+        <RowList>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="flex items-center gap-3 py-2.5">
+              <Skeleton className="size-12 rounded-xl" />
+              <div className="flex-1 space-y-2">
+                <Skeleton className="h-4 w-2/3" />
+                <Skeleton className="h-3 w-1/3" />
               </div>
-              <Button
-                variant="outline"
-                onClick={() => navigate({ to: '/downloads/history' })}
-              >
-                View History
-              </Button>
             </div>
-          </CardContent>
-        </Card>
-      )}
+          ))}
+        </RowList>
+      ) : (
+        <>
+          <div className="-mx-4 flex gap-2.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:grid sm:grid-cols-3 sm:px-0 lg:grid-cols-6 [&::-webkit-scrollbar]:hidden">
+            {stats.map(({ label, value, tone }) => (
+              <GlassCard key={label} className="min-w-[104px] shrink-0 px-4 py-3">
+                <div className={cn('font-display text-2xl font-extrabold tabular-nums', tone)}>{value}</div>
+                <p className="text-xs font-semibold text-muted-foreground">{label}</p>
+              </GlassCard>
+            ))}
+          </div>
 
-      {/* Wanted/Missing Albums */}
-      {status.wanted.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <span>Searching for Albums</span>
-              <span className="text-xs px-2 py-1 rounded bg-warning/10 text-warning">
-                {status.wanted.length} missing
+          {status.queue.length > 0 && (
+            <DlSection title="Downloading" aside={status.queue.length}>
+              <RowList>
+                {status.queue.map((item) => (
+                  <DlRow
+                    key={item.id}
+                    lead={
+                      <RowIcon className={item.status === 'failed' ? 'text-destructive' : 'text-primary'}>
+                        {item.status === 'failed' ? <AlertCircle className="size-5" /> : <Download className="size-5" />}
+                      </RowIcon>
+                    }
+                    title={item.artistName}
+                    sub={
+                      item.errorMessage ? (
+                        <span className="text-destructive">{item.errorMessage}</span>
+                      ) : (
+                        [
+                          item.status,
+                          item.progress !== undefined && `${item.progress}%`,
+                          item.estimatedCompletion ? `done ${formatDate(item.estimatedCompletion)}` : `added ${formatDate(item.addedAt)}`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      )
+                    }
+                    progress={item.progress}
+                    trailing={
+                      <div className="flex items-center">
+                        {item.status === 'failed' && (
+                          <button type="button" className={rowIconButton} aria-label={`Retry ${item.artistName}`} onClick={() => handleRetryDownload(item.id, item.artistName)}>
+                            <RotateCcw className="size-4" />
+                          </button>
+                        )}
+                        {(item.status === 'queued' || item.status === 'downloading' || item.status === 'failed') && (
+                          <button
+                            type="button"
+                            className={cn(rowIconButton, 'hover:text-destructive')}
+                            aria-label={item.status === 'failed' ? `Remove ${item.artistName}` : `Cancel ${item.artistName}`}
+                            onClick={() => handleCancelDownload(item.id)}
+                          >
+                            <X className="size-4" />
+                          </button>
+                        )}
+                      </div>
+                    }
+                  />
+                ))}
+              </RowList>
+            </DlSection>
+          )}
+
+          {status.wanted.length > 0 && (
+            <DlSection
+              title="Looking for"
+              aside={status.wanted.some((a) => a.searchStatus === 'searching') ? 'Searching now' : `${status.wanted.length} missing`}
+            >
+              <p className="-mt-1 text-[13px] text-muted-foreground">Albums Lidarr is trying to find on Soulseek.</p>
+              <RowList>
+                {status.wanted.slice(0, 20).map((album) => {
+                  const searching = album.searchStatus === 'searching'
+                  const searched = album.searchStatus === 'searched_recently'
+                  const state = searching
+                    ? { text: 'Searching…', cls: 'text-info' }
+                    : album.grabbed
+                      ? { text: 'Grabbed', cls: 'text-(--aidj-violet)' }
+                      : searched
+                        ? { text: 'Searched, waiting for results', cls: 'text-success' }
+                        : { text: 'Waiting', cls: 'text-warning' }
+                  return (
+                    <DlRow
+                      key={album.id}
+                      lead={
+                        <RowIcon className={state.cls}>
+                          {searching ? <Loader2 className="size-5 animate-spin" /> : <Disc3 className="size-5" />}
+                        </RowIcon>
+                      }
+                      title={album.title}
+                      sub={
+                        <>
+                          {album.artistName} · <span className={cn('font-semibold', state.cls)}>{state.text}</span>
+                          {album.lastSearched && ` · last ${new Date(album.lastSearched).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
+                        </>
+                      }
+                      trailing={
+                        <div className="flex items-center">
+                          <button
+                            type="button"
+                            className={rowIconButton}
+                            aria-label={`Search again for ${album.title}`}
+                            onClick={() => handleSearchAlbum(album.id, album.title)}
+                            disabled={searching}
+                          >
+                            <Search className="size-4" />
+                          </button>
+                          <button
+                            type="button"
+                            className={cn(rowIconButton, 'hover:text-destructive')}
+                            aria-label={`Stop looking for ${album.title} (unmonitor)`}
+                            onClick={() => handleUnmonitorAlbum(album.id, album.title)}
+                          >
+                            <EyeOff className="size-4" />
+                          </button>
+                        </div>
+                      }
+                    />
+                  )
+                })}
+              </RowList>
+            </DlSection>
+          )}
+
+          {status.history.length > 0 && (
+            <Link to="/downloads/history" className="glass-surface group flex items-center gap-3 rounded-[20px] p-4 [-webkit-tap-highlight-color:transparent]">
+              <RowIcon className="text-success">
+                <CheckCircle className="size-5" />
+              </RowIcon>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold">{status.history.length} finished</span>
+                <span className="block text-[13px] text-muted-foreground">See everything that came in</span>
               </span>
-              {status.wanted.some(a => a.searchStatus === 'searching') && (
-                <span className="text-xs px-2 py-1 rounded bg-info/10 text-info animate-pulse">
-                  Active searches
-                </span>
-              )}
-            </CardTitle>
-            <CardDescription>
-              Albums that Lidarr is searching for via Soulseek. "Searching" means actively querying, "Searched" means waiting for results.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              {status.wanted.slice(0, 20).map((album) => {
-                // Determine status styling
-                const isSearching = album.searchStatus === 'searching';
-                const wasSearchedRecently = album.searchStatus === 'searched_recently';
-                const borderClass = isSearching
-                  ? 'border-info/40'
-                  : wasSearchedRecently
-                    ? 'border-success/30'
-                    : 'border-warning/30';
-                const bgClass = isSearching
-                  ? 'bg-info/5'
-                  : wasSearchedRecently
-                    ? 'bg-success/5'
-                    : 'bg-warning/5';
+              <ChevronRight className="size-5 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+            </Link>
+          )}
 
-                return (
-                  <div key={album.id} className={`flex flex-col gap-3 p-4 border rounded-lg ${borderClass} ${bgClass}`}>
-                    <div className="flex-1 space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="font-medium">{album.title}</h3>
-                        {/* Search Status Badge */}
-                        {isSearching && (
-                          <span className="text-xs px-2 py-0.5 rounded bg-info/10 text-info flex items-center gap-1">
-                            <span className="animate-spin h-3 w-3 border border-info border-t-transparent rounded-full"></span>
-                            Searching...
-                          </span>
-                        )}
-                        {wasSearchedRecently && (
-                          <span className="text-xs px-2 py-0.5 rounded bg-success/10 text-success">
-                            Searched - Awaiting Results
-                          </span>
-                        )}
-                        {!isSearching && !wasSearchedRecently && album.monitored && (
-                          <span className="text-xs px-2 py-0.5 rounded bg-warning/10 text-warning">
-                            Waiting
-                          </span>
-                        )}
-                        {album.grabbed && (
-                          <span className="text-xs px-2 py-0.5 rounded bg-(--aidj-violet)/10 text-(--aidj-violet)">
-                            Grabbed
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-sm text-muted-foreground">
-                        by {album.artistName}
-                      </p>
-                      <div className="flex items-center gap-3 text-xs text-muted-foreground flex-wrap">
-                        {album.releaseDate && (
-                          <span>Released: {new Date(album.releaseDate).toLocaleDateString()}</span>
-                        )}
-                        {album.lastSearched && (
-                          <span>Last searched: {new Date(album.lastSearched).toLocaleTimeString()}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="flex gap-2 sm:self-end">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleSearchAlbum(album.id, album.title)}
-                        disabled={isSearching}
-                        className={isSearching
-                          ? 'opacity-50 cursor-not-allowed'
-                          : 'border-warning/50 text-warning hover:bg-warning/10'
-                        }
-                      >
-                        {isSearching ? 'Searching...' : 'Search Again'}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleUnmonitorAlbum(album.id, album.title)}
-                        className="border-destructive/50 text-destructive hover:bg-destructive/10"
-                      >
-                        Unmonitor
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Empty State */}
-      {status.queue.length === 0 && status.history.length === 0 && status.wanted.length === 0 && (
-        <Card>
-          <CardContent className="text-center py-12">
-            <div className="text-6xl mb-4">📁</div>
-            <h3 className="text-lg font-medium mb-2">No Downloads</h3>
-            <p className="text-muted-foreground mb-4">
-              Your download queue is empty. Start by adding some music to download.
-            </p>
-            <Button onClick={() => navigate({ to: '/downloads' })}>
-              Browse Music
-            </Button>
-          </CardContent>
-        </Card>
+          {status.queue.length === 0 && status.history.length === 0 && status.wanted.length === 0 && (
+            <EmptyCard icon={<Download className="size-10" />} title="Nothing downloading">
+              Find an artist or album on the{' '}
+              <Link to="/downloads" search={{ search: '' }} className="font-semibold text-primary underline underline-offset-4">
+                Downloads
+              </Link>{' '}
+              page to get started.
+            </EmptyCard>
+          )}
+        </>
       )}
     </PageLayout>
   )

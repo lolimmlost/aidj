@@ -1,20 +1,21 @@
 import { useMemo, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
-import { Heart, ListMusic, Disc3, Search, Sparkles } from 'lucide-react';
-import { useAudioStore } from '@/lib/stores/audio';
+import { Heart, ListMusic, Search, Sparkles } from 'lucide-react';
 import { getCoverArtUrl } from '@/components/ui/album-art';
 import { FEATURED_MIX_ID } from '@/lib/config/featured-mix';
-import { mixDisplayTitle } from '@/lib/utils/mix-tracklist';
-import { useMixSong } from './FeaturedMixCard';
+import { GlassFeaturedMix, useMixSong } from './FeaturedMixCard';
+import { GlassOnboarding } from '@/components/onboarding/GlassOnboarding';
 import { cn } from '@/lib/utils';
 import { GlassBackdrop } from '@/components/glass/GlassBackdrop';
 import { isLikedSongsPlaylist } from '@/lib/playlists/liked';
+import { NewInLibrary, PinnedSection, pinKeyOf } from '@/components/playlists/GlassPinned';
+import { useLibraryPins } from '@/lib/library/pins';
 
 /**
  * Glass design: the mobile Home (drafts N / O). One list in the spirit
- * of a library tab: a stats caption, filter chips, four "jump back in" tiles
- * and two-line rows. Light or dark follows the app theme; the glow behind it
+ * of a library tab: a stats caption, filter chips, your pinned tiles (shared
+ * with Library), the newest albums, and two-line rows. Light or dark follows the app theme; the glow behind it
  * comes from the playing song's cover.
  */
 
@@ -26,6 +27,7 @@ interface PlaylistRow {
   actualSongCount?: number | null;
   smartPlaylistCriteria: unknown;
   updatedAt: string | null;
+  isLikedSongs?: boolean | null;
 }
 
 type Filter = 'all' | 'playlists' | 'mixes' | 'new';
@@ -120,12 +122,6 @@ export function GlassHome() {
   });
 
   const { data: mix } = useMixSong(FEATURED_MIX_ID);
-  const playSong = useAudioStore((s) => s.playSong);
-  const setIsPlaying = useAudioStore((s) => s.setIsPlaying);
-  const isPlaying = useAudioStore((s) => s.isPlaying);
-  const playlist = useAudioStore((s) => s.playlist);
-  const currentSongIndex = useAudioStore((s) => s.currentSongIndex);
-  const currentSong = useMemo(() => playlist[currentSongIndex], [playlist, currentSongIndex]);
 
 
   const sorted: PlaylistRow[] = useMemo(() => {
@@ -136,36 +132,15 @@ export function GlassHome() {
     });
   }, [playlistsData]);
 
-  const tiles = sorted.slice(0, 4);
+  // Pinned playlists sit in the tiles above, so the "Recent" list leaves them out
+  const { pins } = useLibraryPins();
+  const pinned = useMemo(() => new Set(pins), [pins]);
   const listPlaylists =
-    filter === 'all' ? sorted.slice(4)
+    filter === 'all' ? sorted.filter((p) => !pinned.has(pinKeyOf(p)))
       : filter === 'playlists' ? sorted
         : filter === 'new' ? sorted.filter((p) => updatedAgo(p.updatedAt, now))
           : [];
   const showMix = !!mix && (filter === 'all' || filter === 'mixes');
-  const mixIsCurrent = !!mix && currentSong?.id === mix.id;
-
-  const playMix = () => {
-    if (!mix) return;
-    if (mixIsCurrent) {
-      setIsPlaying(!isPlaying);
-      return;
-    }
-    playSong(mix.id, [{
-      id: mix.id,
-      name: mix.title,
-      title: mix.title,
-      artist: mix.artist,
-      artistId: mix.artistId,
-      album: mix.album,
-      albumId: mix.albumId,
-      url: `/api/navidrome/stream/${mix.id}`,
-      duration: mix.duration,
-      track: mix.track ?? 0,
-    }]);
-    setIsPlaying(true);
-  };
-
   const day = DAYS[new Date(now).getDay()];
   const listTitle = { all: 'Recent', playlists: 'Playlists', mixes: 'Mixes', new: 'New this week' }[filter];
 
@@ -205,43 +180,18 @@ export function GlassHome() {
           ))}
         </div>
 
-        {filter === 'all' && tiles.length > 0 && (
-          <section aria-label="Jump back in" className="mb-5 grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-2.5">
-            {tiles.map((p) => (
-              <Link
-                key={p.id}
-                to="/playlists/$id"
-                params={{ id: p.id }}
-                className="glass-surface flex h-[54px] items-center gap-2.5 overflow-hidden rounded-[14px] pr-2.5 text-foreground"
-              >
-                <PlaylistArt p={p} size="tile" />
-                <span className="truncate text-[13px] font-semibold">{isLiked(p) ? 'Liked Songs' : p.name}</span>
-              </Link>
-            ))}
-          </section>
-        )}
+        {filter === 'all' && <GlassOnboarding className="mb-5" />}
 
+        {filter === 'all' && <PinnedSection playlists={sorted} className="mb-5 block" />}
+
+        {showMix && <GlassFeaturedMix className="mb-5" />}
+
+        {filter === 'all' && <NewInLibrary className="mb-5" />}
+
+        {!(filter === 'mixes' && showMix) && (
         <section aria-labelledby="glass-home-list">
           <h2 id="glass-home-list" className="mb-1 font-display text-[17px] font-bold tracking-[-0.01em]">{listTitle}</h2>
           <ul className="flex flex-col md:grid md:grid-cols-2 md:gap-x-6">
-            {showMix && mix && (
-              <li>
-                <button
-                  type="button"
-                  onClick={playMix}
-                  className="flex w-full items-center gap-3 rounded-xl px-1.5 py-[7px] text-left transition-colors active:bg-foreground/5"
-                >
-                  <img src={getCoverArtUrl(mix.albumId, 120) ?? undefined} alt="" className="size-12 shrink-0 rounded-full bg-muted object-cover" />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-[15px] font-semibold">{mixDisplayTitle(mix.title)}</span>
-                    <span className="truncate text-[13px] text-muted-foreground">
-                      Mix · {Math.round(mix.duration / 60)} min{mix.album ? ` · ${mix.album}` : ''}
-                    </span>
-                  </span>
-                  <Disc3 className={cn('size-5 shrink-0 text-primary', mixIsCurrent && isPlaying && 'motion-safe:animate-[spin_4s_linear_infinite]')} aria-hidden />
-                </button>
-              </li>
-            )}
             {listPlaylists.map((p) => {
               const ago = updatedAgo(p.updatedAt, now);
               const kind = isLiked(p) ? 'Liked songs' : p.smartPlaylistCriteria ? 'Smart playlist' : 'Playlist';
@@ -264,13 +214,14 @@ export function GlassHome() {
                 </li>
               );
             })}
-            {!showMix && listPlaylists.length === 0 && (
+            {listPlaylists.length === 0 && (
               <li className="px-1.5 py-6 text-sm text-muted-foreground">
-                {filter === 'new' ? 'No playlists changed this week.' : 'Nothing here yet.'}
+                {filter === 'new' ? 'No playlists changed this week.' : filter === 'mixes' ? 'No mixes yet.' : 'Nothing here yet.'}
               </li>
             )}
           </ul>
         </section>
+        )}
       </div>
     </div>
   );

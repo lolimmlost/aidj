@@ -513,6 +513,9 @@ export function QueuePanel() {
     ? playlist[currentSongIndex]
     : null;
 
+  // Songs before the current one this session (the glass sheet shows them above Next up)
+  const playedQueue = useMemo(() => (currentSongIndex > 0 ? playlist.slice(0, currentSongIndex) : []), [playlist, currentSongIndex]);
+
   // Compute upcoming queue - memoized to avoid unnecessary recalculations
   const upcomingQueue = useMemo(() => {
     return getUpcomingQueue();
@@ -648,6 +651,7 @@ export function QueuePanel() {
           open={isOpen}
           onOpenChange={setIsOpen}
           currentSong={currentSong}
+          played={playedQueue}
           upcoming={upcomingQueue}
           currentSongIndex={currentSongIndex}
           sensors={sensors}

@@ -107,7 +107,13 @@ export type Artist = {
   name: string;
   genres?: string[];
   status?: string;
+  /** A remote poster from the lookup, when there is one. */
+  image?: string;
 };
+
+/** The first absolute image URL of a kind (lookup results carry remote URLs). */
+const remoteImage = (images: Array<{ coverType: string; url: string }> | undefined, kind: string) =>
+  images?.find((i) => i.coverType === kind && /^https?:/.test(i.url))?.url;
 
 export type Album = {
   id: string;
@@ -261,11 +267,13 @@ export async function searchArtists(query: string): Promise<Artist[]> {
       DEFAULT_RETRY_CONFIG,
       15000
     ) as LidarrArtist[];
+    // Artists not in Lidarr yet come back without an id: fall back to the MusicBrainz one.
     const result = data.map(artist => ({
-      id: artist.id.toString(),
+      id: String(artist.id ?? artist.foreignArtistId),
       name: artist.artistName,
       genres: artist.genres,
       status: artist.status,
+      image: remoteImage(artist.images, 'poster'),
     }));
 
     // Cache results for mobile devices
@@ -311,10 +319,11 @@ export async function searchAlbums(query: string): Promise<Album[]> {
       DEFAULT_RETRY_CONFIG,
       15000
     ) as LidarrAlbum[];
+    // Lookup results for albums not in Lidarr have no ids yet.
     const result = data.map(album => ({
-      id: album.id.toString(),
+      id: String(album.id ?? album.foreignAlbumId),
       title: album.title,
-      artistId: album.artistId.toString(),
+      artistId: String(album.artistId ?? ''),
       releaseDate: album.releaseDate,
       images: album.images,
     }));

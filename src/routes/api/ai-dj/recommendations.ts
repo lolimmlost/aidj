@@ -292,6 +292,7 @@ export async function POST({ request }: { request: Request }) {
           // Fall through to standard recommendations
           result = await getRecommendations({
             mode: 'similar',
+            currentSongId: currentSong.id,
             currentSong: {
               artist: currentSong.artist,
               title: currentSong.title || currentSong.name,
@@ -321,6 +322,7 @@ export async function POST({ request }: { request: Request }) {
         // This uses Last.fm for song similarity
         result = await getRecommendations({
           mode: 'similar',
+          currentSongId: currentSong.id, // AudioMuse neighbours are keyed by Navidrome id
           currentSong: {
             artist: currentSong.artist,
             title: currentSong.title || currentSong.name,

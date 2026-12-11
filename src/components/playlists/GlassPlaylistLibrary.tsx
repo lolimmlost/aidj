@@ -1,17 +1,21 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { Link, useNavigate } from '@tanstack/react-router';
 import {
-  ArrowUpDown, Check, Download, Heart, LayoutGrid, List, ListMusic, ListPlus, Loader2, MoreHorizontal,
-  Play, Plus, RefreshCw, Search, Shuffle, Sparkles, Trash2, Upload, WifiOff, X, AudioWaveform,
+  ArrowUpDown, Check, Download, GripVertical, LayoutGrid, List, ListMusic, ListPlus, Loader2,
+  MoreHorizontal, Pin, PinOff, Play, Plus, RefreshCw, Search, Shuffle, Sparkles, Trash2, Upload, WifiOff, X,
 } from 'lucide-react';
 import { GlassColumn, GlassPage } from '@/components/glass/GlassPage';
 import { GlassSheet, SheetLabel, SheetRow } from '@/components/glass/GlassSheet';
-import { getCoverArtUrl } from '@/components/ui/album-art';
+import { MAX_PINS, useLibraryPins } from '@/lib/library/pins';
+import { PinnedSection, PlaylistCover as Cover, pinKeyOf, playlistKind, playlistName, type PlaylistKind } from './GlassPinned';
+import { fullOrder, moveWithin } from '@/lib/library/order';
 import { useAudioStore } from '@/lib/stores/audio';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { isLikedSongsPlaylist } from '@/lib/playlists/liked';
 
 // Opened rarely: fetched on first open instead of shipping with the page.
 const PlaylistExportDialog = lazy(() => import('./export/playlist-export-dialog').then((m) => ({ default: m.PlaylistExportDialog })));
@@ -30,7 +34,7 @@ interface Playlist {
   updatedAt: string;
 }
 
-type Kind = 'liked' | 'playlist' | 'smart' | 'set';
+type Kind = PlaylistKind;
 type Filter = 'all' | 'playlist' | 'smart' | 'set';
 type Sort = 'recent' | 'name' | 'size' | 'custom';
 type View = 'list' | 'grid';
@@ -53,14 +57,9 @@ const SORTS: { id: Sort; label: string }[] = [
   { id: 'custom', label: 'Your order' },
 ];
 
-function kindOf(p: Playlist): Kind {
-  if (isLikedSongsPlaylist(p)) return 'liked';
-  if (p.smartPlaylistCriteria) return 'smart';
-  if (/^(lab set|live set)\b/i.test(p.name)) return 'set';
-  return 'playlist';
-}
+const kindOf = (p: Playlist): Kind => playlistKind(p);
 const KIND_LABEL: Record<Kind, string> = { liked: 'Playlist', playlist: 'Playlist', smart: 'Smart', set: 'Lab set' };
-const displayName = (p: Playlist) => (isLikedSongsPlaylist(p) ? 'Liked Songs' : p.name);
+const displayName = (p: Playlist) => playlistName(p);
 const countOf = (p: Playlist) => p.actualSongCount ?? p.songCount ?? 0;
 const songsLabel = (n: number) => `${n} song${n === 1 ? '' : 's'}`;
 
@@ -91,29 +90,6 @@ async function loadSongs(p: Playlist) {
   return songs;
 }
 
-/** Cover tile: the Navidrome collage, or a tinted icon when there isn't one. */
-function Cover({ p, className, iconClass = 'size-6' }: { p: Playlist; className?: string; iconClass?: string }) {
-  const kind = kindOf(p);
-  const [broken, setBroken] = useState(false);
-  const url = p.navidromeId && kind !== 'liked' && !broken ? getCoverArtUrl(`pl-${p.navidromeId}`, 240) : null;
-  if (kind === 'liked') {
-    return (
-      <span className={cn('grid shrink-0 place-items-center bg-[linear-gradient(135deg,oklch(0.45_0.24_285),oklch(0.72_0.12_200))] text-white', className)}>
-        <Heart className={cn(iconClass, 'fill-current')} />
-      </span>
-    );
-  }
-  if (url) {
-    return <img src={url} alt="" loading="lazy" onError={() => setBroken(true)} className={cn('shrink-0 bg-foreground/10 object-cover', className)} />;
-  }
-  const Icon = kind === 'smart' ? Sparkles : kind === 'set' ? AudioWaveform : ListMusic;
-  return (
-    <span className={cn('grid shrink-0 place-items-center bg-foreground/10 text-muted-foreground', kind === 'smart' && 'text-primary', className)}>
-      <Icon className={iconClass} />
-    </span>
-  );
-}
-
 function RoundButton({ label, onClick, children, pressed }: { label: string; onClick: () => void; children: ReactNode; pressed?: boolean }) {
   return (
     <button
@@ -131,7 +107,7 @@ function RoundButton({ label, onClick, children, pressed }: { label: string; onC
 const subOf = (p: Playlist) => `${KIND_LABEL[kindOf(p)]} · ${songsLabel(countOf(p))}`;
 
 /** Memoized so opening a sheet doesn't re-render every row. */
-const PlaylistRow = memo(function PlaylistRow({ p, onMore }: { p: Playlist; onMore: (p: Playlist) => void }) {
+const PlaylistRow = memo(function PlaylistRow({ p, onMore, handle }: { p: Playlist; onMore: (p: Playlist) => void; handle?: ReactNode }) {
   return (
     <li className="flex items-center gap-1">
       <Link to="/playlists/$id" params={{ id: p.id }} className="flex min-w-0 flex-1 items-center gap-3 py-1.5 [-webkit-tap-highlight-color:transparent]">
@@ -149,9 +125,39 @@ const PlaylistRow = memo(function PlaylistRow({ p, onMore }: { p: Playlist; onMo
       >
         <MoreHorizontal className="size-5" />
       </button>
+      {handle}
     </li>
   );
 });
+
+/** "Your order": a row you drag by its grip (only the grip takes the touch, so the list still scrolls). */
+function SortableRow({ p, onMore }: { p: Playlist; onMore: (p: Playlist) => void }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: p.id });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={cn('relative', isDragging && 'z-10 rounded-xl bg-background/80 shadow-[0_12px_30px_rgb(0_0_0/0.45)] backdrop-blur')}
+    >
+      <PlaylistRow
+        p={p}
+        onMore={onMore}
+        handle={
+          <button
+            type="button"
+            ref={setActivatorNodeRef}
+            aria-label={`Reorder ${displayName(p)}`}
+            className="-mr-2 grid size-11 shrink-0 cursor-grab touch-none place-items-center rounded-full text-muted-foreground [-webkit-tap-highlight-color:transparent] active:cursor-grabbing"
+            {...attributes}
+            {...listeners}
+          >
+            <GripVertical className="size-5" />
+          </button>
+        }
+      />
+    </div>
+  );
+}
 
 const PlaylistTile = memo(function PlaylistTile({ p }: { p: Playlist }) {
   return (
@@ -164,9 +170,10 @@ const PlaylistTile = memo(function PlaylistTile({ p }: { p: Playlist }) {
 });
 
 /**
- * Glass UI (phones): My Playlists as a library — Liked Songs pinned, filter
- * chips by kind, sort + list/grid, each row's ⋯ opens one action sheet, and
- * "+" holds everything that makes a playlist (new, smart, import, sync).
+ * Glass UI: My Playlists as a library — pinned tiles up top (Liked Songs and Recently Added by
+ * default; any playlist from its ⋯, reordered in the Pinned sheet), the newest albums as a strip,
+ * filter chips by kind, sort + list/grid, each row's ⋯ opens one action sheet, and "+" holds
+ * everything that makes a playlist (new, smart, import, sync).
  */
 export function GlassPlaylistLibrary() {
   const queryClient = useQueryClient();
@@ -184,6 +191,11 @@ export function GlassPlaylistLibrary() {
   const [actionFor, setActionFor] = useState<Playlist | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [exportFor, setExportFor] = useState<Playlist | null>(null);
+  const pins = useLibraryPins();
+  // "Your order" (shared with the desktop list's drag and drop), read after mount
+  const [customOrder, setCustomOrder] = useState<string[]>([]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- one read after mount
+  useEffect(() => setCustomOrder(readCustomOrder()), []);
 
   // Prefs live in localStorage, read after mount so hydration matches.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- one read after mount
@@ -212,6 +224,9 @@ export function GlassPlaylistLibrary() {
   const navidromeAvailable = data?.navidromeAvailable ?? true;
 
   const liked = all.find((p) => kindOf(p) === 'liked');
+  const keyOf = (p: Playlist) => pinKeyOf(p);
+  const pinnedSet = useMemo(() => new Set(pins.pins), [pins.pins]);
+
   const counts = useMemo(() => {
     const c: Record<Filter, number> = { all: 0, playlist: 0, smart: 0, set: 0 };
     for (const p of all) {
@@ -228,6 +243,7 @@ export function GlassPlaylistLibrary() {
     let list = all.filter((p) => {
       const k = kindOf(p);
       if (k === 'liked') return false;
+      if (filter === 'all' && !q && pinnedSet.has(keyOf(p))) return false;
       if (filter !== 'all' && k !== filter) return false;
       return !q || p.name.toLowerCase().includes(q);
     });
@@ -235,13 +251,29 @@ export function GlassPlaylistLibrary() {
     else if (prefs.sort === 'size') list = [...list].sort((a, b) => countOf(b) - countOf(a));
     else if (prefs.sort === 'recent') list = [...list].sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt));
     else {
-      const order = readCustomOrder();
-      const rank = new Map(order.map((id, i) => [id, i]));
+      const rank = new Map(fullOrder(all.map((p) => p.id), customOrder).map((id, i) => [id, i]));
       list = [...list].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
     }
     return list;
-  }, [all, filter, q, prefs.sort]);
-  const showLiked = !!liked && (filter === 'all' || filter === 'playlist') && (!q || 'liked songs'.includes(q));
+  }, [all, filter, q, prefs.sort, pinnedSet, customOrder]);
+  const reorderable = prefs.sort === 'custom' && prefs.view === 'list' && !q;
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const onDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || active.id === over.id) return;
+    const order = moveWithin(fullOrder(all.map((p) => p.id), customOrder), shown.map((p) => p.id), String(active.id), String(over.id));
+    setCustomOrder(order);
+    try {
+      localStorage.setItem(CUSTOM_ORDER_KEY, JSON.stringify(order));
+    } catch {
+      // private mode: keeps working for this visit
+    }
+  };
+  const plain = filter === 'all' && !q;
+  const showLiked =
+    !!liked && (filter === 'all' || filter === 'playlist') && (!q || 'liked songs'.includes(q)) && !(plain && pinnedSet.has('liked'));
 
   const sync = useMutation({
     mutationFn: async () => {
@@ -383,6 +415,8 @@ export function GlassPlaylistLibrary() {
           </label>
         )}
 
+        {plain && <PinnedSection playlists={all} className="mt-3 block" />}
+
         <div role="tablist" aria-label="Show" className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {FILTERS.filter((f) => f.id === 'all' || counts[f.id] > 0).map((f) => (
             <button
@@ -410,6 +444,9 @@ export function GlassPlaylistLibrary() {
             <ArrowUpDown className="size-4" />
             {SORTS.find((s) => s.id === prefs.sort)?.label}
           </button>
+          {prefs.sort === 'custom' && (
+            <span className="ml-auto mr-1 text-xs text-muted-foreground">{grid ? 'Switch to list to reorder' : q ? 'Clear the search to reorder' : 'Drag ⠿ to reorder'}</span>
+          )}
           <button
             type="button"
             aria-label={grid ? 'Show as a list' : 'Show as a grid'}
@@ -447,7 +484,16 @@ export function GlassPlaylistLibrary() {
           </div>
         ) : (
           <ul className="mt-1">
-            {items.map((p) => <PlaylistRow key={p.id} p={p} onMore={setActionFor} />)}
+            {showLiked && liked && <PlaylistRow p={liked} onMore={setActionFor} />}
+            {reorderable ? (
+              <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+                <SortableContext items={shown.map((p) => p.id)} strategy={verticalListSortingStrategy}>
+                  {shown.map((p) => <SortableRow key={p.id} p={p} onMore={setActionFor} />)}
+                </SortableContext>
+              </DndContext>
+            ) : (
+              shown.map((p) => <PlaylistRow key={p.id} p={p} onMore={setActionFor} />)
+            )}
           </ul>
         )}
       </GlassColumn>
@@ -459,7 +505,7 @@ export function GlassPlaylistLibrary() {
             key={s.id}
             icon={<ArrowUpDown className="size-5" />}
             title={s.label}
-            sub={s.id === 'custom' ? 'The order you dragged them into on desktop' : undefined}
+            sub={s.id === 'custom' ? 'Drag the ⠿ grip on a row to move it' : undefined}
             active={prefs.sort === s.id}
             tone="primary"
             trailing={prefs.sort === s.id ? <Check className="size-5 text-primary" /> : undefined}
@@ -542,6 +588,29 @@ export function GlassPlaylistLibrary() {
             <SheetRow icon={busyIcon('shuffle', Shuffle)} title="Shuffle" disabled={!!busy} onClick={() => shufflePlay(actionFor)} />
             <SheetRow icon={busyIcon('next', ListPlus)} title="Play next" disabled={!!busy} onClick={() => enqueue(actionFor, 'next')} />
             <SheetRow icon={busyIcon('end', ListMusic)} title="Add to queue" disabled={!!busy} onClick={() => enqueue(actionFor, 'end')} />
+            {pinnedSet.has(keyOf(actionFor)) ? (
+              <SheetRow
+                icon={<PinOff className="size-5" />}
+                title="Unpin"
+                sub="Take it off the top of Library"
+                onClick={() => {
+                  pins.toggle(keyOf(actionFor));
+                  closeActions();
+                }}
+              />
+            ) : (
+              <SheetRow
+                icon={<Pin className="size-5" />}
+                title="Pin to top"
+                sub={pins.full ? `Up to ${MAX_PINS} pins: unpin one first` : 'Keep it at the top of Library'}
+                disabled={pins.full}
+                onClick={() => {
+                  pins.toggle(keyOf(actionFor));
+                  closeActions();
+                  toast.success(`Pinned ${displayName(actionFor)}`);
+                }}
+              />
+            )}
             <SheetRow
               icon={<Download className="size-5" />}
               title="Export"

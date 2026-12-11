@@ -11,6 +11,7 @@ import { Suspense, lazy } from 'react';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent } from '@/components/ui/card';
 import { PageLayout } from '@/components/ui/page-layout';
+import { useGlassUi } from '@/lib/hooks/useGlassUi';
 
 // Lazy load the dashboard for better initial page load
 const MusicIdentityDashboard = lazy(() =>
@@ -30,6 +31,7 @@ export const Route = createFileRoute("/music-identity/")({
 });
 
 function MusicIdentityPage() {
+  const glass = useGlassUi();
   return (
     <PageLayout
       title="Music Identity"
@@ -37,9 +39,12 @@ function MusicIdentityPage() {
       backLink=""
       wide
     >
-      <Suspense fallback={<MusicIdentityPageSkeleton />}>
-        <MusicIdentityDashboard />
-      </Suspense>
+      {/* Glass devices: the tab strip becomes chips (.glass-tabs in styles.css) */}
+      <div className={glass ? 'glass-tabs' : undefined}>
+        <Suspense fallback={<MusicIdentityPageSkeleton />}>
+          <MusicIdentityDashboard />
+        </Suspense>
+      </div>
     </PageLayout>
   );
 }

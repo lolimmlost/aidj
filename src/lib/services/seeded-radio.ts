@@ -544,6 +544,7 @@ async function scoreFromSeed(
   try {
     const { songs, metadata } = await getBlendedRecommendations(
       {
+        id: seed.id,
         artist: seed.artist,
         title: seed.title ?? seed.name ?? '',
         genre: seed.genre,

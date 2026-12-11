@@ -10,6 +10,11 @@ import { OscilloscopeVisualizer } from './OscilloscopeVisualizer';
 import { StarfieldVisualizer } from './StarfieldVisualizer';
 import { PulseRingsVisualizer } from './PulseRingsVisualizer';
 import { AuroraVisualizer } from './AuroraVisualizer';
+import { BandSplitVisualizer } from './BandSplitVisualizer';
+import { SpaceFlightVisualizer } from './SpaceFlightVisualizer';
+import { LaundromatVisualizer } from './LaundromatVisualizer';
+import { RooftopVisualizer } from './RooftopVisualizer';
+import { SeasideVisualizer } from './SeasideVisualizer';
 
 // Registry of all available visualizers
 export const visualizers: Visualizer[] = [
@@ -24,6 +29,11 @@ export const visualizers: Visualizer[] = [
   StarfieldVisualizer,
   PulseRingsVisualizer,
   AuroraVisualizer,
+  BandSplitVisualizer,
+  SpaceFlightVisualizer,
+  LaundromatVisualizer,
+  RooftopVisualizer,
+  SeasideVisualizer,
 ];
 
 // Get visualizer by ID
