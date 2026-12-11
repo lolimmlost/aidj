@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ---
 
-## [1.6.1] — Unreleased
+## [1.6.1] — 2026-12-11
 
 > Follow-up fixes to 1.6.0: playback on iPhone, cold starts, speed, and the playlist sheets.
 
