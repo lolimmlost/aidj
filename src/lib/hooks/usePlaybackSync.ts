@@ -17,6 +17,15 @@ import { labLog, pageId } from '../dj-lab/log';
 import { isReleasedCopy, releaseReplacedCopy } from '../services/replaced-copy';
 import { toSyncSong } from '../types/sync';
 import type { PlaybackStateResponse } from '../types/sync';
+import {
+  markTransferStarted,
+  noteSourceHandoff,
+  parseHandoff,
+  requestHandoffSeek,
+  resolveTransferPosition,
+  takeRecentHandoff,
+  type HandoffPosition,
+} from '../services/playback-handoff';
 
 // Debounce delay for pushing state to server (ms)
 const SYNC_DEBOUNCE_MS = 2000;
@@ -27,6 +36,11 @@ const HEARTBEAT_INTERVAL_MS = 30000;
 let applyingRemoteState = false;
 // Module-level WS reference for sending messages from outside the hook
 let _wsRef: WebSocket | null = null;
+
+/** Tests only: the socket the module-level senders use. */
+export function __setPlaybackSocketForTests(ws: WebSocket | null): void {
+  _wsRef = ws;
+}
 
 /**
  * Send a custom message to other devices via the playback WebSocket.
@@ -175,12 +189,12 @@ function pushStateViaBeacon(): void {
 /**
  * Fetch server state and reconcile with local state
  */
-async function fetchAndReconcileState(): Promise<void> {
+async function fetchAndReconcileState(): Promise<PlaybackStateResponse | null> {
   try {
     const res = await fetch('/api/playback/state', {
       credentials: 'include',
     });
-    if (!res.ok) return;
+    if (!res.ok) return null;
 
     const server: PlaybackStateResponse = await res.json();
     const store = useAudioStore.getState();
@@ -191,15 +205,61 @@ async function fetchAndReconcileState(): Promise<void> {
       store.applyServerState(server);
       applyingRemoteState = false;
     }
+    return server;
   } catch (err) {
     console.warn('[PlaybackSync] Failed to fetch state:', err);
+    return null;
   }
+}
+
+/** This device's song and position right now, for a transfer handoff (#584). */
+function currentHandoff(): HandoffPosition | null {
+  const s = useAudioStore.getState();
+  const songId = s.playlist[s.currentSongIndex]?.id;
+  if (!songId) return null;
+  const positionMs = Math.max(0, Math.round((s.currentTime ?? 0) * 1000));
+  return { songId, positionMs };
+}
+
+/**
+ * Pick the start position for a transfer to this device and seek the deck
+ * there before playback starts (#584).
+ */
+function startTransferredPlayback(opts: {
+  server: PlaybackStateResponse | null;
+  payloadHandoff: HandoffPosition | null;
+  sourceWasPlaying: boolean;
+}): void {
+  const s = useAudioStore.getState();
+  const song = s.playlist[s.currentSongIndex];
+  if (song?.id) {
+    const now = Date.now();
+    // The stored position only counts if it's for this song (our newer queue may have won)
+    const serverOnSong = opts.server?.queue?.[opts.server.currentIndex]?.id === song.id;
+    const position = resolveTransferPosition({
+      songId: song.id,
+      durationMs: song.duration ? song.duration * 1000 : null,
+      handoff: takeRecentHandoff(song.id, now),
+      payload: opts.payloadHandoff,
+      serverPositionMs: serverOnSong && opts.server ? opts.server.currentPositionMs : Math.round((s.currentTime ?? 0) * 1000),
+      serverPositionUpdatedAt: serverOnSong ? opts.server?.positionUpdatedAt : null,
+      sourceWasPlaying: serverOnSong && opts.sourceWasPlaying,
+      now,
+    });
+    const positionSec = position.positionMs / 1000;
+    console.log(`[PlaybackSync] Transfer to this device — starting at ${positionSec.toFixed(1)}s (${position.source})`);
+    s.setCurrentTime(positionSec);
+    markTransferStarted(song.id, position, now);
+    // Seek before play: the deck may already hold this song at 0:00
+    requestHandoffSeek({ songId: song.id, positionSec }, now);
+  }
+  s.setIsPlaying(true);
 }
 
 /**
  * Broadcast state update to other devices via WebSocket
  */
-function broadcastStateViaWS(ws: WebSocket | null): void {
+function broadcastStateViaWS(ws: WebSocket | null, extra?: Record<string, unknown>): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
   const state = useAudioStore.getState();
@@ -209,6 +269,7 @@ function broadcastStateViaWS(ws: WebSocket | null): void {
     type: 'state_update',
     deviceId: deviceInfo.deviceId,
     payload: {
+      ...extra,
       queue: state.playlist.map(toSyncSong),
       originalQueue: originalQueueForSync(state),
       currentIndex: state.currentSongIndex,
@@ -240,7 +301,7 @@ function refreshFeedbackCache(): void {
 /**
  * Handle incoming WS messages from other devices
  */
-function handleIncomingMessage(
+export function handleIncomingMessage(
   msg: Record<string, unknown>,
   deviceId: string,
 ): void {
@@ -298,6 +359,20 @@ function handleIncomingMessage(
         // with the stale snapshot the echo contains.
         if (isOwnEcho) {
           break;
+        }
+
+        // The device we took playback from, sending its exact position as it
+        // paused (#584). If we already started on an estimate, fix the deck.
+        const handoffMsg = payload.handoff as { targetDeviceId?: unknown } | undefined;
+        if (handoffMsg && handoffMsg.targetDeviceId === deviceId) {
+          const handoff = parseHandoff(handoffMsg);
+          if (handoff) {
+            const aheadMs = noteSourceHandoff(handoff);
+            if (aheadMs !== null) {
+              console.log(`[PlaybackSync] Transfer handoff: correcting start by ${(-aheadMs / 1000).toFixed(1)}s`);
+              requestHandoffSeek({ songId: handoff.songId, shiftSec: aheadMs / 1000 });
+            }
+          }
         }
 
         // Update the remote device indicator (green bubble)
@@ -385,7 +460,7 @@ function handleIncomingMessage(
 
     case 'transfer': {
       // Playback transferred between devices
-      const payload = msg.payload as { targetDeviceId?: string; play?: boolean } | undefined;
+      const payload = msg.payload as { targetDeviceId?: string; play?: boolean; position?: unknown } | undefined;
       if (!payload) break;
 
       if (payload.targetDeviceId === deviceId) {
@@ -395,18 +470,34 @@ function handleIncomingMessage(
         // so transfer-to-self has to flip it explicitly. The user clicked
         // the picker in DevicePicker → fresh gesture activation, so play()
         // will work even after the WS round-trip.
+        //
+        // Position (#584): the DB position is only as fresh as the source's
+        // last push, so note now whether the source was playing (its position
+        // kept moving since) and prefer the exact handoff it sends.
+        const sourceWasPlaying = !!store.remoteDevice?.isPlaying;
+        const payloadHandoff = parseHandoff(payload.position);
         void (async () => {
-          await fetchAndReconcileState();
+          const server = await fetchAndReconcileState();
           if (payload.play) {
-            const s = useAudioStore.getState();
-            console.log('[PlaybackSync] Transfer to this device — starting playback');
-            s.setIsPlaying(true);
+            startTransferredPlayback({ server, payloadHandoff, sourceWasPlaying });
           }
         })();
       } else if (store.isPlaying) {
-        // Transfer AWAY from this device — pause and show indicator
+        // Transfer AWAY from this device — pause and show indicator.
+        // Hand the exact position to the target first (#584): stamp it so the
+        // pause's push and broadcast carry it fresh, and tell the target.
+        const handoff = currentHandoff();
+        if (handoff) {
+          useAudioStore.setState({
+            currentTime: handoff.positionMs / 1000,
+            positionUpdatedAt: new Date().toISOString(),
+          });
+        }
         store.markUserPause();
         store.setIsPlaying(false);
+        if (handoff) {
+          broadcastStateViaWS(_wsRef, { handoff: { ...handoff, targetDeviceId: payload.targetDeviceId } });
+        }
         if (store.setRemoteDevice) {
           store.setRemoteDevice({
             deviceId: payload.targetDeviceId ?? null,

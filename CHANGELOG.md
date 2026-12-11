@@ -8,6 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ## [Unreleased]
 
+### Fixed
+
+- **Silent song after a transfer on iPhone:** a skip sent from another device could create the Web Audio graph without a tap, which iOS starts suspended, so the new song played silently for about 10 s. The graph is now only created inside a tap (or on a context that already runs); until then songs play on the plain audio element and change with a hard cut, and the next tap creates it (#583).
+- **Transfers restarted the song at 0:00:** the device giving up playback now hands over its exact position, the device that starts a transfer sends its own, and the receiver falls back to the stored position plus the time since it was saved. The deck is seeked there before it plays (#584).
+
 ### Internal
 
 - **Typecheck in CI:** a new `typecheck` job fails a pull request only when a file has more TypeScript errors than on `main`, so the existing errors never block a merge and the count can only go down (#243).

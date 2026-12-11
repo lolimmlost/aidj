@@ -54,6 +54,7 @@ import { useSongLoader } from '@/lib/hooks/useSongLoader';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { haptic } from '@/lib/utils/haptics';
 import { dismissAutoplayPrompt, registerAudioUnlocker } from '@/lib/utils/audio-unlock';
+import { registerHandoffSeekApplier } from '@/lib/services/playback-handoff';
 import { canViewTransition, suppressTransitionNames, waitForImage, withViewTransition, withViewTransitionAsync } from '@/lib/utils/view-transition';
 import { LikeHeart, type LikeEffect } from '@/components/player/LikeHeart';
 import { useGlassUi } from '@/lib/hooks/useGlassUi';
@@ -150,14 +151,39 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   // Stable helper: ensures Web Audio graph is initialized before play().
   // Uses a ref so it can be called from effects without adding deps that cause re-runs.
   const ensureGraphInitializedRef = useRef<() => void>(() => {});
+  // Outside a tap, initializeGraph declines when the context would start
+  // suspended (#583): the deck keeps playing on the plain element and the next
+  // tap below creates the graph.
   // eslint-disable-next-line react-hooks/refs -- latest-ref pattern: keep the closure fresh each render
   ensureGraphInitializedRef.current = () => {
     if (!webAudioInitialized && deckARef.current && deckBRef.current) {
-      initializeGraph(deckARef.current, deckBRef.current);
-      setMasterVolume(volume);
+      if (initializeGraph(deckARef.current, deckBRef.current)) {
+        setMasterVolume(volume);
+        // The graph starts with A audible; the deck playing now may be B.
+        const active = activeDeckRef.current;
+        setGainImmediate(active, 1);
+        setGainImmediate(active === 'A' ? 'B' : 'A', 0);
+      }
     }
     resumeContext();
   };
+
+  // #583: a remote skip or autoplay can't create the graph (no gesture), and a
+  // context can sit suspended after its resume timed out. The next tap
+  // anywhere on the page while a deck plays fixes both, inside that tap.
+  useEffect(() => {
+    const onTap = () => {
+      const deck = activeDeckRef.current === 'A' ? deckARef.current : deckBRef.current;
+      if (!deck || deck.paused || !hasRealSong(deck)) return;
+      ensureGraphInitializedRef.current();
+    };
+    document.addEventListener('pointerdown', onTap, true);
+    document.addEventListener('touchend', onTap, true);
+    return () => {
+      document.removeEventListener('pointerdown', onTap, true);
+      document.removeEventListener('touchend', onTap, true);
+    };
+  }, [activeDeckRef, deckARef, deckBRef]);
 
   // Async starts (radio) call unlockAudioForGesture() inside the tap; this is
   // what it runs. Creating/resuming the AudioContext and calling play() on
@@ -344,6 +370,25 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     setAIUserActionInProgress,
     markUserPause,
   } = useAudioStore();
+
+  // Transfer to this device (#584): seek the active deck to the handed-off
+  // position before it plays, when it already holds that song. Otherwise the
+  // song loader's canplay picks the position up.
+  useEffect(() => registerHandoffSeekApplier((req) => {
+    const deck = activeDeckRef.current === 'A' ? deckARef.current : deckBRef.current;
+    if (!deck || currentSongIdRef.current !== req.songId || deck.readyState < 1 || !hasRealSong(deck)) return false;
+    const target = 'shiftSec' in req ? deck.currentTime - req.shiftSec : req.positionSec;
+    const max = isFinite(deck.duration) && deck.duration > 1 ? deck.duration - 0.5 : Infinity;
+    const seekTo = Math.min(Math.max(0, target), max);
+    try {
+      deck.currentTime = seekTo;
+    } catch {
+      return false;
+    }
+    setCurrentTime(seekTo);
+    console.log(`[HANDOFF] Seeked deck ${activeDeckRef.current} to ${seekTo.toFixed(1)}s`);
+    return true;
+  }), [activeDeckRef, deckARef, deckBRef, setCurrentTime]);
 
   const currentSong = useMemo(() => playlist[currentSongIndex] || null, [playlist, currentSongIndex]) as Song | null;
 

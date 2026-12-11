@@ -182,7 +182,15 @@ export const DevicePicker = memo(function DevicePicker({ onClose, triggerRef, sh
         }),
       });
       // Notify all connected devices via WebSocket so the target starts playing
-      sendPlaybackMessage('transfer', { targetDeviceId, play: true });
+      // When this device is the one playing, carry its position so the target
+      // continues from here instead of the last stored position (#584).
+      const s = useAudioStore.getState();
+      const song = s.playlist[s.currentSongIndex];
+      const isLocalPlayer = s.isPlaying && !s.remoteDevice?.isPlaying && targetDeviceId !== localDevice.deviceId;
+      const position = isLocalPlayer && song?.id
+        ? { songId: song.id, positionMs: Math.max(0, Math.round((s.currentTime ?? 0) * 1000)) }
+        : undefined;
+      sendPlaybackMessage('transfer', { targetDeviceId, play: true, ...(position ? { position } : {}) });
       onClose();
     } catch (err) {
       console.error('Failed to transfer playback:', err);
