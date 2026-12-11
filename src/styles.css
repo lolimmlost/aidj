@@ -758,6 +758,37 @@
     animation: pulse-glow 3s ease-in-out infinite;
   }
 
+  /* ── Demo call to action: a soft breathing glow so guests find the first tap ── */
+  @keyframes demo-cta-glow {
+    0%, 100% {
+      box-shadow:
+        0 0 0 0 color-mix(in oklch, var(--primary) 45%, transparent),
+        0 0 16px -4px color-mix(in oklch, var(--primary) 45%, transparent);
+    }
+    50% {
+      box-shadow:
+        0 0 0 7px color-mix(in oklch, var(--primary) 0%, transparent),
+        0 0 30px 2px color-mix(in oklch, var(--primary) 60%, transparent);
+    }
+  }
+
+  .demo-cta-glow {
+    animation: demo-cta-glow 2.4s ease-in-out infinite;
+  }
+
+  .demo-cta-glow:hover,
+  .demo-cta-glow:focus-visible {
+    animation-play-state: paused;
+  }
+
+  /* Reduced motion: keep the glow, drop the pulse */
+  @media (prefers-reduced-motion: reduce) {
+    .demo-cta-glow {
+      animation: none !important;
+      box-shadow: 0 0 22px -2px color-mix(in oklch, var(--primary) 55%, transparent);
+    }
+  }
+
   /* ── Like Pop (heart / thumbs feedback, #278) ── */
   @keyframes like-pop {
     0% { transform: scale(1); }
