@@ -6,6 +6,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ---
 
+## [1.6.1] — Unreleased
+
+> Follow-up fixes to 1.6.0: playback on iPhone, cold starts, speed, and the playlist sheets.
+
+### Fixed
+
+- **Stall recovery** reached the reload that makes Safari fetch again only after looping on the cheap tries; a clock frozen at the same spot now escalates (#333).
+- **Resume skipped the whole queue:** iOS kept the previous stream's position while the next song loaded, so every song looked finished. Positions past a song's length are ignored, and at most 3 automatic skips run in 10 s (#504).
+- **Old copy of the app on the lock screen:** a newer copy on the same device tells a paused old one to let go; a play bounced straight back after a lock-screen pause is ignored; a second pause within 8 s counts (#517).
+- **Another app taking the audio** (a video, a call) now pauses AIDJ instead of being overridden when you come back (#534).
+- **Silent keep-alive** runs only while playing, so iOS can suspend a paused page (stops 60 s after a pause) (#494).
+- **Cold starts died** on a cut-off script kept by the service worker. Scripts and styles no longer go through its cache, and a launch that fails on a broken script clears that cache and reloads once (#530).
+- **Sign-in page** no longer reconnects the sync socket every 2 s (#573).
+- **Old page addresses** (`/settings/<page>`, `/library`, `/discover`, `/dashboard/recommendations`) redirect instead of answering 404 (#568).
+- **Songs whose files are gone** are left out of artist, album and random lists (#516).
+- **Playlist import, export and smart playlist sheets** follow the glass design, and sheet dialogs no longer sit against the right edge (#529).
+
+### Changed
+
+- **Page view transitions off by default:** they cost about 2 s per tap on iPhone. `localStorage['aidj-page-transitions'] = 'on'` brings them back (#531, #533).
+- **Artist pages** show cached artist info at once and refresh it in the background; the server shares one artist list for 5 minutes (#532).
+
 ## [1.6.0] — 2026-12-10
 
 > **Final 1.6.0.** Everything in rc.2 and rc.3, plus the changes below. **The glass design is now the default** on every device. A device that switched it off keeps the classic look, and Settings › Appearance switches either way.
