@@ -21,6 +21,17 @@ export interface WebAudioGraph {
 
 // --- Helpers (pure, no hooks) ---
 
+/**
+ * Whether we're inside a user gesture right now. Unknown (no
+ * navigator.userActivation, iOS before 16.4) counts as yes, which keeps the
+ * behaviour those browsers had.
+ */
+export function hasTransientUserActivation(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const ua = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+  return ua ? ua.isActive : true;
+}
+
 import { hasRealSong } from './useDualDeckAudio';
 
 /** Compute an equal-power (sin²/cos²) curve value at position t ∈ [0,1]. */
@@ -143,6 +154,19 @@ export function useWebAudioGraph(): WebAudioGraph {
       }
 
       const ctx = new AudioContextClass();
+
+      // #583: outside a user gesture iOS creates the context 'suspended', and
+      // createMediaElementSource below would move both decks into it for good:
+      // the song keeps playing, silently, until a resume finally sticks. Without
+      // a live gesture, only build the graph on a context that already runs
+      // (desktop browsers allow that once the page has been used); otherwise
+      // leave the decks on their plain elements until the next tap.
+      if (ctx.state !== 'running' && !hasTransientUserActivation()) {
+        console.warn(`[WEB AUDIO] Not creating the graph outside a tap: context would start "${ctx.state}" (#583)`);
+        Promise.resolve().then(() => ctx.close?.()).catch(() => { /* already closed */ });
+        return false;
+      }
+
       audioContextRef.current = ctx;
       lastSampleRateRef.current = ctx.sampleRate;
 
