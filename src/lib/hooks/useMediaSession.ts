@@ -1,6 +1,28 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { Song } from './useDualDeckAudio';
+import { isReleasedCopy } from '@/lib/services/replaced-copy';
+
+/**
+ * A lock-screen play that comes straight back after a pause, while the app is in the background
+ * (#445). With another copy of the app holding the lock screen, iOS answered every pause with a play
+ * 0.4 s later; nobody taps pause and then play that fast on a locked phone.
+ */
+export const BOUNCE_MS = 1500;
+export function isBouncedPlay(lastPauseAt: number, now: number, hidden: boolean): boolean {
+  return hidden && lastPauseAt > 0 && now - lastPauseAt < BOUNCE_MS;
+}
+
+/**
+ * A pause inside the glitch window still counts when it's the second one asked for within a few
+ * seconds (#445). The OS glitch (#176) sends one stray pause; someone pressing pause again means it.
+ * A play in between does NOT reset this: on a real iPhone, pause → play → pause within a few seconds
+ * is ordinary use, and resetting on the play swallowed both later pauses (tried and reverted 2026-12-06).
+ */
+export const REPEAT_PAUSE_MS = 8000;
+export function isRepeatPause(previousPauseRequestAt: number, now: number): boolean {
+  return previousPauseRequestAt > 0 && now - previousPauseRequestAt < REPEAT_PAUSE_MS;
+}
 
 export interface UseMediaSessionOptions {
   currentSong: Song | null;
@@ -45,6 +67,8 @@ export function useMediaSession({
   const mediaSessionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mediaSessionPendingActionRef = useRef<'play' | 'pause' | null>(null);
   const mediaSessionLastExecutedRef = useRef<{ action: 'play' | 'pause'; time: number } | null>(null);
+  // when the lock screen last asked for pause, and the time before that (for isRepeatPause)
+  const pauseRequestsRef = useRef<{ last: number; previous: number }>({ last: 0, previous: 0 });
 
   const { setIsPlaying, markUserPause } = useAudioStore();
 
@@ -61,6 +85,18 @@ export function useMediaSession({
   const executeMediaAction = useCallback((action: 'play' | 'pause') => {
     const activeDeck = getActiveDeck();
     if (!activeDeck) return;
+    if (isReleasedCopy()) return;
+
+    // A play bounced straight back after a pause while in the background: keep the pause (#445)
+    if (action === 'play') {
+      const lastExec = mediaSessionLastExecutedRef.current;
+      const lastPauseAt = Math.max(lastExec?.action === 'pause' ? lastExec.time : 0, useAudioStore.getState()._userPauseAt || 0);
+      if (isBouncedPlay(lastPauseAt, Date.now(), document.visibilityState === 'hidden')) {
+        console.log(`🎛️ Media Session: ignoring play - came straight back ${Date.now() - lastPauseAt}ms after a pause`);
+        if (!activeDeck.paused) activeDeck.pause();
+        return;
+      }
+    }
 
     // Cooldown check: prevent rapid toggling
     const lastExec = mediaSessionLastExecutedRef.current;
@@ -86,8 +122,11 @@ export function useMediaSession({
 
     if (action === 'pause' && audioIsPlaying && storeIsPlaying) {
       if (timeSinceLastAction < GLITCH_WINDOW_MS && lastExecTime > 0) {
-        console.log(`🎛️ Media Session: ignoring pause - within glitch window`);
-        return;
+        if (!isRepeatPause(pauseRequestsRef.current.previous, Date.now())) {
+          console.log(`🎛️ Media Session: ignoring pause - within glitch window`);
+          return;
+        }
+        console.log(`🎛️ Media Session: accepting pause - second pause within ${REPEAT_PAUSE_MS / 1000}s`);
       }
 
       console.log(`🎛️ Media Session: accepting pause - user-initiated`);
@@ -133,6 +172,8 @@ export function useMediaSession({
   // Media Session effect
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
+    // a copy that let go for a newer one keeps the lock screen clear (#445)
+    if (isReleasedCopy()) return;
 
     const deckA = deckARef.current;
     const deckB = deckBRef.current;
@@ -195,6 +236,62 @@ export function useMediaSession({
       }
     };
 
+    // Lock-screen / headphone / car controls. Registered when playback starts (the iOS fix above) and
+    // also while paused (#445): with no handlers, iOS answers a remote play by starting every <audio>
+    // element itself, the empty standby deck included, and the app only finds out afterwards.
+    const registerHandlers = () => {
+      try {
+        navigator.mediaSession.setActionHandler('play', () => {
+          console.log('🎛️ Media Session: play requested');
+          // Resume AudioContext — this handler runs with user gesture context
+          // from the lock screen, so iOS will allow ctx.resume() here.
+          resumeContext?.();
+          debouncedMediaAction('play');
+        });
+
+        navigator.mediaSession.setActionHandler('pause', () => {
+          console.log('🎛️ Media Session: pause requested');
+          // one tap can arrive twice within the debounce: only a later, separate press is a repeat
+          const now = Date.now();
+          const { last } = pauseRequestsRef.current;
+          if (now - last > DEBOUNCE_MS) pauseRequestsRef.current = { previous: last, last: now };
+          debouncedMediaAction('pause');
+        });
+
+        navigator.mediaSession.setActionHandler('previoustrack', () => {
+          console.log('🎛️ Media Session: previoustrack');
+          resumeContext?.();
+          onPreviousTrack();
+          setTimeout(() => {
+            const activeDeck = getActiveDeck();
+            if (activeDeck) activeDeck.play().catch(console.error);
+          }, 100);
+        });
+
+        navigator.mediaSession.setActionHandler('nexttrack', () => {
+          console.log('🎛️ Media Session: nexttrack');
+          resumeContext?.();
+          onNextTrack();
+          setTimeout(() => {
+            const activeDeck = getActiveDeck();
+            if (activeDeck) activeDeck.play().catch(console.error);
+          }, 100);
+        });
+
+        navigator.mediaSession.setActionHandler('seekto', (details) => {
+          if (details.seekTime !== undefined && isFinite(details.seekTime)) {
+            console.log('🎛️ Media Session: seekto', details.seekTime);
+            const activeDeck = getActiveDeck();
+            if (activeDeck) activeDeck.currentTime = details.seekTime;
+          }
+        });
+
+        console.log('🎛️ Media Session handlers registered');
+      } catch (e) {
+        console.error('🎛️ Failed to set media session handlers:', e);
+      }
+    };
+
     // iOS FIX: Set action handlers inside 'playing' event
     const handlePlaying = (event?: Event) => {
       const playingDeck = event?.target as HTMLAudioElement | undefined ?? getActiveDeck();
@@ -234,52 +331,7 @@ export function useMediaSession({
         setIsPlaying(true);
       }
 
-      try {
-        navigator.mediaSession.setActionHandler('play', () => {
-          console.log('🎛️ Media Session: play requested');
-          // Resume AudioContext — this handler runs with user gesture context
-          // from the lock screen, so iOS will allow ctx.resume() here.
-          resumeContext?.();
-          debouncedMediaAction('play');
-        });
-
-        navigator.mediaSession.setActionHandler('pause', () => {
-          console.log('🎛️ Media Session: pause requested');
-          debouncedMediaAction('pause');
-        });
-
-        navigator.mediaSession.setActionHandler('previoustrack', () => {
-          console.log('🎛️ Media Session: previoustrack');
-          resumeContext?.();
-          onPreviousTrack();
-          setTimeout(() => {
-            const activeDeck = getActiveDeck();
-            if (activeDeck) activeDeck.play().catch(console.error);
-          }, 100);
-        });
-
-        navigator.mediaSession.setActionHandler('nexttrack', () => {
-          console.log('🎛️ Media Session: nexttrack');
-          resumeContext?.();
-          onNextTrack();
-          setTimeout(() => {
-            const activeDeck = getActiveDeck();
-            if (activeDeck) activeDeck.play().catch(console.error);
-          }, 100);
-        });
-
-        navigator.mediaSession.setActionHandler('seekto', (details) => {
-          if (details.seekTime !== undefined && isFinite(details.seekTime)) {
-            console.log('🎛️ Media Session: seekto', details.seekTime);
-            const activeDeck = getActiveDeck();
-            if (activeDeck) activeDeck.currentTime = details.seekTime;
-          }
-        });
-
-        console.log('🎛️ Media Session handlers registered');
-      } catch (e) {
-        console.error('🎛️ Failed to set media session handlers:', e);
-      }
+      registerHandlers();
     };
 
     const handlePause = (event: Event) => {
@@ -370,6 +422,7 @@ export function useMediaSession({
       handlePlaying();
     } else {
       setupMediaSession();
+      registerHandlers();
     }
 
     return () => {
