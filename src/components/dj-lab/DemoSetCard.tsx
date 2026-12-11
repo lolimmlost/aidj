@@ -20,11 +20,14 @@ export function DemoSetCard({ set, onPlay }: { set: DemoLabSet; onPlay: () => vo
           lock, mix and hand over on the timeline. When the last track ends, the set mixes back into the first.
         </p>
       </div>
-      <Button size="lg" className="group w-full sm:w-auto" onClick={onPlay}>
-        <Play className="fill-current" />
-        Play the demo set
-        <ArrowRight className="transition-transform duration-200 group-hover:translate-x-1" />
-      </Button>
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+        <Button size="lg" className="demo-cta-glow group w-full sm:w-auto" onClick={onPlay}>
+          <Play className="fill-current" />
+          Play the demo set
+          <ArrowRight className="transition-transform duration-200 group-hover:translate-x-1" />
+        </Button>
+        <p className="text-center text-xs font-medium text-primary sm:text-left">Turn your sound on and tap to start the mix</p>
+      </div>
       <TimelineStrip timeline={timeline} title="Running order" />
     </Card>
   );
