@@ -38,6 +38,7 @@ import { refreshRecentlyPlayedIds } from '@/lib/utils/recently-played';
 import { useSpeakerOutput } from '@/lib/stores/speaker-output';
 import { ResumePlaybackPrompt } from './ResumePlaybackPrompt';
 import { NowPlayingFullscreen } from './NowPlayingFullscreen';
+import { labLog } from '@/lib/dj-lab/log';
 
 // Import extracted hooks
 import { useDualDeckAudio, hasRealSong, Song, SILENT_AUDIO_DATA_URL, type SetActiveDeckOptions } from '@/lib/hooks/useDualDeckAudio';
@@ -199,10 +200,15 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const openFullscreen = useCallback((mode: 'art' | 'lyrics' | 'visualizer' = 'art') => {
     // Only art mode has a big artwork to morph into; other modes slide up.
     const morph = mode === 'art' && canViewTransition();
+    const t0 = performance.now();
     const open = () => {
       setFullscreenViaTransition(morph);
       setFullscreenInitialMode(mode);
       setShowFullscreen(true);
+      // Tap → first frame of the open sheet, for the page log (the mini bar → full screen lag).
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        labLog('np open', { mode, morph, paint: Math.round(performance.now() - t0) });
+      }));
     };
     if (!morph) {
       open();
