@@ -15,7 +15,7 @@
 import { getConfigAsync } from '@/lib/config/config';
 import { db } from '@/lib/db';
 import { artistMetadataCache } from '@/lib/db/schema/artist-metadata.schema';
-import { eq, or, and, gt } from 'drizzle-orm';
+import { eq, or, and, gt, lt, desc } from 'drizzle-orm';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -390,7 +390,7 @@ export async function getDownloads(): Promise<unknown[]> {
  *
  * Lookup order:
  * 1. Check DB cache by normalized name (or navidromeId if provided)
- * 2. If cached and not expired, return immediately
+ * 2. If cached, return immediately (an expired row is refreshed in the background)
  * 3. Search Aurral for MBID resolution (fuzzy — may fail)
  * 4. Fetch full metadata + similar artists from Aurral
  * 5. Cache in DB and return
@@ -404,9 +404,11 @@ export async function getEnrichedArtist(
   if (!(await isAurralConfigured())) return null;
 
   const normalized = artistName.toLowerCase().trim();
-  const now = new Date();
 
-  // 1. Check DB cache
+  // 1. Check DB cache. An expired row is still served straight away (stale-while-revalidate)
+  //    and refreshed in the background: most of the cache is past its 7 days at any moment
+  //    (the nightly warmer only covers 300 artists), and a live lookup takes 2–3 s, so every
+  //    artist page used to sit half-empty waiting on it.
   try {
     const conditions = navidromeId
       ? or(
@@ -417,16 +419,41 @@ export async function getEnrichedArtist(
 
     const cached = await db.select()
       .from(artistMetadataCache)
-      .where(and(conditions, gt(artistMetadataCache.expiresAt, now)))
+      .where(conditions)
+      .orderBy(desc(artistMetadataCache.fetchedAt))
       .limit(1)
       .then(rows => rows[0]);
 
     if (cached) {
+      if (cached.expiresAt <= new Date()) refreshInBackground(artistName, navidromeId);
       return dbRowToEnriched(cached);
     }
   } catch (err) {
     console.warn('[AURRAL] DB cache lookup failed:', err);
   }
+
+  return fetchAndCacheArtist(artistName, navidromeId);
+}
+
+const refreshing = new Set<string>();
+
+/** Re-fetch an expired cache entry without making the caller wait. One refresh per artist at a time. */
+function refreshInBackground(artistName: string, navidromeId?: string): void {
+  const key = artistName.toLowerCase().trim();
+  if (refreshing.has(key)) return;
+  refreshing.add(key);
+  void fetchAndCacheArtist(artistName, navidromeId)
+    .catch((err) => console.warn(`[AURRAL] background refresh failed for "${artistName}":`, err instanceof Error ? err.message : err))
+    .finally(() => refreshing.delete(key));
+}
+
+/** Live lookup through Aurral, then store the result (or a short-lived miss). */
+async function fetchAndCacheArtist(
+  artistName: string,
+  navidromeId?: string,
+): Promise<EnrichedArtistMetadata | null> {
+  const normalized = artistName.toLowerCase().trim();
+  const now = new Date();
 
   // 2. Resolve MBID via Aurral search. Fail fast if Aurral is wedged, and never cache a
   // failed *request* as "no such artist" — that hid real artists for 24 h after every
@@ -576,6 +603,12 @@ export async function getEnrichedArtist(
           updatedAt: now,
         },
       });
+      // Every refresh inserts a new row (the conflict target is the random id), so prune the
+      // older copies for this name — the table had ~2.5 rows per artist.
+      await db.delete(artistMetadataCache).where(and(
+        eq(artistMetadataCache.artistNameNormalized, normalized),
+        lt(artistMetadataCache.fetchedAt, now),
+      ));
     } catch (err) {
       console.warn('[AURRAL] DB cache write failed:', err);
     }
@@ -697,8 +730,9 @@ export async function warmArtistCache(
           return;
         }
 
-        // Fetch and cache via the full enrichment pipeline
-        const result = await getEnrichedArtist(artist.name, artist.navidromeId);
+        // Fetch and cache live — getEnrichedArtist would hand back the expired row and refresh
+        // it unawaited, skipping this loop's concurrency and rate limit.
+        const result = await fetchAndCacheArtist(artist.name, artist.navidromeId);
         if (result) {
           cached++;
         } else {
