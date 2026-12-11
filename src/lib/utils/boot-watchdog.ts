@@ -25,14 +25,27 @@
 export const BOOT_STALL_MS = 10_000;
 export const BOOT_LOG_ENDPOINT = '/api/dj/lab-log';
 
+/**
+ * Self-heal: a launch that dies on a broken script ("SyntaxError: Unexpected end of script", 2026-12-05:
+ * three cold starts in a row on the iPhone PWA) was being fed a cut-off copy from the service worker's
+ * app cache. 1.5 s after such an error (or at the usual stall), it reports, clears that cache (aidj-v<n>; not audio or API caches) and reloads once.
+ * At most once per HEAL_EVERY_MS, so a page that is broken for another reason can't reload in a loop.
+ */
+export const HEAL_KEY = 'aidj-boot-heal';
+export const HEAL_EVERY_MS = 120_000;
+const HEAL_PATTERN = '/SyntaxError|Unexpected end of script|Unexpected EOF|failed to load .*\\.(m?js|css)/';
+
 export const BOOT_SCRIPT = `(function(){try{
 var w=window;if(w.__aidjPage)return;
 var p=w.__aidjPage={id:Math.random().toString(36).slice(2,8),t0:Date.now(),errors:[]};
 function note(m){if(p.errors.length<5)p.errors.push(String(m).slice(0,160))}
-w.addEventListener('error',function(e){var t=e.target;note(t&&t!==w&&(t.src||t.href)?'failed to load '+(t.src||t.href):e.message)},true);
+w.addEventListener('error',function(e){var t=e.target;note(t&&t!==w&&(t.src||t.href)?'failed to load '+(t.src||t.href):e.message);
+if(broken())setTimeout(stall,1500)},true);
+function broken(){return ${HEAL_PATTERN}.test(p.errors.join(' '))}
 w.addEventListener('unhandledrejection',function(e){var r=e.reason;note('unhandled rejection: '+(r&&r.message||r))});
-setTimeout(function(){
-if(p.started)return;
+setTimeout(stall,${BOOT_STALL_MS});
+function stall(){
+if(p.started||p.stalled)return;
 p.stalled=Date.now();
 var perf=w.performance,get=perf&&perf.getEntriesByType?function(t){return perf.getEntriesByType(t)}:function(){return[]};
 var nav=get('navigation')[0],res=get('resource'),js=0,css=0;
@@ -44,5 +57,14 @@ readyState:document.readyState,scripts:js,styles:css,sw:sw?(sw.controller?'contr
 online:navigator.onLine,errors:p.errors.length?p.errors:void 0};
 var body=JSON.stringify({entries:[{seq:0,t:p.stalled,sid:p.id,ev:'app did not start',level:'error',data:data}],ua:navigator.userAgent});
 if(navigator.sendBeacon)navigator.sendBeacon(${JSON.stringify(BOOT_LOG_ENDPOINT)},new Blob([body],{type:'application/json'}));
-},${BOOT_STALL_MS});
+heal();
+}
+function heal(){try{
+if(!broken()||!w.caches)return;
+var ls=w.localStorage,last=Number(ls&&ls.getItem(${JSON.stringify(HEAL_KEY)}))||0;
+if(Date.now()-last<${HEAL_EVERY_MS})return;
+if(ls)ls.setItem(${JSON.stringify(HEAL_KEY)},String(Date.now()));
+caches.keys().then(function(ks){return Promise.all(ks.filter(function(k){return /^aidj-v\\d+$/.test(k)}).map(function(k){return caches.delete(k)}))})
+.then(function(){location.reload()},function(){location.reload()});
+}catch(e){}}
 }catch(e){}})()`;
