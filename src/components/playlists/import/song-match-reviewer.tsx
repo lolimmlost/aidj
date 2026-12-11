@@ -196,10 +196,10 @@ export function SongMatchReviewer({
 
   const getConfidenceBadge = (confidence: MatchConfidence) => {
     const variants = {
-      exact: { variant: 'default' as const, icon: CheckCircle2, color: 'text-green-500' },
-      high: { variant: 'secondary' as const, icon: CheckCircle2, color: 'text-blue-500' },
-      low: { variant: 'outline' as const, icon: AlertCircle, color: 'text-yellow-500' },
-      none: { variant: 'destructive' as const, icon: XCircle, color: 'text-red-500' },
+      exact: { variant: 'default' as const, icon: CheckCircle2, color: 'text-success' },
+      high: { variant: 'secondary' as const, icon: CheckCircle2, color: 'text-info' },
+      low: { variant: 'outline' as const, icon: AlertCircle, color: 'text-warning' },
+      none: { variant: 'destructive' as const, icon: XCircle, color: 'text-destructive' },
     };
 
     const config = variants[confidence];
@@ -215,17 +215,17 @@ export function SongMatchReviewer({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100%-2rem)] sm:w-auto sm:max-w-[400px] max-h-[calc(100dvh-2rem)] flex flex-col p-3 gap-2">
+      <DialogContent sheet className="w-[calc(100%-2rem)] sm:w-auto sm:max-w-[440px] max-h-[calc(100dvh-2rem)] flex flex-col p-4 gap-3">
         <DialogHeader className="space-y-0.5 pb-1">
-          <DialogTitle className="text-sm">Review Song Matches</DialogTitle>
-          <DialogDescription className="text-[11px]">
+          <DialogTitle>Review song matches</DialogTitle>
+          <DialogDescription className="text-[13px]">
             We found possible matches in your library but weren&apos;t sure. Pick the right one, or choose &quot;Not in my library&quot; and you can download the song next.
           </DialogDescription>
         </DialogHeader>
 
         {/* Progress */}
         <div className="space-y-0.5">
-          <div className="flex justify-between text-[11px]">
+          <div className="flex justify-between text-[13px]">
             <span className="text-muted-foreground">
               Song {currentIndex + 1} of {pendingReviewSongs.length}
             </span>
@@ -248,10 +248,10 @@ export function SongMatchReviewer({
               <Music className="h-3.5 w-3.5 text-primary" />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-xs font-semibold truncate">{currentSong.originalSong.title}</p>
-              <p className="text-[11px] text-muted-foreground truncate">{currentSong.originalSong.artist}</p>
+              <p className="text-[15px] font-semibold truncate">{currentSong.originalSong.title}</p>
+              <p className="text-[13px] text-muted-foreground truncate">{currentSong.originalSong.artist}</p>
               {currentSong.originalSong.album && (
-                <p className="text-[10px] text-muted-foreground truncate">
+                <p className="text-xs text-muted-foreground truncate">
                   Album: {currentSong.originalSong.album}
                 </p>
               )}
@@ -261,7 +261,7 @@ export function SongMatchReviewer({
 
         {/* Matches */}
         <div className="min-h-0 flex-1 flex flex-col space-y-1">
-          <Label className="text-[11px] shrink-0">Which of these is the same song?</Label>
+          <Label className="text-[13px] shrink-0">Which of these is the same song?</Label>
           <div className="rounded-md border min-h-0 flex-1 overflow-y-auto">
             <RadioGroup
               value={selectedMatch?.platformId || ''}
@@ -274,33 +274,33 @@ export function SongMatchReviewer({
                 {currentSong.matches.length === 0 ? (
                   <div className="text-center py-3 text-muted-foreground">
                     <XCircle className="h-5 w-5 mx-auto mb-1 opacity-50" />
-                    <p className="text-[11px]">Nothing like this in your library</p>
-                    <p className="text-[10px]">Choose &quot;Not in my library&quot; below to download it instead</p>
+                    <p className="text-[13px]">Nothing like this in your library</p>
+                    <p className="text-xs">Choose &quot;Not in my library&quot; below to download it instead</p>
                   </div>
                 ) : (
                   currentSong.matches.map((match) => (
                     <div
                       key={match.platformId}
-                      className={`flex items-start gap-1.5 p-1.5 rounded-md border cursor-pointer transition-colors ${
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                         selectedMatch?.platformId === match.platformId
                           ? 'bg-primary/5 border-primary'
                           : 'hover:bg-muted/50'
                       }`}
                       onClick={() => handleSelectMatch(match)}
                     >
-                      <RadioGroupItem value={match.platformId} id={match.platformId} className="mt-0.5 h-3 w-3" />
+                      <RadioGroupItem value={match.platformId} id={match.platformId} className="mt-1 size-4" />
                       <div className="flex-1 min-w-0 space-y-0.5">
                         <div>
-                          <p className="text-xs font-medium truncate">{match.title}</p>
-                          <p className="text-[11px] text-muted-foreground truncate">{match.artist}</p>
+                          <p className="text-[15px] font-medium truncate">{match.title}</p>
+                          <p className="text-[13px] text-muted-foreground truncate">{match.artist}</p>
                         </div>
                         <div className="flex items-center gap-1 flex-wrap">
                           {getConfidenceBadge(match.confidence)}
-                          <Badge variant="outline" className="text-[9px] h-4 px-1">
+                          <Badge variant="outline" className="text-[11px] h-4 px-1">
                             {Math.round(match.matchScore)}%
                           </Badge>
                           {match.duration != null && match.duration > 0 && (
-                            <span className="text-[10px] text-muted-foreground">
+                            <span className="text-xs text-muted-foreground">
                               {Math.floor(match.duration / 60)}:{String(match.duration % 60).padStart(2, '0')}
                             </span>
                           )}
@@ -312,17 +312,17 @@ export function SongMatchReviewer({
 
                 {/* Skip Option */}
                 <div
-                  className={`flex items-center gap-1.5 p-1.5 rounded-md border cursor-pointer transition-colors ${
+                  className={`flex items-center gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                     selectedMatch === null
                       ? 'bg-primary/5 border-primary'
                       : 'hover:bg-muted/50'
                   }`}
                   onClick={() => handleSelectMatch(null)}
                 >
-                  <RadioGroupItem value="" id="skip" className="h-3 w-3" />
+                  <RadioGroupItem value="" id="skip" className="size-4" />
                   <div>
-                    <p className="text-xs font-medium">None of these / not in my library</p>
-                    <p className="text-[10px] text-muted-foreground">Leave it out of the playlist for now. You can download it next.</p>
+                    <p className="text-[15px] font-medium">None of these / not in my library</p>
+                    <p className="text-xs text-muted-foreground">Leave it out of the playlist for now. You can download it next.</p>
                   </div>
                 </div>
               </div>
@@ -337,7 +337,7 @@ export function SongMatchReviewer({
             size="sm"
             onClick={handlePrevious}
             disabled={currentIndex === 0}
-            className="h-7 text-[11px]"
+            className="h-7 text-[13px]"
           >
             Previous
           </Button>
@@ -348,18 +348,18 @@ export function SongMatchReviewer({
               size="sm"
               onClick={handleSkipAll}
               disabled={confirmMutation.isPending}
-              className="h-7 text-[11px]"
+              className="h-7 text-[13px]"
             >
               Skip the rest
             </Button>
 
             {currentIndex < pendingReviewSongs.length - 1 ? (
-              <Button size="sm" onClick={handleNext} className="h-7 text-[11px]">
+              <Button size="sm" onClick={handleNext} className="h-7 text-[13px]">
                 Next
                 <ChevronRight className="ml-1 h-3 w-3" />
               </Button>
             ) : (
-              <Button size="sm" onClick={handleConfirm} disabled={confirmMutation.isPending} className="h-7 text-[11px]">
+              <Button size="sm" onClick={handleConfirm} disabled={confirmMutation.isPending} className="h-7 text-[13px]">
                 {confirmMutation.isPending ? (
                   <>
                     <Loader2 className="mr-1 h-3 w-3 animate-spin" />

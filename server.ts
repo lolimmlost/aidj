@@ -22,6 +22,23 @@ import { user } from './src/lib/db/schema';
 import { eq, asc } from 'drizzle-orm';
 import { initializeReconciliation } from './src/lib/services/library-reconciliation';
 import { logPageRequest } from './src/lib/services/page-request-log';
+import { legacyRedirect } from './src/lib/utils/legacy-redirects';
+
+/** Old page addresses (bookmarks, history) answered with a redirect instead of a 404. */
+function redirectLegacy(req: import('http').IncomingMessage, res: import('http').ServerResponse): boolean {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  let url: URL;
+  try {
+    url = new URL(req.url || '/', 'http://app.invalid');
+  } catch {
+    return false;
+  }
+  const to = legacyRedirect(url.pathname, url.search);
+  if (!to) return false;
+  res.writeHead(302, { Location: to });
+  res.end();
+  return true;
+}
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -89,6 +106,7 @@ async function start() {
     handler = (req, res) => {
       // every HTML page request in the log, so a launch stuck on a white screen shows (#446)
       logPageRequest(req, res);
+      if (redirectLegacy(req, res)) return;
       serve(req, res, () => ssrHandler(req, res));
     };
     console.log('[Server] Loaded handler from dist/server/server.js');

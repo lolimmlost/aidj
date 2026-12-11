@@ -27,12 +27,23 @@ describe('view-transition helpers', () => {
     });
     doc.startViewTransition = start;
     setReducedMotion(false);
+    localStorage.setItem('aidj-page-transitions', 'on');
   });
 
   afterEach(() => {
+    localStorage.removeItem('aidj-page-transitions');
     delete doc.startViewTransition;
     window.matchMedia = originalMatchMedia;
     vi.useRealTimers();
+  });
+
+  it('skips the transition unless opted in (iPhone snapshot cost)', () => {
+    localStorage.removeItem('aidj-page-transitions');
+    const update = vi.fn();
+    expect(canViewTransition()).toBe(false);
+    expect(withViewTransition(update)).toBe(false);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('runs the update inside a transition when supported', () => {
@@ -110,7 +121,9 @@ describe('view-transition helpers', () => {
 describe('withViewTransitionAsync / waitForImage', () => {
   const originalMatchMedia = window.matchMedia;
 
+  beforeEach(() => localStorage.setItem('aidj-page-transitions', 'on'));
   afterEach(() => {
+    localStorage.removeItem('aidj-page-transitions');
     delete doc.startViewTransition;
     window.matchMedia = originalMatchMedia;
     document.body.innerHTML = '';

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { CheckCircle2, AlertTriangle, ListMusic, Download, Loader2, Eye } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -206,149 +205,105 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
     }
   };
 
+  const matchedShown = matchReport.summary.matched + (reviewStats?.reviewed || 0);
+  const stats: { label: string; value: number; tone?: string }[] = [
+    { label: 'Total', value: matchReport.summary.total },
+    { label: 'Matched', value: matchedShown, tone: 'text-success' },
+    ...(matchReport.summary.pendingReview > 0 && !reviewStats
+      ? [{ label: 'To review', value: matchReport.summary.pendingReview, tone: 'text-warning' }]
+      : []),
+    ...(reviewStats && reviewStats.reviewed > 0 ? [{ label: 'Reviewed', value: reviewStats.reviewed, tone: 'text-info' }] : []),
+    ...(reviewStats && reviewStats.skipped > 0 ? [{ label: 'Skipped', value: reviewStats.skipped }] : []),
+    ...(hasUnmatchedSongs
+      ? [hasQueuedDownloads
+          ? { label: 'Sent', value: queuedCount, tone: 'text-success' }
+          : { label: 'Missing', value: missingCount }]
+      : []),
+  ];
+
   return (
-    <div className="space-y-4 md:space-y-6">
-      {/* Success Message */}
-      <div className="text-center py-3 md:py-4">
-        <div className={`mx-auto w-10 h-10 md:w-14 md:h-14 rounded-full flex items-center justify-center mb-2 md:mb-3 ${
-          mostlyMissing ? 'bg-yellow-500/10' : 'bg-green-500/10'
-        }`}>
+    <div className="space-y-4 md:space-y-5">
+      {/* Headline */}
+      <div className="flex items-start gap-3">
+        <span className={`grid size-11 shrink-0 place-items-center rounded-full ${mostlyMissing ? 'bg-warning/15' : 'bg-success/15'}`}>
           {mostlyMissing ? (
-            <AlertTriangle className="h-5 w-5 md:h-7 md:w-7 text-yellow-500" />
+            <AlertTriangle className="size-5 text-warning" aria-hidden />
           ) : (
-            <CheckCircle2 className="h-5 w-5 md:h-7 md:w-7 text-green-500" />
+            <CheckCircle2 className="size-5 text-success" aria-hidden />
           )}
-        </div>
-        <h3 className={`text-sm md:text-lg font-semibold ${
-          mostlyMissing ? 'text-yellow-700 dark:text-yellow-400' : 'text-green-700 dark:text-green-400'
-        }`}>
-          {mostlyMissing
-            ? `Only ${matchedTotal} of ${matchReport.summary.total} songs are in your library`
-            : 'Import Complete!'}
-        </h3>
-        <p className="text-xs md:text-sm text-muted-foreground mt-0.5 md:mt-1">
-          {hasUnmatchedSongs
-            ? `${missingCount} song${missingCount !== 1 ? 's' : ''} aren't in your library yet. Download them below, rescan, then import again to add them.`
-            : 'Your playlist has been successfully imported'}
-        </p>
-      </div>
-
-      {/* Playlist Info */}
-      <div className="bg-muted rounded-lg p-3 md:p-4 flex items-center gap-3 md:gap-4">
-        <div className="w-8 h-8 md:w-12 md:h-12 rounded bg-primary/10 flex items-center justify-center shrink-0">
-          <ListMusic className="h-4 w-4 md:h-6 md:w-6 text-primary" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="text-sm md:text-base font-semibold truncate">{playlistName}</p>
-          <p className="text-xs md:text-sm text-muted-foreground">
-            {matchReport.summary.matched} songs added
+        </span>
+        <div className="min-w-0 flex-1 pt-0.5">
+          <h3 className="text-[15px] font-semibold leading-5">
+            {mostlyMissing
+              ? `Only ${matchedTotal} of ${matchReport.summary.total} songs are in your library`
+              : hasUnmatchedSongs
+                ? `${matchedShown} of ${matchReport.summary.total} songs added`
+                : 'Every song is in'}
+          </h3>
+          <p className="mt-0.5 text-[13px] text-muted-foreground">
+            {hasUnmatchedSongs
+              ? `${missingCount} song${missingCount !== 1 ? 's' : ''} aren't in your library yet. Download them below, rescan, then import again to add them.`
+              : 'Your playlist is ready to play.'}
           </p>
         </div>
-        {createdPlaylistId && (
-          <Badge variant="secondary" className="text-[10px] md:text-xs h-5 md:h-6">Created</Badge>
-        )}
       </div>
 
-      {/* Summary Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 md:gap-3">
-        <div className="p-2 md:p-3 rounded-lg border bg-card text-center">
-          <p className="text-base md:text-xl font-bold">{matchReport.summary.total}</p>
-          <p className="text-[10px] md:text-xs text-muted-foreground">Total</p>
-        </div>
-
-        <div className="p-2 md:p-3 rounded-lg border bg-card text-center">
-          <p className="text-base md:text-xl font-bold text-green-600 dark:text-green-400">
-            {matchReport.summary.matched + (reviewStats?.reviewed || 0)}
+      {/* Playlist */}
+      <div className="flex items-center gap-3 rounded-2xl bg-foreground/[0.04] p-3">
+        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-primary/15 text-primary">
+          <ListMusic className="size-5" aria-hidden />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] font-semibold">{playlistName}</p>
+          <p className="text-[13px] text-muted-foreground">
+            {matchReport.summary.matched} songs added{createdPlaylistId ? ' · new playlist in Library' : ''}
           </p>
-          <p className="text-[10px] md:text-xs text-muted-foreground">Matched</p>
         </div>
-
-        {/* Show pending review if not yet reviewed */}
-        {matchReport.summary.pendingReview > 0 && !reviewStats && (
-          <div className="p-2 md:p-3 rounded-lg border bg-yellow-500/10 border-yellow-500/20 text-center">
-            <p className="text-base md:text-xl font-bold text-yellow-600 dark:text-yellow-400">
-              {matchReport.summary.pendingReview}
-            </p>
-            <p className="text-[10px] md:text-xs text-muted-foreground">Review</p>
-            {onReviewClick && (
-              <Button
-                size="sm"
-                variant="outline"
-                className="mt-1 md:mt-2 h-6 md:h-8 text-[10px] md:text-xs px-2 md:px-3"
-                onClick={onReviewClick}
-              >
-                <Eye className="mr-1 h-3 w-3 md:h-4 md:w-4" />
-                Review
-              </Button>
-            )}
-          </div>
-        )}
-
-        {/* Show reviewed stats after review is complete */}
-        {reviewStats && reviewStats.reviewed > 0 && (
-          <div className="p-2 md:p-3 rounded-lg border bg-blue-500/10 border-blue-500/20 text-center">
-            <p className="text-base md:text-xl font-bold text-blue-600 dark:text-blue-400">
-              {reviewStats.reviewed}
-            </p>
-            <p className="text-[10px] md:text-xs text-muted-foreground">Reviewed</p>
-          </div>
-        )}
-
-        {/* Show skipped count */}
-        {reviewStats && reviewStats.skipped > 0 && (
-          <div className="p-2 md:p-3 rounded-lg border bg-muted text-center">
-            <p className="text-base md:text-xl font-bold text-muted-foreground">
-              {reviewStats.skipped}
-            </p>
-            <p className="text-[10px] md:text-xs text-muted-foreground">Skipped</p>
-          </div>
-        )}
-
-        {hasUnmatchedSongs && (
-          <div className={`p-2 md:p-3 rounded-lg border text-center ${
-            hasQueuedDownloads ? 'bg-green-500/10 border-green-500/20' : 'bg-card'
-          }`}>
-            <p className={`text-base md:text-xl font-bold ${hasQueuedDownloads ? 'text-green-600 dark:text-green-400' : ''}`}>
-              {hasQueuedDownloads ? queuedCount : missingCount}
-            </p>
-            <p className="text-[10px] md:text-xs text-muted-foreground">
-              {hasQueuedDownloads ? 'Sent' : 'Not in library'}
-            </p>
-          </div>
-        )}
       </div>
+
+      {/* Counts: one strip, no boxes */}
+      <dl className="flex divide-x divide-foreground/10 rounded-2xl bg-foreground/[0.04] py-2.5">
+        {stats.map((st) => (
+          <div key={st.label} className="flex min-w-0 flex-1 flex-col items-center px-1">
+            <dd className={`text-[20px] font-bold leading-6 tabular-nums ${st.tone ?? ''}`}>{st.value}</dd>
+            <dt className="truncate text-[11px] text-muted-foreground">{st.label}</dt>
+          </div>
+        ))}
+      </dl>
+
+      {matchReport.summary.pendingReview > 0 && !reviewStats && onReviewClick && (
+        <Button variant="outline" className="w-full gap-2" onClick={onReviewClick}>
+          <Eye className="h-4 w-4" aria-hidden />
+          Review {matchReport.summary.pendingReview} close match{matchReport.summary.pendingReview !== 1 ? 'es' : ''}
+        </Button>
+      )}
 
       {/* Download Missing Songs Section */}
       {hasUnmatchedSongs && (
-        <div className={`p-3 md:p-4 rounded-lg border border-dashed flex items-center gap-3 md:gap-4 ${
-          hasQueuedDownloads
-            ? 'border-green-500/50 bg-green-500/5'
-            : downloadFailed
-            ? 'border-red-500/50 bg-red-500/5'
-            : 'border-primary/50 bg-primary/5'
+        <div className={`space-y-3 rounded-2xl p-3 ${
+          hasQueuedDownloads ? 'bg-success/10' : downloadFailed ? 'bg-destructive/10' : 'bg-primary/10'
         }`}>
-          <Download className={`h-4 w-4 md:h-5 md:w-5 shrink-0 ${
-            hasQueuedDownloads ? 'text-green-500' : downloadFailed ? 'text-red-500' : 'text-primary'
-          }`} />
-          <div className="flex-1 min-w-0">
-            <p className="text-xs md:text-sm">
+          <div className="flex items-start gap-3">
+            <Download className={`mt-0.5 size-5 shrink-0 ${
+              hasQueuedDownloads ? 'text-success' : downloadFailed ? 'text-destructive' : 'text-primary'
+            }`} aria-hidden />
+            <p className="min-w-0 flex-1 text-[13px]">
               {hasQueuedDownloads ? (
                 <>
-                  <span className="font-medium text-green-600 dark:text-green-400">{queuedCount} songs sent</span>
+                  <span className="font-semibold text-success">{queuedCount} songs sent</span>
                   <span className="text-muted-foreground"> for download</span>
                 </>
               ) : downloadFailed ? (
                 <>
-                  <span className="font-medium text-red-600 dark:text-red-400">Download failed</span>
-                  <span className="text-muted-foreground block text-[10px] md:text-xs mt-0.5 truncate">
+                  <span className="font-semibold text-destructive">Download failed</span>
+                  <span className="mt-0.5 block truncate text-muted-foreground">
                     {downloadErrorMessage || 'Could not find songs in Lidarr'}
                   </span>
                 </>
               ) : (
                 <>
-                  <span className="font-medium">{missingCount} song{missingCount !== 1 ? 's' : ''}</span>
-                  <span className="text-muted-foreground"> not in your library</span>
-                  <span className="text-muted-foreground block text-[10px] md:text-xs mt-0.5">
+                  <span className="font-semibold">{missingCount} song{missingCount !== 1 ? 's' : ''} not in your library</span>
+                  <span className="mt-0.5 block text-muted-foreground">
                     Send them to Lidarr (full albums) or YouTube (single tracks).
                   </span>
                 </>
@@ -356,9 +311,8 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
             </p>
           </div>
           <Button
-            size="sm"
-            className="h-7 md:h-9 text-xs md:text-sm shrink-0"
-            variant={hasQueuedDownloads ? "outline" : downloadFailed ? "destructive" : "default"}
+            className="w-full gap-2"
+            variant={hasQueuedDownloads ? 'outline' : downloadFailed ? 'destructive' : 'default'}
             onClick={() => {
               if (downloadFailed) {
                 setDownloadFailed(false);
@@ -367,17 +321,17 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
               handleOpenDownloadDialog();
             }}
           >
-            <Download className="mr-1 h-3 w-3 md:h-4 md:w-4" />
-            {hasQueuedDownloads ? 'Re-download' : downloadFailed ? 'Retry' : 'Download missing'}
+            <Download className="h-4 w-4" aria-hidden />
+            {hasQueuedDownloads ? 'Download again' : downloadFailed ? 'Retry' : 'Download missing'}
           </Button>
         </div>
       )}
 
       {/* Warnings */}
       {hasWarnings && !hasUnmatchedSongs && (
-        <Alert className="py-2 md:py-3 px-3 md:px-4">
-          <AlertTriangle className="h-3 w-3 md:h-4 md:w-4" />
-          <AlertDescription className="text-[10px] md:text-xs">
+        <Alert className="rounded-2xl">
+          <AlertTriangle className="h-4 w-4" aria-hidden />
+          <AlertDescription className="text-[13px]">
             <span className="font-medium">Notes: </span>
             {matchReport.summary.noMatch > 0 && (
               <span>{matchReport.summary.noMatch} song{matchReport.summary.noMatch !== 1 ? 's' : ''} not found. </span>
@@ -389,27 +343,15 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
         </Alert>
       )}
 
-      {/* Success Note */}
-      {createdPlaylistId && (
-        <div className="p-2 md:p-3 rounded-lg bg-primary/5 border border-primary/20 text-center">
-          <p className="text-xs md:text-sm">
-            <span className="font-medium">Playlist created! </span>
-            <span className="text-muted-foreground">
-              Find &quot;{playlistName}&quot; in your playlists
-            </span>
-          </p>
-        </div>
-      )}
-
       {/* Download Dialog */}
       <Dialog open={downloadDialogOpen} onOpenChange={setDownloadDialogOpen}>
         <DialogContent
-          className="w-[calc(100%-2rem)] sm:w-auto sm:max-w-[380px] md:max-w-[500px] p-3 md:p-4 gap-2 md:gap-3"
-          style={{ maxHeight: '400px', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
+          sheet
+          className="flex max-h-[min(85vh,640px)] w-[calc(100%-2rem)] flex-col gap-3 overflow-hidden p-4 sm:w-auto sm:max-w-[460px]"
         >
-          <DialogHeader className="flex-shrink-0 space-y-0 md:space-y-1">
-            <DialogTitle className="text-sm md:text-base">Download Missing Songs</DialogTitle>
-            <DialogDescription className="hidden md:block text-xs">
+          <DialogHeader className="flex-shrink-0 space-y-1">
+            <DialogTitle>Download missing songs</DialogTitle>
+            <DialogDescription className="text-[13px]">
               {downloadService === 'lidarr'
                 ? 'Find full albums via Lidarr.'
                 : 'Grab each song straight from YouTube via MeTube — for tracks Lidarr can’t get.'}
@@ -417,82 +359,75 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
           </DialogHeader>
 
           {/* Service selector: Lidarr (albums) vs YouTube (per-song fallback) */}
-          <div className="flex-shrink-0 grid grid-cols-2 gap-1 rounded-md border p-0.5">
-            <button
-              type="button"
-              onClick={() => setDownloadService('lidarr')}
-              className={`h-6 md:h-7 rounded text-[10px] md:text-xs font-medium transition-colors ${
-                downloadService === 'lidarr'
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:bg-muted'
-              }`}
-            >
-              Lidarr
-            </button>
-            <button
-              type="button"
-              onClick={() => setDownloadService('youtube')}
-              className={`h-6 md:h-7 rounded text-[10px] md:text-xs font-medium transition-colors ${
-                downloadService === 'youtube'
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:bg-muted'
-              }`}
-            >
-              YouTube
-            </button>
+          <div role="radiogroup" aria-label="Download from" className="grid flex-shrink-0 grid-cols-2 gap-1 rounded-full bg-foreground/[0.06] p-1">
+            {(['lidarr', 'youtube'] as const).map((svc) => (
+              <button
+                key={svc}
+                type="button"
+                role="radio"
+                aria-checked={downloadService === svc}
+                onClick={() => setDownloadService(svc)}
+                className={`h-9 rounded-full text-[13px] font-semibold transition-colors duration-200 ${
+                  downloadService === svc ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {svc === 'lidarr' ? 'Lidarr' : 'YouTube'}
+              </button>
+            ))}
           </div>
 
           {/* Song Selection */}
           {unmatchedSongs.length > 0 && (
-            <div className="flex-1 min-h-0 flex flex-col gap-1 md:gap-2">
-              <div className="flex items-center justify-between flex-shrink-0">
-                <span className="text-[10px] md:text-xs font-medium">Songs ({selectedSongs.size}/{unmatchedSongs.length})</span>
-                <Button variant="ghost" size="sm" onClick={handleSelectAll} className="h-5 md:h-7 text-[9px] md:text-xs px-1 md:px-2">
-                  {selectedSongs.size === unmatchedSongs.length ? 'Deselect All' : 'Select All'}
-                </Button>
+            <div className="flex min-h-0 flex-1 flex-col gap-1.5">
+              <div className="flex flex-shrink-0 items-center justify-between px-1">
+                <span className="text-[13px] font-semibold text-muted-foreground">
+                  {selectedSongs.size} of {unmatchedSongs.length} selected
+                </span>
+                <button type="button" onClick={handleSelectAll} className="h-9 px-1 text-[13px] font-semibold text-primary">
+                  {selectedSongs.size === unmatchedSongs.length ? 'Select none' : 'Select all'}
+                </button>
               </div>
-              <div className="flex-1 min-h-0 overflow-y-auto rounded border" style={{ maxHeight: '180px' }}>
-                <div className="p-0.5 md:p-1">
-                  {unmatchedSongs.map((song, index) => (
-                    <div
-                      key={index}
-                      className="flex items-center gap-1.5 md:gap-2 py-0.5 md:py-1 px-1 md:px-2 hover:bg-muted/50 cursor-pointer"
-                      onClick={() => handleToggleSong(index)}
-                    >
-                      <Checkbox
-                        checked={selectedSongs.has(index)}
-                        onCheckedChange={() => handleToggleSong(index)}
-                        className="h-3 w-3 md:h-4 md:w-4 flex-shrink-0"
-                      />
-                      <span className="text-[10px] md:text-xs truncate">{song.title}</span>
-                      <span className="text-[9px] md:text-xs text-muted-foreground truncate">- {song.artist}</span>
-                    </div>
-                  ))}
-                </div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-2xl bg-foreground/[0.04] p-1">
+                {unmatchedSongs.map((song, index) => (
+                  <label
+                    key={index}
+                    className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-2.5 py-1.5 hover:bg-foreground/5"
+                  >
+                    <Checkbox
+                      checked={selectedSongs.has(index)}
+                      onCheckedChange={() => handleToggleSong(index)}
+                      className="h-5 w-5 flex-shrink-0"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px] font-medium">{song.title}</span>
+                      <span className="block truncate text-[13px] text-muted-foreground">{song.artist}</span>
+                    </span>
+                  </label>
+                ))}
               </div>
             </div>
           )}
 
-          <div className="flex-shrink-0 text-[9px] md:text-xs text-muted-foreground text-center px-2">
+          <p className="flex-shrink-0 px-1 text-xs text-muted-foreground">
             {downloadService === 'youtube'
-              ? 'Note: Downloads one at a time and verifies each match. Retag in Picard, then rescan the library to add them.'
-              : 'Note: Downloaded songs must be added to playlist manually after library rescan.'}
-          </div>
+              ? 'Downloads one at a time and checks each match. Retag in Picard, then rescan the library to add them.'
+              : 'Add the songs to the playlist after the library rescans.'}
+          </p>
 
-          <DialogFooter className="flex-shrink-0 border-t pt-2 md:pt-3 gap-2">
-            <Button variant="outline" onClick={() => setDownloadDialogOpen(false)} className="h-7 md:h-9 text-[10px] md:text-sm px-2 md:px-4">
+          <DialogFooter className="flex-shrink-0 gap-2 border-t pt-3">
+            <Button variant="outline" onClick={() => setDownloadDialogOpen(false)} className="hidden sm:inline-flex">
               Cancel
             </Button>
-            <Button onClick={handleStartDownload} disabled={isDownloading || selectedSongs.size === 0} className="h-7 md:h-9 text-[10px] md:text-sm px-2 md:px-4">
+            <Button onClick={handleStartDownload} disabled={isDownloading || selectedSongs.size === 0} className="w-full gap-2 sm:w-auto">
               {isDownloading ? (
                 <>
-                  <Loader2 className="mr-1 h-3 w-3 md:h-4 md:w-4 animate-spin" />
-                  {downloadService === 'youtube' ? 'Starting...' : 'Queueing...'}
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                  {downloadService === 'youtube' ? 'Starting…' : 'Queueing…'}
                 </>
               ) : (
                 <>
-                  <Download className="mr-1 h-3 w-3 md:h-4 md:w-4" />
-                  {downloadService === 'youtube' ? `Send ${selectedSongs.size}` : `Queue ${selectedSongs.size}`}
+                  <Download className="h-4 w-4" aria-hidden />
+                  {downloadService === 'youtube' ? `Send ${selectedSongs.size} to YouTube` : `Queue ${selectedSongs.size} in Lidarr`}
                 </>
               )}
             </Button>

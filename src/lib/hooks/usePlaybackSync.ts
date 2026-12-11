@@ -11,8 +11,10 @@
 import { useEffect, useRef, useMemo } from 'react';
 import { useAudioStore } from '../stores/audio';
 import { createReconnectingWebSocket } from '../utils/websocket';
+import authClient from '../auth/auth-client';
 import { getDeviceInfo } from '../utils/device';
-import { pageId } from '../dj-lab/log';
+import { labLog, pageId } from '../dj-lab/log';
+import { isReleasedCopy, releaseReplacedCopy } from '../services/replaced-copy';
 import { toSyncSong } from '../types/sync';
 import type { PlaybackStateResponse } from '../types/sync';
 
@@ -243,6 +245,9 @@ function handleIncomingMessage(
   deviceId: string,
 ): void {
   const store = useAudioStore.getState();
+  // a copy that let go for a newer one stays out of the way: it doesn't answer sync requests with its
+  // old queue or take remote commands (#445)
+  if (isReleasedCopy()) return;
 
   switch (msg.type) {
     case 'state': {
@@ -423,6 +428,18 @@ function handleIncomingMessage(
       break;
     }
 
+    case 'replaced': {
+      // a newer copy of the app opened on this device (#445): a paused old copy lets go of the lock screen
+      const byPage = typeof msg.byPage === 'string' ? msg.byPage : '?';
+      releaseReplacedCopy(byPage, {
+        isPlaying: () => useAudioStore.getState().isPlaying,
+        audios: () => Array.from(document.querySelectorAll('audio')),
+        mediaSession: 'mediaSession' in navigator ? navigator.mediaSession : null,
+        log: (ev, data) => labLog(ev, data, 'warn'),
+      });
+      break;
+    }
+
     case 'feedback_update':
     case 'feedback_refresh': {
       // A like/star changed elsewhere — either a single-song update from another
@@ -455,7 +472,12 @@ export function usePlaybackSync(): void {
     isShuffled: boolean;
   } | null>(null);
 
+  // Only signed in: on the sign-in page every request is refused, and the socket used to retry every 2 s
+  const { data: session } = authClient.useSession();
+  const userId = session?.user?.id;
+
   useEffect(() => {
+    if (!userId) return;
     // Create debounced sync inside effect where ref access is valid
     const debouncedSync = createDebounced(() => {
       pushStateToServer();
@@ -636,5 +658,5 @@ export function usePlaybackSync(): void {
       wsRef.current = null;
       _wsRef = null;
     };
-  }, [deviceInfo]);
+  }, [deviceInfo, userId]);
 }
