@@ -19,8 +19,10 @@ export function DemoGuestSignIn({ redirectUrl }: { redirectUrl?: string }) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error || 'Could not start the demo');
       }
-      // the demo opens on the Transition Lab, unless a shared link brought the visitor here
-      window.location.href = redirectUrl && redirectUrl !== '/dashboard' ? redirectUrl : '/dj/lab';
+      // the demo opens on the Transition Lab, unless a shared link brought the visitor here.
+      // replace(), not href: Back from the Lab must leave the demo, not land on this sign-in page
+      // (which stopped the music and offered a second guest account).
+      window.location.replace(redirectUrl && redirectUrl !== '/dashboard' ? redirectUrl : '/dj/lab');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not start the demo');
       setBusy(false);

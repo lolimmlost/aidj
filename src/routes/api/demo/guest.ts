@@ -4,7 +4,7 @@
  */
 import { createFileRoute } from '@tanstack/react-router';
 import { auth } from '~/lib/auth/auth';
-import { isDemoMode } from '~/lib/demo/demo-mode';
+import { isDemoMode, isGuestEmail } from '~/lib/demo/demo-mode';
 
 // Phone carriers put many people behind one IP, so this is generous; the daily cap
 // (DEMO_MAX_GUESTS_PER_DAY) is the real backstop.
@@ -44,6 +44,11 @@ export const Route = createFileRoute('/api/demo/guest')({
         if (request.headers.get('sec-fetch-site') === 'cross-site') {
           return json({ error: 'Cross-site request refused' }, 403);
         }
+        // Already signed in as a guest (e.g. came back to the sign-in page): keep that session
+        // instead of making a second account.
+        const existing = await auth.api.getSession({ headers: request.headers }).catch(() => null);
+        if (existing && isGuestEmail(existing.user.email)) return json({ ok: true, reused: true }, 200);
+
         const ip = request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'unknown';
         if (rateLimited(ip)) return json({ error: 'Too many demo sessions from your network. Try again in an hour.' }, 429);
 
