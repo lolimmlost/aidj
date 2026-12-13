@@ -189,7 +189,9 @@ interface AudioState {
   /** Replace the queue with `songs` shuffled and start playing (shuffle stays on). */
   playShuffled: (songs: Song[]) => void;
   // AI DJ actions (Story 3.9)
-  setAIDJEnabled: (enabled: boolean) => void;
+  /** Turn AI DJ on/off. `save: false` only updates the player: used when copying the saved
+   *  preferences into it, so a copy made before they load can't write defaults back (#486). */
+  setAIDJEnabled: (enabled: boolean, opts?: { save?: boolean }) => void;
   monitorQueueForAIDJ: () => Promise<void>;
   setAIUserActionInProgress: (inProgress: boolean) => void;
   // Nudge mode - "more like this" for current song (Story 3.9 enhancement)
@@ -868,14 +870,16 @@ export const useAudioStore = create<AudioState>()(
     },
 
     // AI DJ actions (Story 3.9)
-    setAIDJEnabled: (enabled: boolean) => {
+    setAIDJEnabled: (enabled: boolean, opts?: { save?: boolean }) => {
       set({ aiDJEnabled: enabled, aiDJError: null });
 
-      // Also update preferences to keep them in sync
-      usePreferencesStore.getState().setRecommendationSettings({ aiDJEnabled: enabled })
-        .catch(error => {
-          console.error('Failed to sync AI DJ setting to preferences:', error);
-        });
+      // Also update preferences to keep them in sync — unless this call is itself a copy of them (#486)
+      if (opts?.save !== false) {
+        usePreferencesStore.getState().setRecommendationSettings({ aiDJEnabled: enabled })
+          .catch(error => {
+            console.error('Failed to sync AI DJ setting to preferences:', error);
+          });
+      }
 
       // If enabled, trigger monitoring and potentially seeding
       if (enabled) {

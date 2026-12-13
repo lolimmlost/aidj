@@ -29,7 +29,7 @@ export function PlayerPreferencesSync() {
       if (typeof r.autoplayTransitionDuration === 'number' && a.autoplayTransitionDuration !== r.autoplayTransitionDuration) a.setAutoplayTransitionDuration(r.autoplayTransitionDuration);
       if (typeof r.autoplaySmartTransitions === 'boolean' && a.autoplaySmartTransitions !== r.autoplaySmartTransitions) a.setAutoplaySmartTransitions(r.autoplaySmartTransitions);
       // last: turning AI DJ on starts it watching the queue
-      if (typeof r.aiDJEnabled === 'boolean' && a.aiDJEnabled !== r.aiDJEnabled) a.setAIDJEnabled(r.aiDJEnabled);
+      if (typeof r.aiDJEnabled === 'boolean' && a.aiDJEnabled !== r.aiDJEnabled) a.setAIDJEnabled(r.aiDJEnabled, { save: false });
     })();
     return () => { cancelled = true; };
   }, []);
