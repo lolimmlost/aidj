@@ -4,6 +4,7 @@ import { scrobbleSong } from '@/lib/services/navidrome';
 import { toast } from '@/lib/toast';
 import { Song, type SetActiveDeckOptions } from './useDualDeckAudio';
 import { handleAutoplayBlocked, isAutoplayBlocked } from '@/lib/utils/audio-unlock';
+import { takePendingHandoffSeek } from '@/lib/services/playback-handoff';
 
 export interface UseSongLoaderOptions {
   playlist: Song[];
@@ -123,17 +124,19 @@ export function useSongLoader({
           const recoveryCanPlay = () => {
             audio.removeEventListener('canplay', recoveryCanPlay);
             setIsLoading(false);
-            if (savedProgress > 0) {
-              audio.currentTime = savedProgress;
+            // A transfer to this device handed over a fresher position (#584)
+            const resumeAt = takePendingHandoffSeek(song.id) ?? savedProgress;
+            if (resumeAt > 0) {
+              audio.currentTime = resumeAt;
               // Update lastProgressValueRef so it has the correct position after recovery
-              lastProgressValueRef.current = savedProgress;
+              lastProgressValueRef.current = resumeAt;
               lastProgressTimeRef.current = Date.now();
             }
             if (wasPlaying) {
               ensureGraphInitializedRef.current();
               audio.play()
                 .then(() => {
-                  console.log(`[NETWORK] Recovery successful - resumed at ${savedProgress.toFixed(1)}s`);
+                  console.log(`[NETWORK] Recovery successful - resumed at ${resumeAt.toFixed(1)}s`);
                   setIsPlaying(true);
                 })
                 .catch(() => setIsPlaying(false));
@@ -310,6 +313,14 @@ export function useSongLoader({
           setIsLoading(false);
           consecutiveFailuresRef.current = 0;
           consecutiveTimeoutsRef.current = 0;
+          // Transfer to this device (#584): continue where the other device was
+          const handoffSec = takePendingHandoffSeek(song.id);
+          if (handoffSec !== null && handoffSec > 0) {
+            try {
+              audio.currentTime = handoffSec;
+              setCurrentTime(handoffSec);
+            } catch { /* not seekable yet: start from the top */ }
+          }
           if (useAudioStore.getState().isPlaying) {
             ensureGraphInitializedRef.current();
             audio.play().catch((err) => {
