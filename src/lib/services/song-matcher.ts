@@ -77,8 +77,9 @@ export function stringSimilarity(a: string, b: string): number {
   const normalizedA = normalizeString(a);
   const normalizedB = normalizeString(b);
 
-  if (normalizedA === normalizedB) return 1;
+  // Empty check first: two titles that normalize to nothing are not a match (#263).
   if (normalizedA.length === 0 || normalizedB.length === 0) return 0;
+  if (normalizedA === normalizedB) return 1;
 
   const distance = levenshteinDistance(normalizedA, normalizedB);
   const maxLength = Math.max(normalizedA.length, normalizedB.length);
@@ -87,14 +88,19 @@ export function stringSimilarity(a: string, b: string): number {
 }
 
 /**
- * Normalize string for comparison
+ * Normalize string for comparison.
+ *
+ * Unicode-aware (#263): letters, combining marks and digits of every script are
+ * kept, so Cyrillic, Japanese, Greek etc. titles don't all collapse to "". Marks
+ * stay because NFD splits kana like "ガ" into "カ" + a combining mark. Underscore
+ * is kept as before, so Latin-script results are unchanged.
  */
 export function normalizeString(str: string): string {
   return str
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '') // Remove diacritics
-    .replace(/[^\w\s]/g, ' ') // Replace non-word chars with spaces
+    .replace(/[^\p{L}\p{M}\p{N}_\s]/gu, ' ') // Replace punctuation and symbols with spaces
     .replace(/\s+/g, ' ') // Normalize whitespace
     .trim();
 }
