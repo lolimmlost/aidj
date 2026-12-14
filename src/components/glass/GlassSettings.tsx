@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
-import { ChevronRight, Disc3, ImageIcon, Layers, Palette, Play, Server, Shield, Sparkles } from 'lucide-react';
+import { ChevronRight, Disc3, ImageIcon, Keyboard, Layers, Palette, Play, Server, Shield, Sparkles } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import authClient from '@/lib/auth/auth-client';
 import { useTheme } from '@/components/theme-provider';
@@ -9,6 +9,7 @@ import { useAudioStore } from '@/lib/stores/audio';
 import { setGlassUi, useGlassUi } from '@/lib/hooks/useGlassUi';
 import { setLowMotion, useLowMotion } from '@/lib/hooks/useLowMotion';
 import { toast } from '@/lib/toast';
+import { getShortcut, openKeyboardShortcuts } from '@/lib/keyboard-shortcuts';
 import { HERO_WASH } from '@/components/settings/settings-ui';
 import { YouAvatar, initialOf } from './YouSheet';
 import { ThemeSegmented } from './ThemeSegmented';
@@ -220,6 +221,21 @@ export function GlassSettingsIndex({ isAdmin, active }: { isAdmin: boolean; /** 
           </ul>
         );
       })}
+
+      {/* Help: the "?" shortcuts list (#285). Hidden on phones, which have no keyboard. */}
+      <div className="glass-surface hidden overflow-hidden rounded-[20px] md:block">
+        <button
+          type="button"
+          onClick={openKeyboardShortcuts}
+          className="flex min-h-[54px] w-full items-center gap-3 px-3.5 text-left text-foreground [-webkit-tap-highlight-color:transparent] active:bg-foreground/5"
+        >
+          <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-primary/15 text-primary [&_svg]:size-[18px]">
+            <Keyboard />
+          </span>
+          <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">Keyboard shortcuts</span>
+          <kbd className="shrink-0 font-mono text-[14px] text-muted-foreground">{getShortcut('help').display}</kbd>
+        </button>
+      </div>
 
       {/* Version, commit and GitHub link (#433). */}
       <AppFooterLinks className="justify-center px-1" />

@@ -48,6 +48,8 @@ import { useCrossfade } from '@/lib/hooks/useCrossfade';
 import { useStallRecovery } from '@/lib/hooks/useStallRecovery';
 import { useMediaSession } from '@/lib/hooks/useMediaSession';
 import { usePlayerKeyboardShortcuts } from '@/lib/hooks/usePlayerKeyboardShortcuts';
+import { withShortcut } from '@/lib/keyboard-shortcuts';
+import { KeyboardShortcutsDialog } from '@/components/keyboard-shortcuts-dialog';
 import { usePlaybackStateSync } from '@/lib/hooks/usePlaybackStateSync';
 import { useWebAudioGraph } from '@/lib/hooks/useWebAudioGraph';
 import { useDeckEventHandlers } from '@/lib/hooks/useDeckEventHandlers';
@@ -1131,6 +1133,11 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     onNextTrack: remoteAwareNext,
   });
 
+  // Button tooltips name the key that does the same thing (#285).
+  const likeLabel = withShortcut(isLiked ? 'Unlike' : 'Like', 'like');
+  const playPauseLabel = withShortcut(isPlaying || isRemoteControlMode ? 'Pause' : 'Play', 'playPause');
+  const muteLabel = withShortcut(volume > 0 ? 'Mute' : 'Unmute', 'mute');
+
   usePlayerKeyboardShortcuts({
     togglePlayPause: remoteAwareTogglePlayPause,
     seek,
@@ -1425,6 +1432,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               className="h-8 w-8 p-0"
               onClick={handleToggleLike}
               disabled={isLikePending}
+              title={likeLabel}
+              aria-label={likeLabel}
             >
               <LikeHeart liked={isLiked} effect={likeEffect} className="h-4 w-4" />
             </Button>
@@ -1434,6 +1443,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={remoteAwarePrevious}
+              title="Previous"
+              aria-label="Previous"
             >
               <SkipBack className="h-4 w-4" />
             </Button>
@@ -1444,6 +1455,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               className="h-10 w-10 p-0 rounded-full"
               onClick={remoteAwareTogglePlayPause}
               disabled={isLoading}
+              title={playPauseLabel}
+              aria-label={playPauseLabel}
             >
               {isLoading ? (
                 <Loader2 className="h-5 w-5 animate-spin" />
@@ -1459,6 +1472,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={remoteAwareNext}
+              title="Next"
+              aria-label="Next"
             >
               <SkipForward className="h-4 w-4" />
             </Button>
@@ -1542,6 +1557,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
             className="h-8 w-8 p-0 flex-shrink-0"
             onClick={handleToggleLike}
             disabled={isLikePending}
+            title={likeLabel}
+            aria-label={likeLabel}
           >
             <LikeHeart liked={isLiked} effect={likeEffect} className="h-4 w-4" />
           </Button>
@@ -1561,6 +1578,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
                 isShuffled && "text-primary"
               )}
               onClick={toggleShuffle}
+              title={withShortcut('Shuffle', 'shuffle')}
+              aria-label={withShortcut('Shuffle', 'shuffle')}
             >
               <Shuffle className="h-4 w-4" />
             </Button>
@@ -1569,6 +1588,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={remoteAwarePrevious}
+              title="Previous"
+              aria-label="Previous"
             >
               <SkipBack className="h-4 w-4" />
             </Button>
@@ -1578,6 +1599,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               className="h-10 w-10 p-0 rounded-full"
               onClick={remoteAwareTogglePlayPause}
               disabled={isLoading}
+              title={playPauseLabel}
+              aria-label={playPauseLabel}
             >
               {isLoading ? (
                 <Loader2 className="h-5 w-5 animate-spin" />
@@ -1592,6 +1615,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={remoteAwareNext}
+              title="Next"
+              aria-label="Next"
             >
               <SkipForward className="h-4 w-4" />
             </Button>
@@ -1659,6 +1684,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={() => changeVolume(volume > 0 ? 0 : 0.5)}
+              title={muteLabel}
+              aria-label={muteLabel}
             >
               {volume > 0 ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
             </Button>
@@ -1685,6 +1712,9 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
       {/* Resume Playback Prompt (shown when another device is playing) */}
       <ResumePlaybackPrompt />
+
+      {/* "?" opens the keyboard shortcuts list (#285) */}
+      <KeyboardShortcutsDialog />
 
       {/* Dual-Deck Audio Elements for crossfade */}
       <audio ref={deckARef} preload="metadata" crossOrigin="anonymous" className="hidden" />
