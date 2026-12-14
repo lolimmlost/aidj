@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { Loader2, Users, Music } from "lucide-react";
 import { useJoinPlaylist } from "@/components/playlists/collaboration";
 import { loginRedirect } from "~/lib/auth/login-redirect";
+import { usePageTitle } from "@/lib/hooks/useDocumentTitle";
 
 export const Route = createFileRoute("/playlists/join/$shareCode")({
   component: JoinPlaylistPage,
@@ -17,6 +18,10 @@ function JoinPlaylistPage() {
   const { shareCode } = Route.useParams();
   const navigate = useNavigate();
   const joinMutation = useJoinPlaylist();
+  // The name is only known once the join answers (there is no preview endpoint);
+  // until then the route label "Join Playlist" shows.
+  const joinedName: string | undefined = joinMutation.data?.data?.playlist?.name;
+  usePageTitle(joinedName ? `Join ${joinedName}` : joinMutation.isError ? "Couldn't join playlist" : undefined);
 
   useEffect(() => {
     if (shareCode) {
