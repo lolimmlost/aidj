@@ -8,6 +8,7 @@
  * Uses per-field timestamps for conflict resolution.
  */
 
+import { shouldRestartOnPrevious, RESTART_CURRENT_EVENT } from '@/lib/player/previous';
 import { useEffect, useRef, useMemo } from 'react';
 import { useAudioStore } from '../stores/audio';
 import { createReconnectingWebSocket } from '../utils/websocket';
@@ -367,7 +368,9 @@ function handleIncomingMessage(
           store.nextSong();
           break;
         case 'previous':
-          store.previousSong();
+          // same rule as this device's own Back button; only PlayerBar can seek the deck
+          if (shouldRestartOnPrevious(store.currentTime)) window.dispatchEvent(new Event(RESTART_CURRENT_EVENT));
+          else store.previousSong();
           break;
         case 'seek':
           if (typeof payload.value === 'number') {

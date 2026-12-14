@@ -1,3 +1,4 @@
+import { shouldRestartOnPrevious, RESTART_CURRENT_EVENT } from '@/lib/player/previous';
 import { useRef, useEffect, useCallback, useState, useMemo } from 'react';
 import {
   SkipBack,
@@ -958,15 +959,30 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     }
   }, [speakerMode, isRemoteControlMode, handleNextSong]);
 
+  // Back on a song that's past the first few seconds restarts it; a second press goes back a song.
+  const restartOrPrevious = useCallback(() => {
+    const audio = getActiveDeck();
+    const position = audio ? audio.currentTime : useAudioStore.getState().currentTime;
+    if (shouldRestartOnPrevious(position)) seek(0);
+    else previousSong();
+  }, [getActiveDeck, seek, previousSong]);
+
+  // Back pressed on another device that's controlling this one (usePlaybackSync 'previous')
+  useEffect(() => {
+    const onRestart = () => seek(0);
+    window.addEventListener(RESTART_CURRENT_EVENT, onRestart);
+    return () => window.removeEventListener(RESTART_CURRENT_EVENT, onRestart);
+  }, [seek]);
+
   const remoteAwarePrevious = useCallback(() => {
     if (speakerMode) {
       void controlSpeaker('previous');
     } else if (isRemoteControlMode) {
       sendRemoteCommand('previous');
     } else {
-      previousSong();
+      restartOrPrevious();
     }
-  }, [speakerMode, isRemoteControlMode, previousSong]);
+  }, [speakerMode, isRemoteControlMode, restartOrPrevious]);
 
   const remoteAwareTogglePlayPause = useCallback(() => {
     if (speakerMode) {
