@@ -52,6 +52,7 @@ import { useGlassUi } from '@/lib/hooks/useGlassUi';
 import { useDismissKeyboardOnDrag } from '@/lib/hooks/useDismissKeyboardOnDrag';
 import { GlassBackdropWide } from '@/components/glass/GlassBackdrop';
 import { isLikedSongsPlaylist } from '@/lib/playlists/liked';
+import { AppFooterLinks } from '@/components/app-footer-links';
 
 // Helper to get cover art URL from Navidrome
 const getCoverArtUrl = (albumId: string | undefined, size: number = 300) => {
@@ -766,6 +767,8 @@ function LeftSidebar() {
           <LogOut className="h-4 w-4" />
           {!isCollapsed && <span>Sign Out</span>}
         </button>
+        {/* Version, commit and GitHub link (#433). The sidebar is desktop-only (hidden below md). */}
+        <AppFooterLinks collapsed={isCollapsed} className={cn("pt-2", !isCollapsed && "px-3")} />
       </div>
     </aside>
   );

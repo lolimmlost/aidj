@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import tailwindcss from "@tailwindcss/vite";
 import { devtools } from "@tanstack/devtools-vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -52,6 +53,11 @@ function hmrNoReloadOnReconnect(): Plugin {
   };
 }
 
+// Shown in Settings and the desktop sidebar (#433). Coolify sets SOURCE_COMMIT and
+// GitHub Actions sets GITHUB_SHA; anything else is a local build.
+const appVersion: string = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8")).version;
+const appCommit = process.env.SOURCE_COMMIT || process.env.GITHUB_SHA || "dev";
+
 export default defineConfig({
   optimizeDeps: {
     include: ['use-sync-external-store'],
@@ -65,6 +71,8 @@ export default defineConfig({
   },
   define: {
     'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'development'),
+    __APP_VERSION__: JSON.stringify(appVersion),
+    __APP_COMMIT__: JSON.stringify(appCommit),
   },
   server: {
     host: '0.0.0.0',  // Allow access from any IP on the local network

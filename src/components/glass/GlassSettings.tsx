@@ -12,6 +12,7 @@ import { toast } from '@/lib/toast';
 import { HERO_WASH } from '@/components/settings/settings-ui';
 import { YouAvatar, initialOf } from './YouSheet';
 import { ThemeSegmented } from './ThemeSegmented';
+import { AppFooterLinks } from '@/components/app-footer-links';
 
 /** Settings pages on glass phones, one per row (the classic layout shows them as tabs). */
 export type GlassSettingsTab =
@@ -219,6 +220,9 @@ export function GlassSettingsIndex({ isAdmin, active }: { isAdmin: boolean; /** 
           </ul>
         );
       })}
+
+      {/* Version, commit and GitHub link (#433). */}
+      <AppFooterLinks className="justify-center px-1" />
     </div>
   );
 }
