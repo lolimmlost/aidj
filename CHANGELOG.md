@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 ### Fixed
 
 - **Silent song after a transfer on iPhone:** a skip sent from another device could create the Web Audio graph without a tap, which iOS starts suspended, so the new song played silently for about 10 s. The graph is now only created inside a tap (or on a context that already runs); until then songs play on the plain audio element and change with a hard cut, and the next tap creates it (#583).
+- **Library reconciliation missed songs with video tags:** a cached title like "Big Bad City (Official Audio)" was searched with the tag left in, so songs that were in the library stayed unmatched. Reconciliation now strips "(Official Audio)", "(Official Video)", "(Official Music Video)", "(Music Video)", "(Lyric Video)", "(Official Lyric Video)", "(Visualizer)", "(Audio)" and "(Lyrics)" in either bracket type before it searches. The same list now backs the `"Artist - Title"` parser, which had lost some of these tags (#237).
 - **Transfers restarted the song at 0:00:** the device giving up playback now hands over its exact position, the device that starts a transfer sends its own, and the receiver falls back to the stored position plus the time since it was saved. The deck is seeked there before it plays (#584).
 
 ### Internal

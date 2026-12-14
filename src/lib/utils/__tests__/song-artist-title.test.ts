@@ -11,7 +11,12 @@
  * `{ artist: "Unknown", title: "Unknown", source: "playlist_songs" }`.
  */
 import { describe, it, expect } from 'vitest';
-import { formatArtistTitle, parseArtistTitle } from '../song-artist-title';
+import {
+  formatArtistTitle,
+  parseArtistTitle,
+  parseRealArtistTitle,
+  stripVideoQualifiers,
+} from '../song-artist-title';
 
 describe('parseArtistTitle', () => {
   it('splits a normal cached "Artist - Title"', () => {
@@ -27,7 +32,9 @@ describe('parseArtistTitle', () => {
     // which will not match the retagged library copy titled just "Divine".
     expect(parseArtistTitle('Blair Muir - Blair Muir - Divine (Official Lyric Video)')).toEqual({
       artist: 'Blair Muir',
-      title: 'Divine (Official Lyric Video)',
+      // The lyric-video tag is stripped too since #237 (the old deploy
+      // branch's wider strip, folded back into the shared list).
+      title: 'Divine',
     });
   });
 
@@ -209,5 +216,39 @@ describe('round trip', () => {
     // whether format refuses to prepend or parse undoubles what it finds.
     const doubled = formatArtistTitle('Blair Muir', 'Blair Muir - Divine');
     expect(parseArtistTitle(doubled)).toEqual({ artist: 'Blair Muir', title: 'Divine' });
+  });
+});
+
+// #237 and its 2026-09-23 regression note: the strip on main had lost the
+// paren "(Official Music Video)" and the lyric-video tags that the old deploy
+// branch handled. One shared list now serves the parser and reconciliation.
+describe('stripVideoQualifiers', () => {
+  it.each([
+    ['Big Bad City (Official Audio)', 'Big Bad City'],
+    ['Oversimplified (Official Music Video)', 'Oversimplified'],
+    ['Warlock (Music Video)', 'Warlock'],
+    ['Title [Official Lyric Video]', 'Title'],
+    ['Title (Official Lyric Video)', 'Title'],
+    ['Title (LYRIC VIDEO)', 'Title'],
+    ['Title (Visualizer)', 'Title'],
+    ['Title [Audio]', 'Title'],
+    ['Title (Lyrics)', 'Title'],
+  ])('%j becomes %j', (title, expected) => {
+    expect(stripVideoQualifiers(title)).toBe(expected);
+  });
+
+  it('leaves other qualifiers alone', () => {
+    expect(stripVideoQualifiers('Song (Live)')).toBe('Song (Live)');
+    expect(stripVideoQualifiers('Song (Official Remix)')).toBe('Song (Official Remix)');
+  });
+});
+
+describe('parseRealArtistTitle with the shared strip', () => {
+  it.each([
+    ['Chan', 'Greg Gonz - Oversimplified (Official Music Video)', 'Greg Gonz', 'Oversimplified'],
+    ['Chan', 'Artist - Title (Official Lyric Video)', 'Artist', 'Title'],
+    ['Chan', 'Artist - Title [Official Audio] | Label', 'Artist', 'Title'],
+  ])('%j / %j', (artist, title, wantArtist, wantTitle) => {
+    expect(parseRealArtistTitle(artist, title)).toEqual({ artist: wantArtist, title: wantTitle });
   });
 });

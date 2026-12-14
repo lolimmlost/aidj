@@ -40,6 +40,7 @@ import { repointSongId, describeRepoint, loadStarState } from './song-repoint';
 import {
   parseArtistTitle,
   parseRealArtistTitle,
+  stripVideoQualifiers,
 } from '@/lib/utils/song-artist-title';
 
 /**
@@ -301,6 +302,23 @@ class LibraryReconciliationManager {
 // ============================================================================
 // Core Reconciliation Logic
 // ============================================================================
+
+/**
+ * The title reconciliation searches the library with: the cached title minus
+ * YouTube video tags ("(Official Audio)", "(Music Video)" and the rest, see
+ * `stripVideoQualifiers`) and remaster/deluxe/year qualifiers. The library
+ * entry carries neither, so leaving them in made the search miss songs that
+ * were there (#237). Returns the original title when nothing is left.
+ */
+export function cleanReconcileTitle(title: string): string {
+  return (
+    stripVideoQualifiers(title)
+      .replace(/\s*\((?:remaster|remastered|deluxe|anniversary|expanded|bonus|\d{4})[^)]*\)/gi, '')
+      .replace(/\s*\[(?:remaster|remastered|deluxe|anniversary|expanded|bonus|\d{4})[^\]]*\]/gi, '')
+      .replace(/\s*-\s*(?:.*\b(?:remaster|remastered)\b.*)$/gi, '')
+      .trim() || title
+  );
+}
 
 function normalizeForMatch(s: string): string {
   return s
@@ -622,11 +640,7 @@ export async function reconcileLibrary(
       continue;
     }
 
-    const cleanTitle = meta.title
-      .replace(/\s*\((?:remaster|remastered|deluxe|anniversary|expanded|bonus|\d{4})[^)]*\)/gi, '')
-      .replace(/\s*\[(?:remaster|remastered|deluxe|anniversary|expanded|bonus|\d{4})[^\]]*\]/gi, '')
-      .replace(/\s*-\s*(?:.*\b(?:remaster|remastered)\b.*)$/gi, '')
-      .trim() || meta.title;
+    const cleanTitle = cleanReconcileTitle(meta.title);
     const query = `${meta.artist} ${cleanTitle}`;
     let match: { id: string; artist: string; title: string } | null = null;
 

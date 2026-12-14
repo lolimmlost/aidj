@@ -30,7 +30,8 @@ vi.mock('../song-repoint', () => ({
 
 import { getSongsByIds, search, getAuthToken } from '../navidrome';
 import { repointSongId } from '../song-repoint';
-import { reconcileLibrary } from '../library-reconciliation';
+import { reconcileLibrary, cleanReconcileTitle } from '../library-reconciliation';
+import { parseArtistTitle } from '@/lib/utils/song-artist-title';
 
 // The 2026-09-30 case: a retagged song read as dead mid-scan and the matcher
 // found a same-length song by another artist.
@@ -159,5 +160,57 @@ describe('getReconciliationManager across module copies (#267)', () => {
     const second = await import('../library-reconciliation');
     expect(second).not.toBe(first); // genuinely two module instances
     expect(second.getReconciliationManager()).toBe(first.getReconciliationManager());
+  });
+});
+
+// #237: the cached title kept YouTube's video tags, the library entry doesn't,
+// so the artist + title search missed six songs that were in the library.
+describe('cleanReconcileTitle (#237)', () => {
+  it.each([
+    ['GW Harrison - Big Bad City (Official Audio)', 'Big Bad City'],
+    ['RuslanSilvr - Lighter (Official Video)', 'Lighter'],
+    ['Greg Gonz - Oversimplified (Official Music Video)', 'Oversimplified'],
+    ['SUNDOZER - Warlock (Music Video)', 'Warlock'],
+    ['ero808 x NXSTY - BAG IT UP (Official Music Video)', 'BAG IT UP'],
+  ])('cached %j searches with %j', (cached, expected) => {
+    // The path reconciliation takes: split the cached string, then clean the title.
+    expect(cleanReconcileTitle(parseArtistTitle(cached).title)).toBe(expected);
+  });
+
+  it.each([
+    ['Song (Official Audio)', 'Song'],
+    ['Song [Official Video]', 'Song'],
+    ['Song (official music video)', 'Song'],
+    ['Song [Music Video]', 'Song'],
+    ['Song (Lyric Video)', 'Song'],
+    ['Song [Official Lyric Video]', 'Song'],
+    ['Song (Visualizer)', 'Song'],
+    ['Song (Visualiser)', 'Song'],
+    ['Song (Audio)', 'Song'],
+    ['Song (Lyrics)', 'Song'],
+    ['Song (Lyric)', 'Song'],
+    ['Song (Official Video) (Remastered 2011)', 'Song'],
+  ])('strips the tag from %j', (title, expected) => {
+    expect(cleanReconcileTitle(title)).toBe(expected);
+  });
+
+  it.each([
+    ['Song (Live)', 'Song (Live)'],
+    ['Song (Acoustic)', 'Song (Acoustic)'],
+    ['Song (feat. Someone)', 'Song (feat. Someone)'],
+    ['Audio Song', 'Audio Song'],
+    ['Video Killed the Radio Star', 'Video Killed the Radio Star'],
+  ])('keeps %j as it is', (title, expected) => {
+    expect(cleanReconcileTitle(title)).toBe(expected);
+  });
+
+  it('keeps the remaster and deluxe stripping', () => {
+    expect(cleanReconcileTitle('Song (Remastered 2009)')).toBe('Song');
+    expect(cleanReconcileTitle('Song [Deluxe Edition]')).toBe('Song');
+    expect(cleanReconcileTitle('Song - 2011 Remaster')).toBe('Song');
+  });
+
+  it('falls back to the original title when nothing would be left', () => {
+    expect(cleanReconcileTitle('(Official Video)')).toBe('(Official Video)');
   });
 });

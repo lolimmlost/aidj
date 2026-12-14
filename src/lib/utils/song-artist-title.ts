@@ -27,6 +27,30 @@ function isUnknownSentinel(value: string): boolean {
 }
 
 /**
+ * The video and audio tags YouTube rips carry in their titles, in parens or
+ * square brackets and in any case: "(Official Audio)", "[Official Video]",
+ * "(Official Music Video)", "(Music Video)", "(Lyric Video)",
+ * "(Official Lyric Video)", "(Visualizer)", "(Audio)", "(Lyrics)".
+ *
+ * Only these whole tags are matched. Other qualifiers that name a different
+ * recording, such as "(Live)" or "(Acoustic)", are left alone.
+ */
+const VIDEO_QUALIFIER = String.raw`official\s+(?:music\s+|lyric\s+)?(?:audio|video)|music\s+video|lyric\s+video|visuali[sz]er|audio|lyrics?`;
+const VIDEO_QUALIFIER_RE = new RegExp(
+  String.raw`\s*(?:\(\s*(?:${VIDEO_QUALIFIER})\s*\)|\[\s*(?:${VIDEO_QUALIFIER})\s*\])`,
+  'gi'
+);
+
+/**
+ * Remove YouTube video/audio tags from a title (see `VIDEO_QUALIFIER`).
+ * The one place this list lives: `parseRealArtistTitle` and library
+ * reconciliation's search both use it (#237).
+ */
+export function stripVideoQualifiers(title: string): string {
+  return title.replace(VIDEO_QUALIFIER_RE, '').trim();
+}
+
+/**
  * MeTube downloads often have "Channel Name" as the artist and
  * "Real Artist - Real Title [Official Audio]" as the title.
  */
@@ -34,10 +58,7 @@ export function parseRealArtistTitle(
   artist: string,
   title: string
 ): { artist: string; title: string } {
-  const clean = title
-    .replace(/\s*\[Official (?:Audio|Video|Music Video)\]/gi, '')
-    .replace(/\s*\(Official (?:Audio|Video)\)/gi, '')
-    .replace(/\s*\(Lyrics?\)/gi, '')
+  const clean = stripVideoQualifiers(title)
     .replace(/\s*\|.*$/g, '')
     .trim();
   const parts = clean.split(/\s+-\s+/);
