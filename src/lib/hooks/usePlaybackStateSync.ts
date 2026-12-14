@@ -17,6 +17,23 @@ export interface UsePlaybackStateSyncOptions {
   setActiveDeck: (deck: 'A' | 'B', reason: string, opts?: SetActiveDeckOptions) => boolean;
   /** Source of truth for what song the active deck actually has loaded. */
   currentSongIdRef: React.RefObject<string | null>;
+  /** True while a crossfade runs: the outgoing deck may end before the crossfade completes. */
+  crossfadeInProgressRef?: { readonly current: boolean };
+}
+
+/**
+ * Coming back to the app with the active deck at its end: advance to the next song, unless a
+ * crossfade is carrying the next song already. The outgoing deck ends a moment before the crossfade
+ * completes; advancing then aborted the crossfade and reloaded the playing song from 0:00. A crossfade
+ * whose incoming deck isn't playing (iOS stalled it in the background) still advances.
+ */
+export function shouldAdvanceEndedSong(
+  crossfadeInProgress: boolean,
+  incomingDeck: Pick<HTMLAudioElement, 'paused' | 'currentTime' | 'src'> | null,
+): boolean {
+  if (!crossfadeInProgress) return true;
+  const incomingPlaying = !!incomingDeck && !incomingDeck.paused && incomingDeck.currentTime > 0 && hasRealSong(incomingDeck as HTMLAudioElement);
+  return !incomingPlaying;
 }
 
 /**
@@ -41,6 +58,7 @@ export function usePlaybackStateSync({
   lastProgressValueRef,
   setActiveDeck,
   currentSongIdRef,
+  crossfadeInProgressRef,
 }: UsePlaybackStateSyncOptions): void {
   const { setIsPlaying } = useAudioStore();
 
@@ -243,7 +261,11 @@ export function usePlaybackStateSync({
             activeDeck.currentTime >= deckDuration - 0.5);
         if ((storeIsPlaying || useAudioStore.getState().wasPlayingBeforeUnload) && deckReachedEnd) {
           const state = useAudioStore.getState();
-          if (state.playlist.length > 1 && state.currentSongIndex + 1 < state.playlist.length) {
+          const incomingDeck = activeDeck === deckA ? deckB : deckA;
+          if (!shouldAdvanceEndedSong(!!crossfadeInProgressRef?.current, incomingDeck)) {
+            console.log('👁️ [VISIBILITY] Song ended while backgrounded — crossfade already playing the next one, leaving it to finish');
+            return; // the stall checks below would treat the ended outgoing deck as stuck
+          } else if (state.playlist.length > 1 && state.currentSongIndex + 1 < state.playlist.length) {
             console.log('👁️ [VISIBILITY] Song ended while backgrounded — advancing');
             state.nextSong();
             return;

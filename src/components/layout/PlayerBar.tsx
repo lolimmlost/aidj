@@ -1154,6 +1154,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     lastProgressValueRef,
     setActiveDeck: setActiveDeckAudible,
     currentSongIdRef,
+    crossfadeInProgressRef,
   });
 
   // SAFETY: Periodic check that the inactive deck isn't playing unexpectedly.
