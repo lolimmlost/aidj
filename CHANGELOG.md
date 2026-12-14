@@ -20,6 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **Library reconciliation missed songs with video tags:** a cached title like "Big Bad City (Official Audio)" was searched with the tag left in, so songs that were in the library stayed unmatched. Reconciliation now strips "(Official Audio)", "(Official Video)", "(Official Music Video)", "(Music Video)", "(Lyric Video)", "(Official Lyric Video)", "(Visualizer)", "(Audio)" and "(Lyrics)" in either bracket type before it searches. The same list now backs the `"Artist - Title"` parser, which had lost some of these tags (#237).
 - **Transfers restarted the song at 0:00:** the device giving up playback now hands over its exact position, the device that starts a transfer sends its own, and the receiver falls back to the stored position plus the time since it was saved. The deck is seeked there before it plays (#584).
 - **Non-Latin titles matched anything:** the import matcher and the Lidarr artist picker dropped every non-Latin letter, so any two Cyrillic, Japanese, Greek or other non-Latin titles (or artist names) counted as a perfect match. Letters of every script are kept now, and two names that come out empty never match (#263).
+- **CSV import label:** the import screen and the saved playlist now name the same source. A generic CSV such as `Title,Artist,Album,Year,Label,Length` showed "Chosic" on the confirmation screen but was saved as "Spotify"; the dialog now uses the server's header check and source detector, which live in one shared file (#212).
 
 ### Internal
 
