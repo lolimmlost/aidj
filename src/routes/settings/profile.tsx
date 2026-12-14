@@ -3,17 +3,14 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Loader2, LogOut, Mail, User } from 'lucide-react';
-import { useNavigate } from '@tanstack/react-router';
-import { useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/toast';
 import authClient from '@/lib/auth/auth-client';
+import { signOutAndClear } from '@/lib/auth/sign-out';
 import { YouAvatar, initialOf } from '@/components/glass/YouSheet';
 import { SettingsBlock, SettingsHero, SettingsLinkRow, SettingsRow, SettingsSection, SettingsStack } from '@/components/settings/settings-ui';
 
 export function ProfileSettings() {
   const { data: session } = authClient.useSession();
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
@@ -49,9 +46,7 @@ export function ProfileSettings() {
     setEditing(false);
   };
   const signOut = async () => {
-    await authClient.signOut();
-    queryClient.clear();
-    navigate({ to: '/login' });
+    await signOutAndClear();
   };
   const since = user.createdAt
     ? new Date(user.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }).toUpperCase()

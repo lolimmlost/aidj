@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
+import { Link, useRouterState } from '@tanstack/react-router';
 import { Menu, X, Music, Search, Settings, Download, LayoutDashboard, BarChart3, Clock, ListMusic, Sparkles, User, LogOut, Shield, ListTodo, TrendingUp, Layers } from 'lucide-react';
 import { Button } from './button';
 import { cn } from '@/lib/utils';
 import authClient from '@/lib/auth/auth-client';
-import { useQueryClient } from '@tanstack/react-query';
+import { signOutAndClear } from '@/lib/auth/sign-out';
 import { useDebugTapToggle } from '@/lib/hooks/useDebugTapToggle';
 import { useGlassUi, setGlassUi } from '@/lib/hooks/useGlassUi';
 import { toast } from '@/lib/toast';
@@ -43,13 +43,11 @@ export const MOBILE_TOP_BAR_HEIGHT = 48;
 
 export function MobileNav() {
   const [isOpen, setIsOpen] = useState(false);
-  const navigate = useNavigate();
   const routerState = useRouterState();
   const currentPath = routerState.location.pathname;
   const { data: session } = authClient.useSession();
   const isAdmin = session?.user?.role === 'admin';
 
-  const queryClient = useQueryClient();
   const toggleMenu = () => setIsOpen(!isOpen);
   const closeMenu = () => setIsOpen(false);
 
@@ -66,9 +64,7 @@ export function MobileNav() {
 
   const handleSignOut = async () => {
     closeMenu();
-    await authClient.signOut();
-    queryClient.clear();
-    navigate({ to: '/login' });
+    await signOutAndClear();
   };
 
   // glass: no bar at all; the menu is the You tab's sheet (MobileTabBar), back is in the page

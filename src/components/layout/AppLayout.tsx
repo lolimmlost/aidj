@@ -30,6 +30,7 @@ import {
   ListTodo,
 } from 'lucide-react';
 import authClient from '@/lib/auth/auth-client';
+import { signOutAndClear } from '@/lib/auth/sign-out';
 import { MusicTasteDebugPanel } from '@/components/debug/MusicTasteDebugPanel';
 import { ThemeToggle } from '~/components/theme-toggle';
 import { cn } from '@/lib/utils';
@@ -754,9 +755,7 @@ function LeftSidebar() {
         </div>
         <button
           onClick={async () => {
-            await authClient.signOut();
-            queryClient.clear();
-            navigate({ to: '/login' });
+            await signOutAndClear();
           }}
           title={isCollapsed ? 'Sign Out' : undefined}
           className={cn(
