@@ -90,6 +90,7 @@ async function processDownloadsInBackground(
         failedItems: results.failed,
         errorMessage: results.errors.length > 0 ? results.errors.join('; ') : null,
         pendingOrganization: results.pendingOrganization.length > 0 ? results.pendingOrganization : null,
+        completedAt: new Date(),
       })
       .where(eq(playlistDownloadJobs.id, downloadJobId));
 
@@ -102,6 +103,7 @@ async function processDownloadsInBackground(
       .set({
         status: 'failed',
         errorMessage: error instanceof Error ? error.message : 'Unknown error',
+        completedAt: new Date(),
       })
       .where(eq(playlistDownloadJobs.id, downloadJobId));
   }
