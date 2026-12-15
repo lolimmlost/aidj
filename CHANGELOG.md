@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 ### Added
 
 - **Health check:** `GET /api/health` answers 200 when the database replies within 3 seconds and 503 when it doesn't, with no sign-in and no error text. For Coolify's health check and uptime monitors.
+- **More tab titles:** a recommendation, a shared music identity, a playlist you join and a search now name themselves in the browser tab (`"radiohead" · Search · AIDJ`), and Recently Added, the Transition Lab, Known Transitions, Appearance settings and two-step verification got their own titles. A test now fails when a page route has no title (#302).
 
 ### Fixed
 

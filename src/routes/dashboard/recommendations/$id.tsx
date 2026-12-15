@@ -17,6 +17,7 @@ import {
 import { useSongFeedback } from '@/hooks/useSongFeedback';
 import { queryKeys } from '@/lib/query';
 import { PageLayout } from '@/components/ui/page-layout';
+import { usePageTitle } from '@/lib/hooks/useDocumentTitle';
 
 export const Route = createFileRoute('/dashboard/recommendations/$id')({
   beforeLoad: async ({ context, location }) => {
@@ -39,6 +40,7 @@ function RecommendationDetail() {
 
   // Get song name from search params (?song=Artist%20-%20Title)
   const song = (search as { song?: string }).song;
+  usePageTitle(song);
 
   // Fetch existing feedback for this song
   const { data: feedbackData } = useSongFeedback(song ? [song] : []);

@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PageLayout } from '@/components/ui/page-layout';
+import { usePageTitle } from '@/lib/hooks/useDocumentTitle';
 import {
   Music,
   Sparkles,
@@ -104,6 +105,8 @@ function SharePage() {
     staleTime: 60 * 1000, // 1 minute
     retry: 1,
   });
+  // The shared summary carries its title but not its owner's name.
+  usePageTitle(summary?.title ? `${summary.title} · Music Identity` : undefined);
 
   if (isLoading) {
     return <SharePageSkeleton />;

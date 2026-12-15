@@ -8,6 +8,7 @@ import type { Song } from '@/lib/types/song';
 export const APP_NAME = 'AIDJ';
 
 // First match wins, so more specific paths come before their parents.
+// The document-title test checks that every page route matches one (#302).
 const ROUTE_TITLES: ReadonlyArray<[RegExp, string]> = [
   [/^\/dashboard\/?$/, 'Home'],
   [/^\/dashboard\/discovery-analytics/, 'Discovery Analytics'],
@@ -24,9 +25,12 @@ const ROUTE_TITLES: ReadonlyArray<[RegExp, string]> = [
   [/^\/library\/search/, 'Search'],
   [/^\/playlists\/join/, 'Join Playlist'],
   [/^\/playlists\/liked-songs/, 'Liked Songs'],
+  [/^\/playlists\/recent\/?$/, 'Recently Added'],
   [/^\/playlists\/[^/]+/, 'Playlist'],
   [/^\/playlists/, 'Playlists'],
   [/^\/dj\/set-builder/, 'Set Builder'],
+  [/^\/dj\/lab/, 'Transition Lab'],
+  [/^\/dj\/transitions/, 'Known Transitions'],
   [/^\/dj\/settings/, 'DJ Settings'],
   [/^\/dj/, 'DJ'],
   [/^\/downloads\/history/, 'Download History'],
@@ -37,6 +41,7 @@ const ROUTE_TITLES: ReadonlyArray<[RegExp, string]> = [
   [/^\/music-identity/, 'Music Identity'],
   [/^\/settings\/?$/, 'Settings'],
   [/^\/settings\/album-art/, 'Album Art · Settings'],
+  [/^\/settings\/appearance/, 'Appearance · Settings'],
   [/^\/settings\/notifications/, 'Notifications · Settings'],
   [/^\/settings\/playback/, 'Playback · Settings'],
   [/^\/settings\/profile/, 'Profile · Settings'],
@@ -51,6 +56,7 @@ const ROUTE_TITLES: ReadonlyArray<[RegExp, string]> = [
   [/^\/signup/, 'Sign up'],
   [/^\/forgot-password/, 'Forgot password'],
   [/^\/reset-password/, 'Reset password'],
+  [/^\/two-factor/, 'Two-step verification'],
   [/^\/invite/, 'Invite'],
 ];
 
@@ -60,6 +66,12 @@ export function getRouteTitle(pathname: string): string | null {
     if (pattern.test(pathname)) return title;
   }
   return null;
+}
+
+/** Tab title for the search page: `"radiohead" · Search`, or `Search` with no query. */
+export function searchPageTitle(query: string | null | undefined): string {
+  const q = query?.trim();
+  return q ? `"${q}" · Search` : 'Search';
 }
 
 /**
