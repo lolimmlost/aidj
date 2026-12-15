@@ -629,6 +629,16 @@ export function libraryMatch(track: FallbackTrack, song: LibSong): boolean {
  */
 const NOISE_QUALIFIER = /^(?:with|feat|ft|featuring)\b|\b(?:remaster(?:ed)?|deluxe|anniversary|expanded|bonus)\b/;
 
+/**
+ * Qualifiers that name a different *recording* of the same song, not a
+ * different copy of the same one (#264). A bare request against a "(Live on
+ * KEXP)" library copy is not the same track, so these count even when only one
+ * side has them. `edit` doesn't match "edition"; `mix` doesn't match "remix",
+ * which has its own entry.
+ */
+const RECORDING_QUALIFIER =
+  /\b(?:live|acoustic|remix(?:ed)?|demo|instrumental|edit|version|mix|unplugged|session|cover|karaoke)\b/;
+
 function meaningfulQualifiers(s: string): string[] {
   return [...(s || '').matchAll(/[([]([^)\]]*)[)\]]/g)]
     .map((m) => normalizeForCompare(m[1]))
@@ -643,8 +653,10 @@ function meaningfulQualifiers(s: string): string[] {
  * "(Live)"/studio are distinct tracks, while "(Lyrics)" or "(feat. X)" is the
  * same one. So we don't guess; the skip is flagged for a human instead.
  *
- * Requires a qualifier on BOTH sides: one bare side is ordinary YouTube-title
- * noise, already handled, and flagging it would bury the real cases.
+ * With one bare side, only a recording qualifier (live, acoustic, remix, …)
+ * counts: "Cold Light" vs "Cold Light (Live on KEXP)" is a different recording
+ * (#264). Any other one-sided qualifier is ordinary YouTube-title noise, and
+ * flagging it would bury the real cases. The bare side is reported as "none".
  */
 export function qualifierAmbiguity(
   track: FallbackTrack,
@@ -652,7 +664,15 @@ export function qualifierAmbiguity(
 ): { wanted: string; found: string } | null {
   const wantQ = meaningfulQualifiers(track.title);
   const gotQ = meaningfulQualifiers(song.title || song.name || '');
-  if (wantQ.length === 0 || gotQ.length === 0) return null;
+  if (wantQ.length === 0 && gotQ.length === 0) return null;
+  if (wantQ.length === 0 || gotQ.length === 0) {
+    const oneSide = wantQ.length > 0 ? wantQ : gotQ;
+    if (!oneSide.some((q) => RECORDING_QUALIFIER.test(q))) return null;
+    return {
+      wanted: wantQ.length > 0 ? wantQ.join(' / ') : 'none',
+      found: gotQ.length > 0 ? gotQ.join(' / ') : 'none',
+    };
+  }
   if (wantQ.some((w) => gotQ.some((g) => g === w || g.includes(w) || w.includes(g)))) return null;
   return { wanted: wantQ.join(' / '), found: gotQ.join(' / ') };
 }
