@@ -6,6 +6,7 @@ import { toast } from '@/lib/toast';
 import { ChevronRight, ClipboardPaste, ExternalLink, Link2, Loader2, Unplug, Upload } from 'lucide-react';
 import { SpotifyPlaylistPicker } from '../spotify-playlist-picker';
 import type { SpotifyPlaylistSummary } from '@/lib/services/spotify';
+import { looksLikeCSV } from '@/lib/utils/playlist-csv';
 
 type ExportFormat = 'm3u' | 'xspf' | 'json' | 'csv';
 
@@ -65,16 +66,7 @@ export function FileUploadStep({
     if (trimmed.startsWith('<?xml') || trimmed.startsWith('<playlist')) return 'xspf';
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) return 'json';
 
-    const firstLine = trimmed.split(/\r?\n/)[0]?.toLowerCase() || '';
-    if (
-      (firstLine.includes('track') && firstLine.includes('artist')) ||
-      firstLine.includes('track uri') ||
-      firstLine.includes('track name') ||
-      // Chosic's export header has no "track" word: Title,Artist,Album,Spotify URL
-      (firstLine.includes('title') && firstLine.includes('artist'))
-    ) {
-      return 'csv';
-    }
+    if (looksLikeCSV(trimmed)) return 'csv';
 
     return undefined;
   };

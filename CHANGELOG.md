@@ -21,6 +21,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **YouTube fallback dropped remix and edit names:** the matcher deleted every bracket group in a title, so a YouTube upload like "Be Here Now (Final AF FRFR) (Wishy Remix)" lost its remix name and was reported failed after the full timeout, though it had downloaded. Bracket groups that hold only labels (official video, lyrics, 4K, single version, feat. credits, remasters) are still dropped; any other group is kept as plain words (#208).
 - **Transfers restarted the song at 0:00:** the device giving up playback now hands over its exact position, the device that starts a transfer sends its own, and the receiver falls back to the stored position plus the time since it was saved. The deck is seeked there before it plays (#584).
 - **Non-Latin titles matched anything:** the import matcher and the Lidarr artist picker dropped every non-Latin letter, so any two Cyrillic, Japanese, Greek or other non-Latin titles (or artist names) counted as a perfect match. Letters of every script are kept now, and two names that come out empty never match (#263).
+- **CSV import label:** the import screen and the saved playlist now name the same source. A generic CSV such as `Title,Artist,Album,Year,Label,Length` showed "Chosic" on the confirmation screen but was saved as "Spotify"; the dialog now uses the server's header check and source detector, which live in one shared file (#212).
 
 ### Internal
 
