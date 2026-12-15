@@ -11,6 +11,7 @@ import {
   verifyDownload,
   itemLikelyMatchesTrack,
   libraryMatch,
+  normalizeForCompare,
   qualifierAmbiguity,
   startYouTubeFallbackJob,
   getYouTubeFallbackJob,
@@ -258,6 +259,63 @@ describe('verifyDownload', () => {
     const v = verifyDownload(
       { artist: 'Coloray', title: 'Momentary Bliss' },
       { title: 'Momentary Bliss' }
+    );
+    expect(v.matched).toBe(false);
+  });
+});
+
+describe('normalizeForCompare bracket groups (#208)', () => {
+  it('keeps a remix name that sits in its own brackets', () => {
+    // Golomb repro: the YouTube title puts "(Wishy Remix)" in brackets, the wanted
+    // title puts it after a dash. Both must normalize to the same tokens.
+    expect(normalizeForCompare('Be Here Now (Final AF FRFR) (Wishy Remix)')).toBe(
+      normalizeForCompare('Be Here Now (Final AF FRFR) - Wishy Remix')
+    );
+    expect(normalizeForCompare('Be Here Now (Final AF FRFR) (Wishy Remix)')).toBe(
+      'be here now final af frfr wishy remix'
+    );
+  });
+
+  it.each(['Song (Official Video)', 'Song [Lyrics]', 'Song (Official Music Video) [4K]', 'Song (Single Version)'])(
+    'drops a bracket group that is only noise: %s',
+    (title) => {
+      expect(normalizeForCompare(title)).toBe('song');
+    }
+  );
+
+  it.each(['Song (feat. Someone)', 'Song [ft. Someone]', 'Song (with Someone)', 'Song (2011 Remaster)'])(
+    'drops a bracketed feat credit or reissue label, as the search query does: %s',
+    (title) => {
+      expect(normalizeForCompare(title)).toBe('song');
+    }
+  );
+
+  it('keeps other bracketed content, such as a live or acoustic version', () => {
+    expect(normalizeForCompare('Song (Acoustic Version)')).toBe('song acoustic version');
+    expect(normalizeForCompare('Song [Live at Wembley]')).toBe('song live at wembley');
+  });
+
+  it('verifies the Golomb remix as an exact distinctive title match', () => {
+    const v = verifyDownload(
+      { artist: 'Golomb', title: 'Be Here Now (Final AF FRFR) - Wishy Remix' },
+      { title: 'Be Here Now (Final AF FRFR) (Wishy Remix)' }
+    );
+    expect(v.matched).toBe(true);
+    expect(
+      itemLikelyMatchesTrack(
+        { artist: 'Golomb', title: 'Be Here Now (Final AF FRFR) - Wishy Remix' },
+        { title: 'Be Here Now (Final AF FRFR) (Wishy Remix)' }
+      )
+    ).toBe(true);
+  });
+
+  it('no longer accepts a bare upload of a different version as an exact title match', () => {
+    // Before #208 "(Live)" was stripped, so this collapsed to exactly the wanted
+    // title and passed the artist-less hatch. Now the extra tokens send it to the
+    // strict artist path, where the missing artist rejects it.
+    const v = verifyDownload(
+      { artist: 'camo mane', title: 'A Comfortable Place To Hide' },
+      { title: 'A Comfortable Place To Hide (Live)' }
     );
     expect(v.matched).toBe(false);
   });

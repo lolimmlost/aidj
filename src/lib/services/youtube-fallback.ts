@@ -159,11 +159,38 @@ export function buildYouTubeSearchUrl(query: string): string {
   return `ytsearch1:${query}`;
 }
 
+/**
+ * Words that make a bracket group pure noise when the group holds nothing else:
+ * upload labels ("(Official Music Video)", "[4K]") and release-version labels
+ * ("(Single Version)", "(Radio Edit)") that one source carries and the other
+ * doesn't. Bare numbers ("(2011)") count as noise too.
+ */
+const BRACKET_NOISE_WORDS = new Set([
+  'official', 'music', 'video', 'audio', 'lyric', 'lyrics', 'visualizer', 'hd', 'hq', '4k',
+  'single', 'album', 'version', 'radio', 'edit', 'explicit', 'clean', 'mono', 'stereo',
+]);
+/** Feat credits and reissue labels: the same groups `normalizeSearchQuery` strips. */
+const BRACKET_CREDIT_RE = /^\s*(?:with|feat|ft|featuring)\b/;
+const BRACKET_REISSUE_RE = /\b(?:remaster|remastered|deluxe|anniversary|expanded|bonus)\b/;
+
+/**
+ * Drop bracket groups that are only noise, and unwrap the rest so real title
+ * content survives: "(Wishy Remix)" becomes "wishy remix", not "" (#208). Expects
+ * lowercased input.
+ */
+function stripNoiseBrackets(s: string): string {
+  return s.replace(/\((.*?)\)|\[(.*?)\]/g, (_m, paren?: string, square?: string) => {
+    const inner = paren ?? square ?? '';
+    if (BRACKET_CREDIT_RE.test(inner) || BRACKET_REISSUE_RE.test(inner)) return ' ';
+    const words = inner.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+    const noise = words.every((w) => BRACKET_NOISE_WORDS.has(w) || /^\d+$/.test(w));
+    return noise ? ' ' : ` ${inner} `;
+  });
+}
+
 /** Lowercase, strip punctuation, collapse whitespace — for loose comparison. */
-function normalizeForCompare(s: string): string {
-  return (s || '')
-    .toLowerCase()
-    .replace(/\(.*?\)|\[.*?\]/g, ' ') // drop bracketed qualifiers
+export function normalizeForCompare(s: string): string {
+  return stripNoiseBrackets((s || '').toLowerCase())
     .replace(/\b(official|music|video|audio|lyrics?|visualizer|hd|4k)\b/g, ' ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
