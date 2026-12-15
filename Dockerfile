@@ -7,6 +7,9 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
+# Coolify passes the deployed commit as a build arg; vite.config.ts bakes it
+# into the version label in Settings and the sidebar (#433).
+ARG SOURCE_COMMIT
 RUN npm run build
 
 # --- Production stage ---
