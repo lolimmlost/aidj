@@ -25,6 +25,7 @@ import { useDocumentTitle } from "~/lib/hooks/useDocumentTitle";
 import { usePageLog } from "~/lib/hooks/usePageLog";
 import { useNavTiming } from "~/lib/hooks/useNavTiming";
 import { BOOT_SCRIPT } from "~/lib/utils/boot-watchdog";
+import { KeyboardShortcutsDialog } from "~/components/keyboard-shortcuts-dialog";
 
 // Default link-preview image (#361). Absolute: unfurlers (iMessage, Discord, Slack) skip relative og:image URLs.
 const OG_IMAGE = `${(import.meta.env.VITE_BASE_URL ?? "").replace(/\/+$/, "")}/og-image.png`;
@@ -231,6 +232,9 @@ function RootDocument({ children }: { readonly children: React.ReactNode }) {
         <ThemeProvider>
           {children}
           <Toaster richColors />
+          {/* "?" and the Settings row open it (#285). Mounted here, not in PlayerBar,
+             which renders nothing until a song is queued. */}
+          <KeyboardShortcutsDialog />
         </ThemeProvider>
 
         <Scripts />

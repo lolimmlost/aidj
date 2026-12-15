@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isTypingTarget, openKeyboardShortcuts } from '@/lib/keyboard-shortcuts';
 
 export interface UsePlayerKeyboardShortcutsOptions {
   togglePlayPause: () => void;
@@ -12,7 +13,8 @@ export interface UsePlayerKeyboardShortcutsOptions {
 }
 
 /**
- * Keyboard shortcuts for player controls.
+ * Keyboard shortcuts for player controls. The keys are listed in
+ * `src/lib/keyboard-shortcuts.ts` (KEYBOARD_SHORTCUTS); keep the two in step.
  *
  * Shortcuts:
  * - Space: Play/Pause
@@ -21,6 +23,7 @@ export interface UsePlayerKeyboardShortcutsOptions {
  * - M: Toggle mute
  * - L: Toggle like
  * - S: Toggle shuffle
+ * - ?: Show the keyboard shortcuts dialog
  */
 export function usePlayerKeyboardShortcuts({
   togglePlayPause,
@@ -35,7 +38,7 @@ export function usePlayerKeyboardShortcuts({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't handle shortcuts when typing in input fields
-      if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName || '')) return;
+      if (isTypingTarget(document.activeElement)) return;
 
       switch (e.key) {
         case ' ':
@@ -64,6 +67,11 @@ export function usePlayerKeyboardShortcuts({
         case 'S':
           e.preventDefault();
           toggleShuffle();
+          break;
+        case '?':
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
+          e.preventDefault();
+          openKeyboardShortcuts();
           break;
       }
     };

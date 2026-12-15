@@ -24,6 +24,7 @@ vi.mock('@/lib/hooks/useLowMotion', () => ({ useLowMotion: () => false, setLowMo
 
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { GlassSettingsIndex } from '../GlassSettings';
+import { useKeyboardShortcutsDialog } from '@/lib/keyboard-shortcuts';
 
 function setPrefs(recs: { aiEnabled: boolean; aiDJEnabled: boolean; aiDJDripInterval?: number }, crossfade = 6) {
   const p = usePreferencesStore.getState().preferences;
@@ -120,5 +121,12 @@ describe('GlassSettingsIndex (Control centre)', () => {
       render(<GlassSettingsIndex isAdmin={false} />);
       expect(screen.getByText('AIDJ v1.6.1 · dev')).toBeTruthy();
     });
+  });
+
+  it('opens the keyboard shortcuts list from its row', () => {
+    useKeyboardShortcutsDialog.setState({ open: false });
+    render(<GlassSettingsIndex isAdmin />);
+    fireEvent.click(screen.getByRole('button', { name: /^Keyboard shortcuts/ }));
+    expect(useKeyboardShortcutsDialog.getState().open).toBe(true);
   });
 });
