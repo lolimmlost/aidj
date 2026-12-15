@@ -49,7 +49,6 @@ import { useStallRecovery } from '@/lib/hooks/useStallRecovery';
 import { useMediaSession } from '@/lib/hooks/useMediaSession';
 import { usePlayerKeyboardShortcuts } from '@/lib/hooks/usePlayerKeyboardShortcuts';
 import { withShortcut } from '@/lib/keyboard-shortcuts';
-import { KeyboardShortcutsDialog } from '@/components/keyboard-shortcuts-dialog';
 import { usePlaybackStateSync } from '@/lib/hooks/usePlaybackStateSync';
 import { useWebAudioGraph } from '@/lib/hooks/useWebAudioGraph';
 import { useDeckEventHandlers } from '@/lib/hooks/useDeckEventHandlers';
@@ -1712,9 +1711,6 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
       {/* Resume Playback Prompt (shown when another device is playing) */}
       <ResumePlaybackPrompt />
-
-      {/* "?" opens the keyboard shortcuts list (#285) */}
-      <KeyboardShortcutsDialog />
 
       {/* Dual-Deck Audio Elements for crossfade */}
       <audio ref={deckARef} preload="metadata" crossOrigin="anonymous" className="hidden" />

@@ -3,7 +3,7 @@ import { KEYBOARD_SHORTCUTS, useKeyboardShortcutsDialog } from '@/lib/keyboard-s
 
 /**
  * The `?` cheatsheet (#285). Lists KEYBOARD_SHORTCUTS, so it shows exactly the keys the
- * player handles. Mounted once, next to the player (PlayerBar).
+ * player handles. Mounted once, in the root document (__root.tsx).
  */
 export function KeyboardShortcutsDialog() {
   const open = useKeyboardShortcutsDialog((s) => s.open);
