@@ -10,6 +10,13 @@ COPY . .
 # Coolify passes the deployed commit as a build arg; vite.config.ts bakes it
 # into the version label in Settings and the sidebar (#433).
 ARG SOURCE_COMMIT
+# Sentry (#607), all optional build variables in Coolify: VITE_SENTRY_DSN turns on the browser
+# SDK; SENTRY_AUTH_TOKEN (with SENTRY_ORG / SENTRY_PROJECT) uploads source maps and deletes them
+# from the output. These ARGs live in this build stage only, not in the final image.
+ARG VITE_SENTRY_DSN
+ARG SENTRY_AUTH_TOKEN
+ARG SENTRY_ORG
+ARG SENTRY_PROJECT
 RUN npm run build
 
 # --- Production stage ---
@@ -25,7 +32,7 @@ RUN npm ci --omit=dev && npm install tsx
 COPY --from=build /app/dist ./dist
 
 # Copy server entry and source files needed at runtime
-COPY server.ts ./
+COPY server.ts instrument.server.mjs ./
 COPY src ./src
 COPY ms-shim.mjs ./
 COPY public ./public
@@ -41,4 +48,5 @@ ENV PORT=3003
 ENV HOST=0.0.0.0
 ENV NODE_ENV=production
 
-CMD ["npx", "tsx", "server.ts"]
+# instrument.server.mjs starts Sentry before the app when SENTRY_DSN is set (#607)
+CMD ["npx", "tsx", "--import", "./instrument.server.mjs", "server.ts"]

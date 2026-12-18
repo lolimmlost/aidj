@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Added
 
+- **Sentry error monitoring:** errors in the browser and on the server, with readable stack traces, slow-page traces and a replay of the session that hit an error, go to Sentry's `appahouse/aidj` project. It's off unless `SENTRY_DSN` (server, runtime) and `VITE_SENTRY_DSN` (browser, build time) are set; `SENTRY_AUTH_TOKEN` at build time uploads the source maps and removes them from the build. No cookies, sign-in headers, request bodies or user details are sent, secret query-string values (tokens, keys, codes, passwords, Navidrome's stream credentials) are redacted, and redirects, not-found pages and 4xx answers aren't reported (#607).
 - **Version and GitHub link:** the glass Settings page and the desktop sidebar now show the app version, the build's short commit and a link to the GitHub repo, which opens in a new tab. The sidebar shows just the icon when collapsed, with the version in its tooltip (#433).
 - **Keyboard shortcuts list:** press `?` to see the player's shortcuts (Space, ←/→, M, L, S). The player buttons name their key in their tooltip, e.g. "Like (L)", and the glass Settings page has a Keyboard shortcuts row on tablets and computers. Shortcuts now also stay out of the way while you type in a rich-text field (#285).
 - **Health check:** `GET /api/health` answers 200 when the database replies within 3 seconds and 503 when it doesn't, with no sign-in and no error text. For Coolify's health check and uptime monitors.

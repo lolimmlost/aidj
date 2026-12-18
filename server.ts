@@ -6,9 +6,13 @@
  *
  * Usage:
  *   npm run build
- *   npm run start:ws  (or: npx tsx server.ts)
+ *   npm start  (or: npx tsx --import ./instrument.server.mjs server.ts)
  */
 
+// Sentry before anything else (#607). `--import ./instrument.server.mjs` loads it earlier, which
+// tracing needs; this import is the fallback when the flag is missing, and a no-op otherwise
+// (the module is only evaluated once).
+import './instrument.server.mjs';
 import { createServer } from 'http';
 import { join } from 'path';
 import { WebSocketServer } from 'ws';

@@ -1,3 +1,4 @@
+import * as Sentry from "@sentry/tanstackstart-react";
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter as createTanStackRouter } from "@tanstack/react-router";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
@@ -50,6 +51,12 @@ export function getRouter() {
     handleRedirects: true,
     wrapQueryClient: true,
   });
+
+  // Page-load and navigation spans named after the route (#607). Only in the browser, and only
+  // when `src/instrument.client.ts` initialised Sentry (VITE_SENTRY_DSN was set at build time).
+  if (!router.isServer && Sentry.getClient()) {
+    Sentry.addIntegration(Sentry.tanstackRouterBrowserTracingIntegration(router));
+  }
 
   return router;
 }
