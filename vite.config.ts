@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { sentryTanstackStart } from "@sentry/tanstackstart-react/vite";
 import tailwindcss from "@tailwindcss/vite";
 import { devtools } from "@tanstack/devtools-vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
@@ -58,6 +59,9 @@ function hmrNoReloadOnReconnect(): Plugin {
 const appVersion: string = JSON.parse(readFileSync(new URL("package.json", import.meta.url), "utf8")).version;
 const appCommit = process.env.SOURCE_COMMIT || process.env.GITHUB_SHA || "dev";
 
+// Sentry release (#607): the deployed commit when Coolify sets SOURCE_COMMIT, else none.
+const sentryRelease = process.env.SOURCE_COMMIT?.trim() || undefined;
+
 export default defineConfig({
   optimizeDeps: {
     include: ['use-sync-external-store'],
@@ -86,7 +90,10 @@ export default defineConfig({
   // Build settings shared by client + server
   build: {
     chunkSizeWarningLimit: 500,
-    sourcemap: process.env.NODE_ENV !== 'production',
+    // Production leaves this unset so Sentry's plugin decides (#607): with SENTRY_AUTH_TOKEN it
+    // builds hidden source maps, uploads them and deletes them from the output, so none are
+    // served; without the token there are none, as before.
+    sourcemap: process.env.NODE_ENV !== 'production' ? true : undefined,
     minify: 'esbuild',
   },
   // Client-only build optimization (manualChunks must NOT apply to the server
@@ -166,5 +173,23 @@ export default defineConfig({
       },
     }),
     tailwindcss(),
+    // Must stay last, after tanstackStart() (#607). Source maps upload only when
+    // SENTRY_AUTH_TOKEN is set at build time; without it the build skips the upload.
+    sentryTanstackStart({
+      org: process.env.SENTRY_ORG || "appahouse",
+      project: process.env.SENTRY_PROJECT || "aidj",
+      authToken: process.env.SENTRY_AUTH_TOKEN,
+      // The plugin's own usage reports to Sentry: off, so a build makes no Sentry call without the token.
+      telemetry: false,
+      release: sentryRelease
+        ? // The Docker build has no .git, so Sentry can't read the commits itself.
+          { name: sentryRelease, setCommits: false }
+        : // No SOURCE_COMMIT: no release, rather than one guessed from git.
+          { inject: false, create: false },
+      // An upload problem must never fail a deploy.
+      errorHandler: (err) => {
+        console.warn(`[Sentry] Source map upload failed, continuing the build: ${err.message}`);
+      },
+    }),
   ],
 });

@@ -1,3 +1,4 @@
+import * as Sentry from "@sentry/tanstackstart-react";
 import {
   ErrorComponent,
   type ErrorComponentProps,
@@ -6,6 +7,8 @@ import {
   useMatch,
   useRouter
 } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { isExpectedError } from "~/lib/sentry/config";
 import { Button } from "./ui/button";
 
 export function DefaultCatchBoundary({ error }: Readonly<ErrorComponentProps>) {
@@ -16,6 +19,12 @@ export function DefaultCatchBoundary({ error }: Readonly<ErrorComponentProps>) {
   });
 
   console.error(error);
+
+  // Loader and beforeLoad errors land here without reaching Sentry on their own (#607).
+  // A no-op when Sentry isn't initialised; redirects, notFound() and 4xx are not reported.
+  useEffect(() => {
+    if (!isExpectedError(error)) Sentry.captureException(error);
+  }, [error]);
 
   return (
     <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-6 p-4">
