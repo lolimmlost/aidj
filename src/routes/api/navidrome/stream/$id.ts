@@ -4,6 +4,25 @@ import { getAuthToken, subsonicToken, subsonicSalt } from '@/lib/services/navidr
 import { requireSession } from '@/lib/utils/api-response';
 import { createHash } from 'crypto';
 import { canonicalNavidromeId } from '@/lib/utils/navidrome-id';
+import * as Sentry from '@sentry/tanstackstart-react';
+
+/**
+ * The iOS native player (AVPlayer, user agent AppleCoreMedia) makes its own
+ * byte-range requests, unlike WebKit's <audio>. Log each one to Sentry Logs
+ * (never the upstream URL: it carries the Subsonic token) so stream-level
+ * failures like -11821 "Cannot Decode" can be matched to what was served.
+ */
+function logNativeStream(request: Request, songId: string, details: Record<string, string | number | boolean | null>) {
+  if (!/AppleCoreMedia/i.test(request.headers.get('user-agent') ?? '')) return;
+  try {
+    Sentry.logger.info('[STREAM] native request', {
+      audio_engine: 'native',
+      songId,
+      range: request.headers.get('range') ?? 'none',
+      ...details,
+    });
+  } catch { /* logging must never break streaming */ }
+}
 
 export const Route = createFileRoute("/api/navidrome/stream/$id")({
   server: {
@@ -105,6 +124,14 @@ export const Route = createFileRoute("/api/navidrome/stream/$id")({
       console.log('Content-Length:', response.headers.get('content-length') || 'unknown');
 
       const contentType = response.headers.get('content-type') || '';
+      logNativeStream(request, songId, {
+        upstreamStatus: response.status,
+        contentType: contentType || 'none',
+        contentLength: response.headers.get('content-length') ?? 'none',
+        contentRange: response.headers.get('content-range') ?? 'none',
+        acceptRanges: response.headers.get('accept-ranges') ?? 'none',
+        transferEncoding: response.headers.get('transfer-encoding') ?? 'none',
+      });
 
       if (!response.ok || contentType.includes('xml') || contentType.includes('html')) {
         let errorText = '(no body)';
@@ -148,6 +175,7 @@ export const Route = createFileRoute("/api/navidrome/stream/$id")({
       if (error instanceof Error && error.name === 'AbortError') {
         return new Response(null, { status: 499 });
       }
+      logNativeStream(request, songId, { proxyError: String(error).slice(0, 200) });
       console.error('Proxy fetch error:', error);
       return new Response(`Proxy error: ${String(error)}`, { status: 500 });
     }
