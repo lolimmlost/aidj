@@ -192,7 +192,12 @@ interface AudioState {
   /** Turn AI DJ on/off. `save: false` only updates the player: used when copying the saved
    *  preferences into it, so a copy made before they load can't write defaults back (#486). */
   setAIDJEnabled: (enabled: boolean, opts?: { save?: boolean }) => void;
-  monitorQueueForAIDJ: () => Promise<void>;
+  /**
+   * Refill the queue with AI DJ recommendations when needed. `minAhead`: keep
+   * at least this many songs after the current one (the iOS native player asks
+   * for more, since JS can't refill while the phone is locked).
+   */
+  monitorQueueForAIDJ: (opts?: { minAhead?: number }) => Promise<void>;
   setAIUserActionInProgress: (inProgress: boolean) => void;
   // Nudge mode - "more like this" for current song (Story 3.9 enhancement)
   nudgeMoreLikeThis: () => Promise<void>;
@@ -902,7 +907,7 @@ export const useAudioStore = create<AudioState>()(
       }
     },
 
-    monitorQueueForAIDJ: async () => {
+    monitorQueueForAIDJ: async (opts?: { minAhead?: number }) => {
       const state = get();
 
       // Safety checks
@@ -957,7 +962,7 @@ export const useAudioStore = create<AudioState>()(
 
       // Check if we've played enough songs to add a recommendation
       // Also check if queue is nearly empty (fallback to old threshold behavior)
-      const threshold = recommendationSettings.aiDJQueueThreshold ?? 2;
+      const threshold = Math.max(recommendationSettings.aiDJQueueThreshold ?? 2, (opts?.minAhead ?? 0) - 1);
       const needsRefillByThreshold = checkQueueThreshold(
         state.currentSongIndex,
         state.playlist.length,
