@@ -40,7 +40,9 @@ import Network
  *  - a track that still fails after the retry budget (or fails for good) is
  *    skipped natively to the next queued track (trackChanged reason "error"),
  *    so a bad file can't stop a locked session;
- *  - diagnostics carry the song id and AVPlayer's HTTP error log.
+ *  - diagnostics carry the song id and AVPlayer's HTTP error log;
+ *  - -1008 "resource unavailable" (the server answered with an error, e.g. a
+ *    song Navidrome can't find) is not retried: the track is skipped.
  *
  * Rev 3: native owns track transitions. iOS suspends the WKWebView's JS while
  * the phone is locked, so a JS-driven crossfade never fires there. The web app
@@ -469,7 +471,7 @@ public class NativeAudioPlugin: CAPPlugin {
                 switch e.code {
                 case NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
                      NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
-                     NSURLErrorResourceUnavailable, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
+                     NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
                      NSURLErrorCallIsActive, NSURLErrorBackgroundSessionWasDisconnected:
                     return true
                 default:
