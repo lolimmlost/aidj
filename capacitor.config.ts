@@ -1,4 +1,13 @@
-import type { CapacitorConfig } from '@capacitor/cli';
+// The Capacitor CLI (and @capacitor/ios) are build tools for the iOS shell only,
+// installed on the build Mac, not dependencies of the web app (they pull in a
+// tar version with open advisories). So the config is typed locally.
+interface CapacitorConfig {
+  appId: string;
+  appName: string;
+  webDir: string;
+  server?: { url?: string; cleartext?: boolean; allowNavigation?: string[] };
+  ios?: { contentInset?: 'automatic' | 'scrollableAxes' | 'never' | 'always'; limitsNavigationsToAppBoundDomains?: boolean };
+}
 
 /**
  * Capacitor config for the AIDJ native-shell SPIKE.

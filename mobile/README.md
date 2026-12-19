@@ -65,7 +65,13 @@ fall back to TestFlight to dodge that. Recommended order:
 Inside the docker-osx macOS VM (Xcode + CocoaPods + Node installed):
 
 ```bash
-# 1. clone the branch, install JS deps
+# 1. install JS deps, including the iOS build tools.
+#    @capacitor/cli and @capacitor/ios are NOT in main's package.json: the
+#    Capacitor 6 CLI only works with tar 6 (tar 7/8 break `cap add`), and every
+#    tar < 8.0.2 has open high advisories that fail CI's npm audit (main also
+#    overrides tar to 7.x). Build the shell from a checkout without that
+#    override, e.g. spike/capacitor-native-audio (that is what ~/aidj-build.sh
+#    on the build Mac uses). Moving to a Capacitor CLI on tar >= 8.0.2 would end this.
 git checkout spike/capacitor-native-audio
 npm install
 
