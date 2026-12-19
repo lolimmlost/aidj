@@ -54,8 +54,15 @@ export interface UseNativeAudioEngineOptions {
   onRemotePrevious: () => void;
 }
 
-/** How many upcoming songs native holds, so a long locked session keeps going. */
-export const NATIVE_QUEUE_LENGTH = 8;
+/**
+ * How many upcoming songs native holds. JS is suspended while the phone is
+ * locked, so this is how long a locked session can run without it (8 ran out
+ * after ~30 min). Each entry is only metadata + a stream URL.
+ */
+export const NATIVE_QUEUE_LENGTH = 50;
+
+/** With AI DJ on, keep at least this many songs queued while JS can still run. */
+export const NATIVE_AI_DJ_MIN_AHEAD = 8;
 
 /** Gap between position ticks that means JS was suspended (phone locked, app in background). */
 export const JS_SUSPENDED_GAP_MS = 15_000;
@@ -161,6 +168,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const current = s.playlist[s.currentSongIndex] as Song | undefined;
       const tracks = upcomingForNative(s.playlist as Song[], s.currentSongIndex, s.repeatMode).map((x) => toNativeTrack(x));
       const key = JSON.stringify([current?.id ?? null, s.crossfadeDuration, s.repeatMode, tracks.map((t) => t.id)]);
+      topUpAIDJ();
       if (key === lastQueueKeyRef.current) return;
       lastQueueKeyRef.current = key;
       void NativeAudio.setQueue({
@@ -171,6 +179,27 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       })
         .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, crossfadeSec: s.crossfadeDuration, repeat: s.repeatMode }))
         .catch((e) => nativeProblem('setQueue failed', { current: current?.id }, e));
+    };
+
+    /** Ask AI DJ to keep enough songs ahead for a locked session (it rate-limits itself). */
+    const topUpAIDJ = () => {
+      const s = useAudioStore.getState();
+      if (!s.aiDJEnabled || s.aiDJIsLoading || s.currentSongIndex < 0) return;
+      if (s.playlist.length - s.currentSongIndex - 1 >= NATIVE_AI_DJ_MIN_AHEAD) return;
+      const aheadBefore = s.playlist.length - s.currentSongIndex - 1;
+      const startedAt = Date.now();
+      nativeLog('info', 'AI DJ top-up', { aheadBefore, hidden: document.visibilityState === 'hidden' });
+      void s.monitorQueueForAIDJ({ minAhead: NATIVE_AI_DJ_MIN_AHEAD })
+        .then(() => {
+          const after = useAudioStore.getState();
+          nativeLog('info', 'AI DJ top-up done', {
+            aheadBefore,
+            aheadAfter: after.playlist.length - after.currentSongIndex - 1,
+            ms: Date.now() - startedAt,
+            error: after.aiDJError ?? undefined,
+          });
+        })
+        .catch((e) => nativeProblem('AI DJ top-up failed', { aheadBefore }, e));
     };
 
     const startSong = (song: Song, atSec: number) => {
@@ -401,10 +430,14 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
     ];
 
     const removeTripwire = watchWebAudio();
+    // Last chance before iOS suspends JS (lock / background): top up AI DJ.
+    const onHidden = () => { if (document.visibilityState === 'hidden') topUpAIDJ(); };
+    document.addEventListener('visibilitychange', onHidden);
 
     return () => {
       disposed = true;
       removeTripwire();
+      document.removeEventListener('visibilitychange', onHidden);
       unsubscribe();
       handles.forEach((h) => void h.then((x) => x.remove()));
     };

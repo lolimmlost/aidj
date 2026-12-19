@@ -40,6 +40,7 @@ const store = vi.hoisted(() => {
     crossfadeDuration: number; repeatMode: 'off' | 'all' | 'one';
     setCurrentTime: (t: number) => void; setDuration: (d: number) => void; setIsPlaying: (p: boolean) => void;
     markUserPause: () => void; nextSong: (userSkip?: boolean) => void; syncIndexToActiveSong: (id?: string | null) => void;
+    aiDJEnabled: boolean; aiDJIsLoading: boolean; monitorQueueForAIDJ: (opts?: { minAhead?: number }) => Promise<void>;
   };
   let state = {} as S;
   const subs = new Set<(s: S, p: S) => void>();
@@ -63,6 +64,8 @@ const store = vi.hoisted(() => {
         else set({ isPlaying: false });
       },
       syncIndexToActiveSong: vi.fn(),
+      aiDJEnabled: false, aiDJIsLoading: false,
+      monitorQueueForAIDJ: vi.fn(() => Promise.resolve()),
       ...patch,
     } as S;
     subs.clear();
@@ -86,7 +89,7 @@ const navidrome = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/services/navidrome', () => navidrome);
 
-import { useNativeAudioEngine, upcomingForNative, watchWebAudio } from '../useNativeAudioEngine';
+import { useNativeAudioEngine, upcomingForNative, watchWebAudio, NATIVE_QUEUE_LENGTH, NATIVE_AI_DJ_MIN_AHEAD } from '../useNativeAudioEngine';
 
 const song = (id: string, duration = 200) => ({ id, url: `/api/navidrome/stream/${id}`, title: `T${id}`, artist: 'A', duration });
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
@@ -280,6 +283,38 @@ describe('useNativeAudioEngine', () => {
     expect(opts.recordListeningHistory).toHaveBeenCalledTimes(1);
     expect(store.get().isPlaying).toBe(false); // fake store stops at the end
     expect(names().at(-1)).toBe('pause');
+  });
+
+  it('hands native a long queue so a locked session does not run dry', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => song(`s${i}`));
+    store.set({ playlist: many, currentSongIndex: 0 });
+    setup();
+    await flush();
+    const q = native.calls.filter((c) => c.name === 'setQueue').at(-1)?.arg as { tracks: unknown[] };
+    expect(q.tracks).toHaveLength(NATIVE_QUEUE_LENGTH);
+  });
+
+  it('asks AI DJ to keep enough songs ahead, and again when the app goes to the background', async () => {
+    store.set({ aiDJEnabled: true });
+    setup();
+    await flush();
+    const monitor = store.get().monitorQueueForAIDJ as ReturnType<typeof vi.fn>;
+    expect(monitor).toHaveBeenCalledWith({ minAhead: NATIVE_AI_DJ_MIN_AHEAD });
+    monitor.mockClear();
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(monitor).toHaveBeenCalledTimes(1);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+  });
+
+  it('does not bother AI DJ when it is off, loading, or enough songs are queued', async () => {
+    store.set({ aiDJEnabled: true, aiDJIsLoading: true });
+    setup();
+    await flush();
+    expect(store.get().monitorQueueForAIDJ).not.toHaveBeenCalled();
+    const many = Array.from({ length: 20 }, (_, i) => song(`s${i}`));
+    act(() => store.set({ aiDJIsLoading: false, playlist: many, currentSongIndex: 0 }));
+    expect(store.get().monitorQueueForAIDJ).not.toHaveBeenCalled();
   });
 
   it('applies lock-screen play/pause to the store without echoing a command back', async () => {
