@@ -36,6 +36,7 @@ import { Route as DashboardGenerateRouteImport } from './routes/dashboard/genera
 import { Route as DashboardHistoryRouteImport } from './routes/dashboard/history'
 import { Route as DashboardLibraryGrowthRouteImport } from './routes/dashboard/library-growth'
 import { Route as DashboardMoodTimelineRouteImport } from './routes/dashboard/mood-timeline'
+import { Route as DebugNativeAudioRouteImport } from './routes/debug/native-audio'
 import { Route as DjIndexRouteImport } from './routes/dj/index'
 import { Route as DjLabRouteImport } from './routes/dj/lab'
 import { Route as DjSetBuilderRouteImport } from './routes/dj/set-builder'
@@ -348,6 +349,11 @@ const DashboardMoodTimelineRoute = DashboardMoodTimelineRouteImport.update({
   id: '/mood-timeline',
   path: '/mood-timeline',
   getParentRoute: () => DashboardRouteRoute,
+} as any)
+const DebugNativeAudioRoute = DebugNativeAudioRouteImport.update({
+  id: '/debug/native-audio',
+  path: '/debug/native-audio',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const DjIndexRoute = DjIndexRouteImport.update({
   id: '/dj/',
@@ -1320,6 +1326,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/history': typeof DashboardHistoryRoute
   '/dashboard/library-growth': typeof DashboardLibraryGrowthRoute
   '/dashboard/mood-timeline': typeof DashboardMoodTimelineRoute
+  '/debug/native-audio': typeof DebugNativeAudioRoute
   '/dj/lab': typeof DjLabRoute
   '/dj/set-builder': typeof DjSetBuilderRoute
   '/dj/settings': typeof DjSettingsRoute
@@ -1524,6 +1531,7 @@ export interface FileRoutesByTo {
   '/dashboard/history': typeof DashboardHistoryRoute
   '/dashboard/library-growth': typeof DashboardLibraryGrowthRoute
   '/dashboard/mood-timeline': typeof DashboardMoodTimelineRoute
+  '/debug/native-audio': typeof DebugNativeAudioRoute
   '/dj/lab': typeof DjLabRoute
   '/dj/set-builder': typeof DjSetBuilderRoute
   '/dj/settings': typeof DjSettingsRoute
@@ -1730,6 +1738,7 @@ export interface FileRoutesById {
   '/dashboard/history': typeof DashboardHistoryRoute
   '/dashboard/library-growth': typeof DashboardLibraryGrowthRoute
   '/dashboard/mood-timeline': typeof DashboardMoodTimelineRoute
+  '/debug/native-audio': typeof DebugNativeAudioRoute
   '/dj/lab': typeof DjLabRoute
   '/dj/set-builder': typeof DjSetBuilderRoute
   '/dj/settings': typeof DjSettingsRoute
@@ -1937,6 +1946,7 @@ export interface FileRouteTypes {
     | '/dashboard/history'
     | '/dashboard/library-growth'
     | '/dashboard/mood-timeline'
+    | '/debug/native-audio'
     | '/dj/lab'
     | '/dj/set-builder'
     | '/dj/settings'
@@ -2141,6 +2151,7 @@ export interface FileRouteTypes {
     | '/dashboard/history'
     | '/dashboard/library-growth'
     | '/dashboard/mood-timeline'
+    | '/debug/native-audio'
     | '/dj/lab'
     | '/dj/set-builder'
     | '/dj/settings'
@@ -2346,6 +2357,7 @@ export interface FileRouteTypes {
     | '/dashboard/history'
     | '/dashboard/library-growth'
     | '/dashboard/mood-timeline'
+    | '/debug/native-audio'
     | '/dj/lab'
     | '/dj/set-builder'
     | '/dj/settings'
@@ -2541,6 +2553,7 @@ export interface RootRouteChildren {
   ApiPreferencesRoute: typeof ApiPreferencesRoute
   ApiRecommendationsRoute: typeof ApiRecommendationsRouteWithChildren
   ApiSearchRoute: typeof ApiSearchRoute
+  DebugNativeAudioRoute: typeof DebugNativeAudioRoute
   DjLabRoute: typeof DjLabRoute
   DjSetBuilderRoute: typeof DjSetBuilderRoute
   DjSettingsRoute: typeof DjSettingsRoute
@@ -2886,6 +2899,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/dashboard/mood-timeline'
       preLoaderRoute: typeof DashboardMoodTimelineRouteImport
       parentRoute: typeof DashboardRouteRoute
+    }
+    '/debug/native-audio': {
+      id: '/debug/native-audio'
+      path: '/debug/native-audio'
+      fullPath: '/debug/native-audio'
+      preLoaderRoute: typeof DebugNativeAudioRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/dj/': {
       id: '/dj/'
@@ -4323,6 +4343,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPreferencesRoute: ApiPreferencesRoute,
   ApiRecommendationsRoute: ApiRecommendationsRouteWithChildren,
   ApiSearchRoute: ApiSearchRoute,
+  DebugNativeAudioRoute: DebugNativeAudioRoute,
   DjLabRoute: DjLabRoute,
   DjSetBuilderRoute: DjSetBuilderRoute,
   DjSettingsRoute: DjSettingsRoute,

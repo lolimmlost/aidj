@@ -53,6 +53,8 @@ import { usePlaybackStateSync } from '@/lib/hooks/usePlaybackStateSync';
 import { useWebAudioGraph } from '@/lib/hooks/useWebAudioGraph';
 import { useDeckEventHandlers } from '@/lib/hooks/useDeckEventHandlers';
 import { useSongLoader } from '@/lib/hooks/useSongLoader';
+import { useNativeAudioEngine, isNativeAudioMode } from '@/lib/hooks/useNativeAudioEngine';
+import { NativeAudio } from '@/lib/mobile/native-audio';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { haptic } from '@/lib/utils/haptics';
 import { dismissAutoplayPrompt, registerAudioUnlocker } from '@/lib/utils/audio-unlock';
@@ -114,6 +116,9 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   // Glass design: frosted card + waveform progress on mobile.
   const glass = useGlassUi();
   const phone = useIsPhone();
+  // iOS app (Capacitor): AVPlayer owns playback; the <audio> decks, Web Audio
+  // graph and the web lock-screen/stall/visibility hooks stay off (#165, #166).
+  const nativeAudio = useMemo(() => isNativeAudioMode(), []);
   const upcomingCount = useAudioStore((s) => s.getUpcomingQueue().length);
   const toggleQueuePanel = useAudioStore((s) => s.toggleQueuePanel);
   // Cross-device playback sync (WebSocket + REST)
@@ -174,6 +179,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   // context can sit suspended after its resume timed out. The next tap
   // anywhere on the page while a deck plays fixes both, inside that tap.
   useEffect(() => {
+    if (nativeAudio) return;
     const onTap = () => {
       const deck = activeDeckRef.current === 'A' ? deckARef.current : deckBRef.current;
       if (!deck || deck.paused || !hasRealSong(deck)) return;
@@ -185,18 +191,23 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       document.removeEventListener('pointerdown', onTap, true);
       document.removeEventListener('touchend', onTap, true);
     };
-  }, [activeDeckRef, deckARef, deckBRef]);
+  }, [nativeAudio, activeDeckRef, deckARef, deckBRef]);
 
   // Async starts (radio) call unlockAudioForGesture() inside the tap; this is
   // what it runs. Creating/resuming the AudioContext and calling play() on
   // each idle deck within the gesture is what iOS needs before a later,
   // non-gesture play() is allowed (#311).
-  useEffect(() => registerAudioUnlocker(() => {
-    ensureGraphInitializedRef.current();
-    kickOutput(); // inside the tap: revive a dead output after the page was away (#451)
-    primeDeckForGesture(deckARef.current);
-    primeDeckForGesture(deckBRef.current);
-  }), [deckARef, deckBRef, kickOutput]);
+  useEffect(() => {
+    // Native playback needs no gesture unlock, and priming the <audio> decks
+    // would fight AVPlayer for the audio session / lock screen.
+    if (nativeAudio) return;
+    return registerAudioUnlocker(() => {
+      ensureGraphInitializedRef.current();
+      kickOutput(); // inside the tap: revive a dead output after the page was away (#451)
+      primeDeckForGesture(deckARef.current);
+      primeDeckForGesture(deckBRef.current);
+    });
+  }, [nativeAudio, deckARef, deckBRef, kickOutput]);
   // The "needs a tap" toast is moot once anything starts playback.
   useEffect(() => useAudioStore.subscribe((s, prev) => {
     if (s.isPlaying && !prev.isPlaying) dismissAutoplayPrompt();
@@ -377,6 +388,15 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   // position before it plays, when it already holds that song. Otherwise the
   // song loader's canplay picks the position up.
   useEffect(() => registerHandoffSeekApplier((req) => {
+    if (nativeAudio) {
+      // Native: seek AVPlayer when it already holds the handed-off song.
+      if (currentSongIdRef.current !== req.songId) return false;
+      const current = useAudioStore.getState().currentTime;
+      const seekTo = Math.max(0, 'shiftSec' in req ? current - req.shiftSec : req.positionSec);
+      void NativeAudio.seek({ positionSec: seekTo });
+      setCurrentTime(seekTo);
+      return true;
+    }
     const deck = activeDeckRef.current === 'A' ? deckARef.current : deckBRef.current;
     if (!deck || currentSongIdRef.current !== req.songId || deck.readyState < 1 || !hasRealSong(deck)) return false;
     const target = 'shiftSec' in req ? deck.currentTime - req.shiftSec : req.positionSec;
@@ -390,7 +410,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     setCurrentTime(seekTo);
     console.log(`[HANDOFF] Seeked deck ${activeDeckRef.current} to ${seekTo.toFixed(1)}s`);
     return true;
-  }), [activeDeckRef, deckARef, deckBRef, setCurrentTime]);
+  }), [nativeAudio, activeDeckRef, deckARef, deckBRef, setCurrentTime]);
 
   const currentSong = useMemo(() => playlist[currentSongIndex] || null, [playlist, currentSongIndex]) as Song | null;
 
@@ -727,6 +747,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     getActiveDeck,
     crossfadeInProgressRef, // Now properly shared
     onMaxAttemptsReached: nextSong,
+    enabled: !nativeAudio,
     resumeContext,
   });
 
@@ -868,6 +889,12 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
   // Player controls
   const togglePlayPause = useCallback(() => {
+    if (nativeAudio) {
+      // The native engine follows store.isPlaying (useNativeAudioEngine).
+      if (isPlaying) markUserPause();
+      setIsPlaying(!isPlaying);
+      return;
+    }
     const audio = getActiveDeck();
     if (audio) {
       if (isPlaying) {
@@ -943,7 +970,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       }
       setIsPlaying(!isPlaying);
     }
-  }, [isPlaying, setIsPlaying, getActiveDeck, getInactiveDeck, webAudioInitialized, deckARef, deckBRef, initializeGraph, setMasterVolume, volume, resumeContext, kickOutput]);
+  }, [nativeAudio, isPlaying, setIsPlaying, markUserPause, getActiveDeck, getInactiveDeck, webAudioInitialized, deckARef, deckBRef, initializeGraph, setMasterVolume, volume, resumeContext, kickOutput]);
 
   // Sleep timer (#171): pause when the armed timer expires. Uses an absolute
   // timestamp (survives backgrounding/lock) and re-checks on visibility so a
@@ -973,6 +1000,12 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   }, [sleepExpiresAt, togglePlayPause, clearSleepTimer]);
 
   const seek = useCallback((time: number) => {
+    if (nativeAudio) {
+      if (isNaN(time) || !isFinite(time)) return;
+      void NativeAudio.seek({ positionSec: Math.max(0, time) });
+      setCurrentTime(time);
+      return;
+    }
     const audio = getActiveDeck();
     if (audio && !isNaN(time) && isFinite(time)) {
       audio.currentTime = time;
@@ -982,7 +1015,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       // would make the next stall jump straight to a reload or a skip.
       recoveryAttemptRef.current = 0;
     }
-  }, [setCurrentTime, getActiveDeck, recoveryAttemptRef]);
+  }, [nativeAudio, setCurrentTime, getActiveDeck, recoveryAttemptRef]);
 
   // --- Remote control wrappers ---
   // When this device is NOT the active player (another device is playing),
@@ -1007,11 +1040,11 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
   // Back on a song that's past the first few seconds restarts it; a second press goes back a song.
   const restartOrPrevious = useCallback(() => {
-    const audio = getActiveDeck();
+    const audio = nativeAudio ? null : getActiveDeck();
     const position = audio ? audio.currentTime : useAudioStore.getState().currentTime;
     if (shouldRestartOnPrevious(position)) seek(0);
     else previousSong();
-  }, [getActiveDeck, seek, previousSong]);
+  }, [nativeAudio, getActiveDeck, seek, previousSong]);
 
   // Back pressed on another device that's controlling this one (usePlaybackSync 'previous')
   useEffect(() => {
@@ -1029,6 +1062,16 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       restartOrPrevious();
     }
   }, [speakerMode, isRemoteControlMode, restartOrPrevious]);
+
+  // iOS native playback engine (no-op on the web).
+  useNativeAudioEngine({
+    enabled: nativeAudio,
+    currentSongIdRef, playbackSnapshotRef,
+    scrobbleThresholdReachedRef, hasScrobbledRef,
+    setIsLoading, queryClient, recordListeningHistory,
+    onRemoteNext: remoteAwareNext,
+    onRemotePrevious: remoteAwarePrevious,
+  });
 
   const remoteAwareTogglePlayPause = useCallback(() => {
     if (speakerMode) {
@@ -1096,6 +1139,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     ensureGraphInitializedRef, consecutiveFailuresRef,
     setIsPlaying, setIsLoading,
     setCurrentTime, clearCrossfade,
+    enabled: !nativeAudio,
   });
 
 
@@ -1130,6 +1174,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     resumeContext,
     onPreviousTrack: remoteAwarePrevious,
     onNextTrack: remoteAwareNext,
+    enabled: !nativeAudio,
   });
 
   // Button tooltips name the key that does the same thing (#285).
@@ -1161,6 +1206,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     setActiveDeck: setActiveDeckAudible,
     currentSongIdRef,
     crossfadeInProgressRef,
+    enabled: !nativeAudio,
   });
 
   // SAFETY: Periodic check that the inactive deck isn't playing unexpectedly.
