@@ -109,7 +109,8 @@ export interface NativeAudioPlugin {
       previousSongId: string;
       previousPositionSec: number;
       previousDurationSec: number;
-      reason: 'crossfade' | 'ended' | 'repeat';
+      /** 'error' = the previous track couldn't be played and was skipped. */
+      reason: 'crossfade' | 'ended' | 'repeat' | 'error';
     }) => void,
   ): Promise<PluginListenerHandle>;
 
@@ -134,7 +135,7 @@ export interface NativeAudioPlugin {
   /** Native-side log line (stalls, timeControlStatus, interruptions, network). Debug only. */
   addListener(
     eventName: 'diagnostic',
-    cb: (d: { message: string; positionSec: number }) => void,
+    cb: (d: { message: string; positionSec: number; songId?: string }) => void,
   ): Promise<PluginListenerHandle>;
 
   /** Native rebuilt the stream to recover (long pause, stall, failure, network back). */

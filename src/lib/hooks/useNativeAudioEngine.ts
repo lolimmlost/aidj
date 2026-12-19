@@ -93,6 +93,35 @@ export function upcomingForNative(
   return out;
 }
 
+/**
+ * In native mode the web page must not make sound: WebKit's audio shares the
+ * app's AVAudioSession, so any <audio>/<video> or AudioContext starting would
+ * interrupt AVPlayer. Report it (with where it came from) if it happens.
+ */
+export function watchWebAudio(): () => void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  const caller = () => (new Error().stack ?? '').split('\n').slice(2, 6).map((l) => l.trim()).join(' | ');
+  const onPlay = (ev: Event) => {
+    const el = ev.target as HTMLMediaElement | null;
+    if (!el || !('currentSrc' in el)) return;
+    nativeProblem('web media element played in native mode', { tag: el.tagName.toLowerCase(), src: (el.currentSrc || '').slice(0, 80) });
+  };
+  document.addEventListener('play', onPlay, true);
+  const Original = window.AudioContext;
+  if (Original) {
+    const Watched = function (this: unknown, ...args: ConstructorParameters<typeof AudioContext>) {
+      nativeProblem('AudioContext created in native mode', { caller: caller() });
+      return new Original(...args);
+    } as unknown as typeof AudioContext;
+    Watched.prototype = Original.prototype;
+    window.AudioContext = Watched;
+  }
+  return () => {
+    document.removeEventListener('play', onPlay, true);
+    if (Original) window.AudioContext = Original;
+  };
+}
+
 export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
   const { enabled } = opts;
   // Latest callbacks/refs without re-subscribing.
@@ -273,8 +302,14 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       NativeAudio.addListener('trackChanged', (e) => {
         const o = optsRef.current;
         nativeLog('info', 'trackChanged', { reason: e.reason, from: e.previousSongId, to: e.songId, atSec: Math.round(e.previousPositionSec), ofSec: Math.round(e.previousDurationSec) });
-        recordPlay(e.previousSongId, e.previousPositionSec, e.previousDurationSec);
         const s = useAudioStore.getState();
+        if (e.reason === 'error') {
+          // Not heard: no scrobble/history, and position 0 so nextSong counts no skip.
+          nativeProblem('skipped unplayable song', { songId: e.previousSongId, next: e.songId, atSec: Math.round(e.previousPositionSec) });
+          if (s.playlist[s.currentSongIndex]?.id === e.previousSongId) s.setCurrentTime(0);
+        } else {
+          recordPlay(e.previousSongId, e.previousPositionSec, e.previousDurationSec);
+        }
         if (e.reason === 'repeat') {
           const song = s.playlist[s.currentSongIndex] as Song | undefined;
           if (song) resetPerSong(song);
@@ -282,7 +317,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           return;
         }
         // Let nextSong see how far the outgoing song got (skip / listen-through signals).
-        if (s.playlist[s.currentSongIndex]?.id === e.previousSongId) {
+        if (e.reason !== 'error' && s.playlist[s.currentSongIndex]?.id === e.previousSongId) {
           s.setCurrentTime(e.previousPositionSec);
           s.setDuration(e.previousDurationSec);
         }
@@ -359,14 +394,17 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         else nativeLog('warn', 'recovery', attrs);
       }),
       NativeAudio.addListener('diagnostic', (d) => {
-        const attrs = { positionSec: Math.round(d.positionSec ?? 0) };
+        const attrs = { positionSec: Math.round(d.positionSec ?? 0), songId: d.songId || undefined };
         if (isProblemDiagnostic(d.message)) nativeProblem(d.message, attrs);
         else nativeLog('info', d.message, attrs);
       }),
     ];
 
+    const removeTripwire = watchWebAudio();
+
     return () => {
       disposed = true;
+      removeTripwire();
       unsubscribe();
       handles.forEach((h) => void h.then((x) => x.remove()));
     };

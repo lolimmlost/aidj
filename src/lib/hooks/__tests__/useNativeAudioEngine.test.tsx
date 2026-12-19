@@ -86,7 +86,7 @@ const navidrome = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/services/navidrome', () => navidrome);
 
-import { useNativeAudioEngine, upcomingForNative } from '../useNativeAudioEngine';
+import { useNativeAudioEngine, upcomingForNative, watchWebAudio } from '../useNativeAudioEngine';
 
 const song = (id: string, duration = 200) => ({ id, url: `/api/navidrome/stream/${id}`, title: `T${id}`, artist: 'A', duration });
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
@@ -246,6 +246,18 @@ describe('useNativeAudioEngine', () => {
     expect(plays).toEqual(['a', 'b']); // store moved to b, so native is told to play b
   });
 
+  it('moves on after a song native skipped as unplayable, without scrobbling or a skip signal', async () => {
+    const { opts } = setup();
+    await flush();
+    act(() => store.set({ isPlaying: true }));
+    tick('a', 1);
+    act(() => native.emit('trackChanged', { songId: 'b', previousSongId: 'a', previousPositionSec: 1, previousDurationSec: 200, reason: 'error' }));
+    expect(store.get().currentSongIndex).toBe(1);
+    expect(navidrome.scrobbleSong).not.toHaveBeenCalled();
+    expect(opts.recordListeningHistory).not.toHaveBeenCalled();
+    expect(native.calls.filter((c) => c.name === 'play')).toHaveLength(1); // native already plays b
+  });
+
   it('handles a native repeat-one restart without advancing', async () => {
     store.set({ repeatMode: 'one' });
     const { opts } = setup();
@@ -331,5 +343,28 @@ describe('upcomingForNative', () => {
   it('is empty with nothing playing or a single song', () => {
     expect(upcomingForNative(pl, -1, 'all')).toEqual([]);
     expect(upcomingForNative([song('a')], 0, 'all')).toEqual([]);
+  });
+});
+
+describe('watchWebAudio', () => {
+  it('reports web audio starting in native mode, and restores AudioContext on cleanup', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    class FakeCtx { state = 'suspended'; }
+    const original = window.AudioContext;
+    window.AudioContext = FakeCtx as unknown as typeof AudioContext;
+    const stop = watchWebAudio();
+    const ctx = new window.AudioContext();
+    expect(ctx).toBeInstanceOf(FakeCtx);
+    const audio = document.createElement('audio');
+    document.body.appendChild(audio);
+    audio.dispatchEvent(new Event('play'));
+    const messages = warn.mock.calls.map((c) => String(c[0]));
+    expect(messages).toContain('[NATIVE] AudioContext created in native mode');
+    expect(messages).toContain('[NATIVE] web media element played in native mode');
+    stop();
+    expect(window.AudioContext).toBe(FakeCtx);
+    window.AudioContext = original;
+    audio.remove();
+    warn.mockRestore();
   });
 });
