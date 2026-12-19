@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Capacitor
 import AVFoundation
 import MediaPlayer
@@ -30,6 +31,16 @@ import Network
  *    transport change, so the lock screen shows the right button/scrubber.
  *  - Pause during a crossfade finishes the fade (promotes the incoming deck)
  *    instead of letting the fade timer keep running against paused players.
+ *
+ * Rev 4 (from the first Sentry logs of a real session):
+ *  - an interruption that ends without .shouldResume now tells JS it paused
+ *    (the UI showed "playing" over silence); a brief one (< 3 s, app in the
+ *    foreground, no other audio playing) resumes instead;
+ *  - one failing item is handled once (AVPlayer re-posts the same failure);
+ *  - a track that still fails after the retry budget (or fails for good) is
+ *    skipped natively to the next queued track (trackChanged reason "error"),
+ *    so a bad file can't stop a locked session;
+ *  - diagnostics carry the song id and AVPlayer's HTTP error log.
  *
  * Rev 3: native owns track transitions. iOS suspends the WKWebView's JS while
  * the phone is locked, so a JS-driven crossfade never fires there. The web app
@@ -65,6 +76,11 @@ public class NativeAudioPlugin: CAPPlugin {
     /// The user's intent. Only play/resume/pause/interruption-ended-without-resume change it.
     private var wantsToPlay = false
     private var isInterrupted = false
+    private var interruptedAt: Date?
+    /// Items whose failure was already handled (AVPlayer can post one failure many times).
+    private var failedItems = Set<ObjectIdentifier>()
+    /// Interruptions shorter than this, in the foreground with no other audio, resume anyway.
+    private let briefInterruptionSec: TimeInterval = 3
     /// The active item played to its end and nothing replaced it yet.
     private var reachedEnd = false
     private var pausedAt: Date?
@@ -296,6 +312,9 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private func load(url: URL, on deck: AVPlayer, songId: String?, at position: Double?) {
         let item = AVPlayerItem(url: url)
+        // A new item can reuse a freed one's address: forget any failure recorded under it.
+        if failedItems.count > 64 { failedItems.removeAll() }
+        failedItems.remove(ObjectIdentifier(item))
         deck.replaceCurrentItem(with: item)
         if deck === activeDeck { reachedEnd = false }
         observe(item: item, on: deck, songId: songId)
@@ -338,9 +357,10 @@ public class NativeAudioPlugin: CAPPlugin {
             }
             if deck === activeDeck { refreshNowPlaying() }
         case .failed:
-            guard deck === activeDeck, item === activeDeck.currentItem else { return }
+            guard deck === activeDeck, item === activeDeck.currentItem,
+                  failedItems.insert(ObjectIdentifier(item)).inserted else { return }
             let err = item.error as NSError?
-            diag("item failed: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")")
+            diag("item failed: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")\(Self.errorLogSummary(item))")
             scheduleRecovery(reason: "item failed", transient: Self.isTransient(err))
         default:
             break
@@ -375,11 +395,13 @@ public class NativeAudioPlugin: CAPPlugin {
             return
         }
         guard transient else {
+            if skipFailedTrack(why: "\(reason), non-transient") { return }
             diag("recovery skipped (\(reason)): non-transient error")
             emitStateIfChanged(force: true)
             return
         }
         guard retriesLeft > 0 else {
+            if networkUp, skipFailedTrack(why: "\(reason), retries spent") { return }
             diag("recovery skipped (\(reason)): retry budget spent; will retry when network returns or on play")
             emitStateIfChanged(force: true)
             return
@@ -417,9 +439,10 @@ public class NativeAudioPlugin: CAPPlugin {
 
     @objc private func onItemFailedToEnd(_ n: Notification) {
         DispatchQueue.main.async {
-            guard let item = n.object as? AVPlayerItem, item === self.activeDeck.currentItem else { return }
+            guard let item = n.object as? AVPlayerItem, item === self.activeDeck.currentItem,
+                  self.failedItems.insert(ObjectIdentifier(item)).inserted else { return }
             let err = n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
-            self.diag("failed to play to end: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")")
+            self.diag("failed to play to end: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")\(Self.errorLogSummary(item))")
             self.scheduleRecovery(reason: "failed to play to end", transient: Self.isTransient(err))
         }
     }
@@ -565,9 +588,26 @@ public class NativeAudioPlugin: CAPPlugin {
             emitTrackChanged(to: songId ?? "", from: songId ?? "", position: dur, duration: dur, reason: "repeat")
             return true
         }
+        return advanceToQueued(reason: "ended", from: songId, position: dur, duration: dur)
+    }
+
+    /// The active track can't be played: move on to the next queued one.
+    private func skipFailedTrack(why: String) -> Bool {
+        let from = currentSongId
+        let pos = currentPosition()
+        let dur = currentDuration() ?? currentMeta.durationSec ?? 0
+        guard advanceToQueued(reason: "error", from: from, position: pos, duration: dur) else { return false }
+        diag("skipped unplayable track \(from ?? "?") (\(why))")
+        return true
+    }
+
+    /// Cut to the next queued track on the active deck.
+    private func advanceToQueued(reason: String, from songId: String?, position: Double, duration: Double) -> Bool {
         guard wantsToPlay, let next = upcoming.first else { return false }
+        cancelFade(promoteIncoming: true)
+        retryWork?.cancel()
         upcoming.removeFirst()
-        diag("track ended → \(next.id)")
+        diag("\(reason) → \(next.id)")
         currentSongId = next.id
         currentMeta = (next.title, next.artist, next.album, next.durationSec)
         retriesLeft = retryBudget
@@ -579,8 +619,15 @@ public class NativeAudioPlugin: CAPPlugin {
         armStuckTimer()
         refreshNowPlaying()
         emitStateIfChanged(force: true)
-        emitTrackChanged(to: next.id, from: songId ?? "", position: dur, duration: dur, reason: "ended")
+        emitTrackChanged(to: next.id, from: songId ?? "", position: position, duration: duration, reason: reason)
         return true
+    }
+
+    /// AVPlayer's last access-error entry (HTTP status, host), for diagnostics.
+    private static func errorLogSummary(_ item: AVPlayerItem) -> String {
+        guard let e = item.errorLog()?.events.last else { return "" }
+        let host = e.uri.flatMap { URL(string: $0)?.host } ?? "?"
+        return " [http=\(e.errorStatusCode) \(e.errorDomain) \(e.errorComment ?? "") host=\(host)]"
     }
 
     private func emitTrackChanged(to: String, from: String, position: Double, duration: Double, reason: String) {
@@ -612,8 +659,10 @@ public class NativeAudioPlugin: CAPPlugin {
             case .began:
                 // .appWasSuspended = a stale notice delivered on wake; the session
                 // was taken while we slept. Still mark it so the next play reactivates.
-                self.diag("interruption began (reason=\(reasonRaw.map(String.init) ?? "-"))")
+                let session = AVAudioSession.sharedInstance()
+                self.diag("interruption began (reason=\(reasonRaw.map(String.init) ?? "-") otherAudio=\(session.isOtherAudioPlaying) app=\(Self.appStateName()))")
                 self.isInterrupted = true
+                self.interruptedAt = Date()
                 self.cancelFade(promoteIncoming: true)
                 self.stuckTimer?.invalidate()
                 self.retryWork?.cancel()
@@ -622,16 +671,24 @@ public class NativeAudioPlugin: CAPPlugin {
                 self.emitStateIfChanged(force: true)
             case .ended:
                 let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optsRaw).contains(.shouldResume)
-                self.diag("interruption ended shouldResume=\(shouldResume) wantsToPlay=\(self.wantsToPlay)")
+                let lasted = self.interruptedAt.map { Date().timeIntervalSince($0) } ?? .infinity
+                let otherAudio = AVAudioSession.sharedInstance().isOtherAudioPlaying
+                let brief = lasted < self.briefInterruptionSec && !otherAudio
+                    && UIApplication.shared.applicationState == .active
+                self.diag(String(format: "interruption ended shouldResume=%@ lasted=%.1fs otherAudio=%@ app=%@ wantsToPlay=%@",
+                                 "\(shouldResume)", lasted, "\(otherAudio)", Self.appStateName(), "\(self.wantsToPlay)"))
                 self.isInterrupted = false
-                if shouldResume && self.wantsToPlay {
-                    self.userPlay("interruption ended")
-                } else {
-                    // The user resolved it in a way that should not restart music.
+                self.interruptedAt = nil
+                if self.wantsToPlay && (shouldResume || brief) {
+                    self.userPlay(shouldResume ? "interruption ended" : "brief interruption ended")
+                } else if self.wantsToPlay {
+                    // Stay paused, and tell JS so the UI doesn't show "playing" over silence.
                     self.wantsToPlay = false
                     self.activeDeck.pause()
+                    self.pausedAt = Date()
                     self.refreshNowPlaying()
                     self.emitStateIfChanged(force: true)
+                    self.emitRemote("pause")
                 }
             @unknown default:
                 break
@@ -823,6 +880,16 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private func diag(_ message: String) {
         NSLog("[NativeAudio] %@", message)
-        notifyListeners("diagnostic", data: ["message": message, "positionSec": currentPosition()])
+        notifyListeners("diagnostic", data: ["message": message, "positionSec": currentPosition(),
+                                             "songId": currentSongId ?? ""])
+    }
+
+    private static func appStateName() -> String {
+        switch UIApplication.shared.applicationState {
+        case .active: return "active"
+        case .inactive: return "inactive"
+        case .background: return "background"
+        @unknown default: return "?"
+        }
     }
 }
