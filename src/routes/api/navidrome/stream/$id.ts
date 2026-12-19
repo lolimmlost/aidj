@@ -141,6 +141,13 @@ export const Route = createFileRoute("/api/navidrome/stream/$id")({
           // Ignore text extraction error for binary responses
         }
         console.error('Navidrome stream failed:', response.status, contentType, errorText);
+        // Subsonic errors come as <error code="70" message="..."/>; never log the URL.
+        const subsonicError = /<error[^>]*code="(\d+)"[^>]*message="([^"]*)"/.exec(errorText);
+        logNativeStream(request, songId, {
+          failed: true,
+          subsonicCode: subsonicError ? Number(subsonicError[1]) : null,
+          subsonicMessage: subsonicError ? subsonicError[2].slice(0, 160) : errorText.slice(0, 160),
+        });
         return new Response(`Stream failed: ${response.status} - ${errorText}`, {
           status: response.ok ? 502 : response.status,
           headers: { 'Content-Type': 'text/plain' }
