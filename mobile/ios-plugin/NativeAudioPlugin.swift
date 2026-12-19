@@ -6,7 +6,7 @@ import MediaPlayer
 import Network
 
 /**
- * NativeAudioPlugin — SPIKE draft, rev 3 (native queue auto-advance).
+ * NativeAudioPlugin — rev 4 (native queue auto-advance + fixes from Sentry logs).
  *
  * The native half of src/lib/mobile/native-audio.ts. Owns real sample playback
  * with AVAudioSession(.playback) so audio keeps running when the screen locks /

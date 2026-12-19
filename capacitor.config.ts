@@ -10,7 +10,7 @@ interface CapacitorConfig {
 }
 
 /**
- * Capacitor config for the AIDJ native-shell SPIKE.
+ * Capacitor config for the AIDJ iOS shell (TestFlight proof of concept).
  *
  * Strategy: this is NOT a bundled offline app. AIDJ is a TanStack Start SSR
  * app with server API routes, better-auth cookies, a WebSocket sync channel,

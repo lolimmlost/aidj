@@ -195,7 +195,9 @@ describe('useNativeAudioEngine', () => {
     act(() => store.set({ repeatMode: 'all', currentSongIndex: 2 }));
     const q2 = native.calls.filter((c) => c.name === 'setQueue').at(-1)?.arg as { tracks: Array<{ id: string }>; currentSongId: string };
     expect(q2.currentSongId).toBe('c');
-    expect(q2.tracks.map((t) => t.id)).toEqual(['a', 'b']); // wraps on repeat-all
+    // Wraps on repeat-all, and keeps cycling so a locked session doesn't stop after one lap.
+    expect(q2.tracks.map((t) => t.id).slice(0, 5)).toEqual(['a', 'b', 'c', 'a', 'b']);
+    expect(q2.tracks).toHaveLength(NATIVE_QUEUE_LENGTH);
   });
 
   it('does not push an unchanged queue twice', async () => {
@@ -369,11 +371,19 @@ describe('upcomingForNative', () => {
   it('stops at the end without repeat-all', () => {
     expect(ids(upcomingForNative(pl, 3, 'off'))).toEqual([]);
   });
-  it('wraps around on repeat-all, never including the current song', () => {
-    expect(ids(upcomingForNative(pl, 2, 'all'))).toEqual(['d', 'a', 'b']);
+  it('wraps around on repeat-all', () => {
+    expect(ids(upcomingForNative(pl, 2, 'all', 3))).toEqual(['d', 'a', 'b']);
+  });
+  it('keeps cycling a short repeat-all playlist so a locked session does not stop after one lap', () => {
+    expect(ids(upcomingForNative(pl, 2, 'all', 9))).toEqual(['d', 'a', 'b', 'c', 'd', 'a', 'b', 'c', 'd']);
+    expect(upcomingForNative(pl, 0, 'all')).toHaveLength(NATIVE_QUEUE_LENGTH);
   });
   it('caps the length', () => {
     expect(ids(upcomingForNative(pl, 0, 'all', 2))).toEqual(['b', 'c']);
+    expect(ids(upcomingForNative(pl, 0, 'off', 2))).toEqual(['b', 'c']);
+  });
+  it('never repeats on repeat-one or off (native handles repeat-one itself)', () => {
+    expect(ids(upcomingForNative(pl, 1, 'one'))).toEqual(['c', 'd']);
   });
   it('is empty with nothing playing or a single song', () => {
     expect(upcomingForNative(pl, -1, 'all')).toEqual([]);

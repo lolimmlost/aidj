@@ -79,24 +79,25 @@ export function toNativeTrack(song: Song, origin = window.location.origin): Nati
   };
 }
 
-/** The songs after the current one, in play order (wrapping on repeat-all). */
+/**
+ * The songs after the current one, in play order.
+ *
+ * On repeat-all the list keeps cycling through the whole playlist (the current
+ * song included on later laps) up to `max`: JS is suspended while the phone is
+ * locked, so a queue that stopped after one lap would end a locked repeat-all
+ * session of a short playlist after one pass. Native drops what it already
+ * played by the first match of its current song id, so repeats are safe.
+ */
 export function upcomingForNative(
   playlist: Song[],
   currentIndex: number,
   repeatMode: 'off' | 'all' | 'one',
   max = NATIVE_QUEUE_LENGTH,
 ): Song[] {
-  if (currentIndex < 0 || playlist.length < 2) return [];
+  if (currentIndex < 0 || currentIndex >= playlist.length || playlist.length < 2) return [];
+  if (repeatMode !== 'all') return playlist.slice(currentIndex + 1, currentIndex + 1 + max);
   const out: Song[] = [];
-  for (let i = currentIndex + 1; out.length < max; i++) {
-    if (i >= playlist.length) {
-      if (repeatMode !== 'all') break;
-      i = 0;
-      if (i === currentIndex) break;
-    }
-    if (i === currentIndex) break;
-    out.push(playlist[i]);
-  }
+  for (let i = 1; out.length < max; i++) out.push(playlist[(currentIndex + i) % playlist.length]);
   return out;
 }
 
