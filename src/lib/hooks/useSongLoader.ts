@@ -31,6 +31,8 @@ export interface UseSongLoaderOptions {
   setIsLoading: (v: boolean) => void;
   setCurrentTime: (t: number) => void;
   clearCrossfade: () => void;
+  /** false = this engine is off (the iOS native player owns playback). Default true. */
+  enabled?: boolean;
 }
 
 /**
@@ -69,6 +71,7 @@ export function useSongLoader({
   setIsLoading,
   setCurrentTime,
   clearCrossfade,
+  enabled = true,
 }: UseSongLoaderOptions): void {
   // Track consecutive load timeouts separately from hard errors. Timeouts
   // usually mean the library/network is slow, not that songs are unavailable —
@@ -76,6 +79,7 @@ export function useSongLoader({
   const consecutiveTimeoutsRef = useRef(0);
 
   useEffect(() => {
+    if (!enabled) return;
     if (playlist.length > 0 && currentSongIndex >= 0 && currentSongIndex < playlist.length) {
       const song = playlist[currentSongIndex] as Song;
       const audio = getActiveDeck();
@@ -395,6 +399,6 @@ export function useSongLoader({
         };
       }
     }
-  }, [currentSongIndex, playlist, loadSong, getActiveDeck, setIsPlaying, setCurrentTime, clearCrossfade, crossfadeInProgressRef, crossfadeJustCompletedRef, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef, playbackSnapshotRef, hasScrobbledRef, scrobbleThresholdReachedRef, canPlayHandlerRef, errorHandlerRef, ensureGraphInitializedRef, consecutiveFailuresRef, setIsLoading]);
+  }, [enabled, currentSongIndex, playlist, loadSong, getActiveDeck, setIsPlaying, setCurrentTime, clearCrossfade, crossfadeInProgressRef, crossfadeJustCompletedRef, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef, playbackSnapshotRef, hasScrobbledRef, scrobbleThresholdReachedRef, canPlayHandlerRef, errorHandlerRef, ensureGraphInitializedRef, consecutiveFailuresRef, setIsLoading]);
 
 }

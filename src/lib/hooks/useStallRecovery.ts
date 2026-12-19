@@ -8,6 +8,8 @@ export interface UseStallRecoveryOptions {
   crossfadeInProgressRef: React.RefObject<boolean>;
   onMaxAttemptsReached: () => void;
   resumeContext: () => Promise<boolean>;
+  /** false = this engine is off (the iOS native player owns playback). Default true. */
+  enabled?: boolean;
 }
 
 export interface UseStallRecoveryReturn {
@@ -32,6 +34,7 @@ export function useStallRecovery({
   crossfadeInProgressRef,
   onMaxAttemptsReached,
   resumeContext,
+  enabled = true,
 }: UseStallRecoveryOptions): UseStallRecoveryReturn {
   // Recovery state refs
   const recoveryAttemptRef = useRef<number>(0);
@@ -181,6 +184,7 @@ export function useStallRecovery({
 
   // Stall watchdog effect - monitors playback progress
   useEffect(() => {
+    if (!enabled) return;
     const STALL_THRESHOLD_MS = 5000; // 5 seconds no progress = stall
     const CHECK_INTERVAL_MS = 2000;  // Check every 2 seconds
     const MIN_PROGRESS_DELTA = 0.5;  // Minimum progress to consider "advancing"
@@ -276,7 +280,7 @@ export function useStallRecovery({
         console.log('🐕 [WATCHDOG] Stopped stall watchdog');
       }
     };
-  }, [isPlaying, getActiveDeck, crossfadeInProgressRef, attemptStallRecovery, isPastStall]);
+  }, [enabled, isPlaying, getActiveDeck, crossfadeInProgressRef, attemptStallRecovery, isPastStall]);
 
   return {
     recoveryAttemptRef,

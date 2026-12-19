@@ -185,8 +185,11 @@ function RootComponent() {
                        currentPath.startsWith('/tasks');
 
   // Routes that should NOT have the new layout (landing, auth pages)
+  // /debug/* is a bare test bench: no nav and no PlayerBar, so the web
+  // player's <audio> decks / AudioContext never mount there.
   const isAuthPage = currentPath.startsWith('/login') ||
                      currentPath.startsWith('/signup') ||
+                     currentPath.startsWith('/debug') ||
                      currentPath === '/';
 
   return (

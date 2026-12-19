@@ -19,6 +19,8 @@ export interface UsePlaybackStateSyncOptions {
   currentSongIdRef: React.RefObject<string | null>;
   /** True while a crossfade runs: the outgoing deck may end before the crossfade completes. */
   crossfadeInProgressRef?: { readonly current: boolean };
+  /** false = this engine is off (the iOS native player owns playback). Default true. */
+  enabled?: boolean;
 }
 
 /**
@@ -59,11 +61,13 @@ export function usePlaybackStateSync({
   setActiveDeck,
   currentSongIdRef,
   crossfadeInProgressRef,
+  enabled = true,
 }: UsePlaybackStateSyncOptions): void {
   const { setIsPlaying } = useAudioStore();
 
   // Handle play/pause state changes
   useEffect(() => {
+    if (!enabled) return;
     const deckA = deckARef.current;
     const deckB = deckBRef.current;
     if (!deckA || !deckB) return;
@@ -216,10 +220,11 @@ export function usePlaybackStateSync({
         }
       });
     }
-  }, [isPlaying, setIsPlaying, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, setActiveDeck]);
+  }, [enabled, isPlaying, setIsPlaying, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, setActiveDeck]);
 
   // Visibility change recovery
   useEffect(() => {
+    if (!enabled) return;
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return;
 
@@ -364,12 +369,13 @@ export function usePlaybackStateSync({
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [setIsPlaying, attemptStallRecovery, checkAndResumeAudioContext, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef]);
+  }, [enabled, setIsPlaying, attemptStallRecovery, checkAndResumeAudioContext, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef]);
 
   // Playback state preservation (beforeunload, pagehide, visibility hidden)
   // Uses a flag to prevent triple-save on iOS (visibilitychange + pagehide + beforeunload
   // can all fire in quick succession; the 2nd/3rd call may read a destroyed audio element).
   useEffect(() => {
+    if (!enabled) return;
     let savedThisUnload = false;
 
     const savePlaybackState = () => {
@@ -423,10 +429,11 @@ export function usePlaybackStateSync({
       window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [getActiveDeck, lastProgressValueRef]);
+  }, [enabled, getActiveDeck, lastProgressValueRef]);
 
   // Playback recovery on mount
   useEffect(() => {
+    if (!enabled) return;
     const state = useAudioStore.getState();
     // Skip if rehydration recovery path is active (Change 4 in PlayerBar handles
     // seeking + resume atomically via canplay listener — early play here would
@@ -441,5 +448,5 @@ export function usePlaybackStateSync({
       setIsPlaying(true);
       useAudioStore.setState({ pendingPlaybackResume: false });
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, ]); // eslint-disable-line react-hooks/exhaustive-deps
 }

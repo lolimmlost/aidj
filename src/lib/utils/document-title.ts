@@ -58,6 +58,7 @@ const ROUTE_TITLES: ReadonlyArray<[RegExp, string]> = [
   [/^\/reset-password/, 'Reset password'],
   [/^\/two-factor/, 'Two-step verification'],
   [/^\/invite/, 'Invite'],
+  [/^\/debug\/native-audio/, 'Native Audio Debug'],
 ];
 
 /** Page label for a pathname, or null for the landing page / unknown routes. */
