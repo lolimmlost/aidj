@@ -4,6 +4,7 @@ import { useAudioStore } from '@/lib/stores/audio';
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
 import { NativeAudio, isNativeAudioAvailable, type NativeTrack } from '@/lib/mobile/native-audio';
+import { nativeLog, nativeProblem, isProblemDiagnostic, tagNativeSession } from '@/lib/mobile/native-telemetry';
 import type { Song } from './useDualDeckAudio';
 
 /**
@@ -56,7 +57,8 @@ export interface UseNativeAudioEngineOptions {
 /** How many upcoming songs native holds, so a long locked session keeps going. */
 export const NATIVE_QUEUE_LENGTH = 8;
 
-const log = (...args: unknown[]) => console.log('[NATIVE]', ...args);
+/** Gap between position ticks that means JS was suspended (phone locked, app in background). */
+export const JS_SUSPENDED_GAP_MS = 15_000;
 
 export function toNativeTrack(song: Song, origin = window.location.origin): NativeTrack {
   const url = /^https?:\/\//.test(song.url) ? song.url : `${origin}${song.url}`;
@@ -106,6 +108,8 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
   const pendingSeekRef = useRef<{ songId: string; sec: number } | null>(null);
   /** Last queue pushed to native, to skip identical pushes. */
   const lastQueueKeyRef = useRef('');
+  /** Wall-clock time of the last position tick, to spot JS suspensions. */
+  const lastTickAtRef = useRef(0);
 
   useEffect(() => {
     if (!enabled) return;
@@ -135,7 +139,9 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         currentSongId: current?.id ?? null,
         crossfadeSec: s.crossfadeDuration,
         repeatMode: s.repeatMode,
-      }).catch((e) => console.error('[NATIVE] setQueue failed', e));
+      })
+        .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, crossfadeSec: s.crossfadeDuration, repeat: s.repeatMode }))
+        .catch((e) => nativeProblem('setQueue failed', { current: current?.id }, e));
     };
 
     const startSong = (song: Song, atSec: number) => {
@@ -147,9 +153,9 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       store.setDuration(song.duration || 0);
       resetPerSong(song);
       optsRef.current.setIsLoading(true);
-      log('play', song.id, song.title || song.name, atSec > 0.5 ? `from ${atSec.toFixed(1)}s` : '');
+      nativeLog('info', 'play', { songId: song.id, title: song.title || song.name, fromSec: atSec > 0.5 ? Math.round(atSec) : 0 });
       void NativeAudio.play(toNativeTrack(song)).catch((e) => {
-        console.error('[NATIVE] play failed', e);
+        nativeProblem('play failed', { songId: song.id }, e);
         optsRef.current.setIsLoading(false);
       });
     };
@@ -183,11 +189,11 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
 
       if (s.isPlaying && !wantsRef.current) {
         wantsRef.current = true;
-        log('resume');
+        nativeLog('info', 'resume', { songId: song.id });
         void NativeAudio.resume();
       } else if (!s.isPlaying && wantsRef.current) {
         wantsRef.current = false;
-        log('pause');
+        nativeLog('info', 'pause', { songId: song.id });
         void NativeAudio.pause();
       }
     };
@@ -208,10 +214,11 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
     void NativeAudio.prepare().then(() => {
       if (disposed) return;
       ready = true;
-      log('prepared');
+      tagNativeSession();
+      nativeLog('info', 'prepared');
       sync();
       pushQueue();
-    }).catch((e) => console.error('[NATIVE] prepare failed', e));
+    }).catch((e) => nativeProblem('prepare failed', {}, e));
 
     const unsubscribe = useAudioStore.subscribe((s, prev) => {
       const songChanged = s.playlist[s.currentSongIndex]?.id !== prev.playlist[prev.currentSongIndex]?.id;
@@ -228,6 +235,12 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         const s = useAudioStore.getState();
         const song = s.playlist[s.currentSongIndex] as Song | undefined;
         if (!song || p.songId !== song.id || loadedIdRef.current !== song.id) return;
+
+        const now = Date.now();
+        if (lastTickAtRef.current && now - lastTickAtRef.current > JS_SUSPENDED_GAP_MS) {
+          nativeLog('info', 'js resumed', { gapSec: Math.round((now - lastTickAtRef.current) / 1000), songId: p.songId, positionSec: Math.round(p.positionSec) });
+        }
+        lastTickAtRef.current = now;
 
         const pending = pendingSeekRef.current;
         if (pending && pending.songId === song.id) {
@@ -259,7 +272,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       // Native moved on by itself (possibly minutes ago, while JS was suspended).
       NativeAudio.addListener('trackChanged', (e) => {
         const o = optsRef.current;
-        log('trackChanged', e.reason, e.previousSongId, '→', e.songId);
+        nativeLog('info', 'trackChanged', { reason: e.reason, from: e.previousSongId, to: e.songId, atSec: Math.round(e.previousPositionSec), ofSec: Math.round(e.previousDurationSec) });
         recordPlay(e.previousSongId, e.previousPositionSec, e.previousDurationSec);
         const s = useAudioStore.getState();
         if (e.reason === 'repeat') {
@@ -303,7 +316,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         const s = useAudioStore.getState();
         const song = s.playlist[s.currentSongIndex] as Song | undefined;
         if (!song || e.songId !== song.id) return;
-        log('trackEnded (queue empty)', e.songId);
+        nativeLog('warn', 'native queue ran out', { songId: e.songId, index: s.currentSongIndex, playlist: s.playlist.length });
         const snap = o.playbackSnapshotRef.current;
         if (!o.hasScrobbledRef.current) {
           o.hasScrobbledRef.current = true;
@@ -315,7 +328,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       NativeAudio.addListener('remoteCommand', (c) => {
         const o = optsRef.current;
         const s = useAudioStore.getState();
-        log('remote', c.command);
+        nativeLog('info', 'remote', { command: c.command });
         switch (c.command) {
           case 'play':
             wantsRef.current = true; // native already resumed
@@ -338,10 +351,18 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       }),
 
       NativeAudio.addListener('audioStateChange', (st) => {
-        log('state', st.audioState, st.playerState, `audible=${st.isAudible}`);
+        nativeLog('info', 'state', { audioState: st.audioState, playerState: st.playerState, audible: st.isAudible });
       }),
-      NativeAudio.addListener('recovery', (r) => log('recovery', r.reason, `at ${r.positionSec.toFixed(1)}s`, `left ${r.retriesLeft}`)),
-      NativeAudio.addListener('diagnostic', (d) => log('diag', d.message)),
+      NativeAudio.addListener('recovery', (r) => {
+        const attrs = { reason: r.reason, positionSec: Math.round(r.positionSec), retriesLeft: r.retriesLeft };
+        if (r.retriesLeft <= 0) nativeProblem(`recovery: last retry (${r.reason})`, attrs);
+        else nativeLog('warn', 'recovery', attrs);
+      }),
+      NativeAudio.addListener('diagnostic', (d) => {
+        const attrs = { positionSec: Math.round(d.positionSec ?? 0) };
+        if (isProblemDiagnostic(d.message)) nativeProblem(d.message, attrs);
+        else nativeLog('info', d.message, attrs);
+      }),
     ];
 
     return () => {
