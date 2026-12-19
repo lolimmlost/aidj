@@ -35,6 +35,15 @@ server; a standalone build is tracked in #553 and #558.
   advances, repeats and skips unplayable songs by itself, and reports each
   switch with `trackChanged`; the hook replays those into the store, scrobbles
   and listening history whenever JS runs again.
+- **The lock screen works while JS sleeps.** Next and Back on the lock screen,
+  in Control Center and on headphones move through native's queue (and the
+  songs before the current one, also sent by `setQueue`), reported as
+  `trackChanged` `skip` / `previous`. Back past the first 3 seconds restarts
+  the song. While a house speaker or another device plays, `setQueue` says
+  `remoteSkips: 'js'` and they go to JS as before. Like (`likeCommand`) is kept
+  in step with the starred state (`liked` on queued tracks,
+  `setNowPlayingLiked`); a tap is queued in native with its song id, sent as
+  `remoteLike`, and acked with `ackRemoteLikes` (#577, #617).
 - **Native reports back** with `positionChange` (about once a second),
   `audioStateChange` (transitions only), `trackEnded` (the native queue ran
   out), `remoteCommand` (lock screen and headset), `recovery` and `diagnostic`.
