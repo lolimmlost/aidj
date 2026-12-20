@@ -765,7 +765,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   // lock-screen Like (#617) can star the song it was tapped for, which may no
   // longer be the current one.
   type LikeTarget = { id: string; artist?: string; title?: string; name?: string };
-  const { mutate: likeMutate, isPending: isLikePending } = useMutation({
+  const { mutate: likeMutate, mutateAsync: likeMutateAsync, isPending: isLikePending } = useMutation({
     mutationFn: async ({ song, liked }: { song: LikeTarget; liked: boolean }) => {
       setAIUserActionInProgress(true);
 
@@ -837,12 +837,13 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
   // Like / Unlike from the iPhone lock screen (#617): same path as the heart,
   // for the song it was tapped for (possibly minutes ago, while JS was paused).
+  // Resolves once saved, so native keeps the tap (and it is retried) until then.
   const handleRemoteLike = useCallback((song: { id: string; title: string; artist: string }, liked: boolean) => {
     if (song.id === currentSong?.id) {
       setLikeEffectState((prev) => ({ kind: liked ? 'like' : 'unlike', key: (prev?.key ?? 0) + 1, songId: song.id }));
     }
-    likeMutate({ song, liked });
-  }, [currentSong?.id, likeMutate]);
+    return likeMutateAsync({ song, liked });
+  }, [currentSong?.id, likeMutateAsync]);
 
   // Listen for cross-device feedback updates (likes from other devices)
   useEffect(() => {

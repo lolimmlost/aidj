@@ -43,7 +43,7 @@ export interface NativeTrack {
 
 /** A Like / Unlike tapped on the lock screen, for the song that was playing then (#617). */
 export interface NativeRemoteLike {
-  /** Increases with every tap; ack with ackRemoteLikes({ upToSeq }). */
+  /** Increases with every tap; ack with ackRemoteLikes({ seqs }) once saved. */
   seq: number;
   songId: string;
   liked: boolean;
@@ -123,8 +123,8 @@ export interface NativeAudioPlugin {
   /** Tell native whether a song is starred (the playing one, or when its star changes). */
   setNowPlayingLiked(options: { songId: string; liked: boolean }): Promise<void>;
 
-  /** The web app applied the lock-screen likes up to and including `upToSeq`. */
-  ackRemoteLikes(options: { upToSeq: number }): Promise<void>;
+  /** The web app saved these lock-screen likes (or dropped them for a newer tap); native forgets them. */
+  ackRemoteLikes(options: { seqs: number[] }): Promise<void>;
 
   /** Position ticks (~1Hz) for the scrubber + MPNowPlayingInfo. */
   addListener(

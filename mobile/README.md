@@ -43,7 +43,9 @@ server; a standalone build is tracked in #553 and #558.
   `remoteSkips: 'js'` and they go to JS as before. Like (`likeCommand`) is kept
   in step with the starred state (`liked` on queued tracks,
   `setNowPlayingLiked`); a tap is queued in native with its song id, sent as
-  `remoteLike`, and acked with `ackRemoteLikes` (#577, #617).
+  `remoteLike`, and acked with `ackRemoteLikes` once the server saved it (a
+  failed save stays in native and is retried). Native only handles skips while
+  it plays the store's song (#577, #617).
 - **Native reports back** with `positionChange` (about once a second),
   `audioStateChange` (transitions only), `trackEnded` (the native queue ran
   out), `remoteCommand` (lock screen and headset), `recovery` and `diagnostic`.

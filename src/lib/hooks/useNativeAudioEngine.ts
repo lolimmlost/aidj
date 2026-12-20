@@ -67,8 +67,12 @@ export interface UseNativeAudioEngineOptions {
   remoteSkipsNative?: boolean;
   /** The playing song's starred state, once known, so the lock-screen Like matches the heart. */
   currentLike?: { songId: string; liked: boolean };
-  /** Like / Unlike tapped on the lock screen, for the song that was playing then (may not be the current one). */
-  onRemoteLike?: (song: { id: string; title: string; artist: string }, liked: boolean) => void;
+  /**
+   * Like / Unlike tapped on the lock screen, for the song that was playing then
+   * (may not be the current one). Resolve once the server saved it: native keeps
+   * the tap until then, and it is retried if this rejects.
+   */
+  onRemoteLike?: (song: { id: string; title: string; artist: string }, liked: boolean) => Promise<unknown> | void;
 }
 
 /**
@@ -189,8 +193,6 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
   const lastTickAtRef = useRef(0);
   /** Starred state by song id, for the lock-screen Like of queued songs (#617). */
   const likedRef = useRef(new Map<string, boolean>());
-  /** Highest lock-screen like seq applied, so a like delivered twice is applied once. */
-  const appliedLikeSeqRef = useRef(0);
   /** Set while the engine effect is running: re-push the queue / liked state from other effects. */
   const pushQueueRef = useRef<(() => void) | null>(null);
   const sendCurrentLikeRef = useRef<(() => void) | null>(null);
@@ -217,20 +219,27 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       return liked === undefined ? t : { ...t, liked };
     };
 
-    /** Look up the starred state of songs native holds but we don't know yet, then re-push. */
-    const likeLookups = new Set<string>();
+    /**
+     * Look up the starred state of songs native holds but we don't know yet, then
+     * re-push. A like changed elsewhere bumps the generation: answers to older
+     * lookups are dropped so they can't put back what the change replaced.
+     */
+    let likeGeneration = 0;
+    /** Song id → generation of its lookup in flight. */
+    const likeLookups = new Map<string, number>();
     const lookUpLiked = (ids: string[]) => {
-      const want = [...new Set(ids)].filter((id) => !likedRef.current.has(id) && !likeLookups.has(id));
+      const gen = likeGeneration;
+      const want = [...new Set(ids)].filter((id) => !likedRef.current.has(id) && likeLookups.get(id) !== gen);
       if (want.length === 0) return;
-      want.forEach((id) => likeLookups.add(id));
+      want.forEach((id) => likeLookups.set(id, gen));
       fetchLikedIds(want)
         .then((liked) => {
-          if (disposed) return;
+          if (disposed || gen !== likeGeneration) return;
           want.forEach((id) => { if (!likedRef.current.has(id)) likedRef.current.set(id, liked.has(id)); });
           pushQueue();
         })
         .catch((e) => nativeLog('warn', 'liked lookup failed', { count: want.length, error: String(e) }))
-        .finally(() => want.forEach((id) => likeLookups.delete(id)));
+        .finally(() => want.forEach((id) => { if (likeLookups.get(id) === gen) likeLookups.delete(id); }));
     };
 
     const pushQueue = () => {
@@ -239,7 +248,10 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const current = s.playlist[s.currentSongIndex] as Song | undefined;
       const tracks = upcomingForNative(s.playlist as Song[], s.currentSongIndex, s.repeatMode).map(nativeTrack);
       const previous = previousForNative(s.playlist as Song[], s.currentSongIndex).map(nativeTrack);
-      const remoteSkips = optsRef.current.remoteSkipsNative === false ? 'js' : 'native';
+      // Native skips only from the song the store plays: after a song is picked
+      // while paused, native still holds the old one until play is pressed.
+      const nativeHasCurrent = !!current && loadedIdRef.current === current.id;
+      const remoteSkips = optsRef.current.remoteSkipsNative !== false && nativeHasCurrent ? 'native' : 'js';
       const key = JSON.stringify([
         current?.id ?? null, s.crossfadeDuration, s.repeatMode, remoteSkips,
         tracks.map((t) => [t.id, t.liked]), previous.map((t) => [t.id, t.liked]),
@@ -271,19 +283,63 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
     };
     sendCurrentLikeRef.current = sendCurrentLike;
 
-    /** A Like tapped on the lock screen: star the song it was meant for, then ack it. */
+    /** Lock-screen like seqs taken (saving, saved or superseded), so a tap delivered twice is used once. */
+    const likeSeqsTaken = new Set<number>();
+    /** Newest tap taken per song: only that one is saved (like then unlike = unlike). */
+    const newestLikeSeq = new Map<string, number>();
+    /** Saves per song run one after another, so the server gets them in tap order. */
+    const likeChains = new Map<string, Promise<void>>();
+
+    const ackLikes = (seqs: number[]) => {
+      void NativeAudio.ackRemoteLikes({ seqs }).catch((e) => nativeProblem('ackRemoteLikes failed', { seqs: seqs.join(',') }, e));
+    };
+
+    /** A Like tapped on the lock screen: star the song it was meant for, then ack it once saved. */
     const applyRemoteLike = (l: NativeRemoteLike) => {
-      if (l.seq <= appliedLikeSeqRef.current) return;
-      appliedLikeSeqRef.current = l.seq;
+      if (likeSeqsTaken.has(l.seq)) return;
+      likeSeqsTaken.add(l.seq);
+      if (l.seq < (newestLikeSeq.get(l.songId) ?? 0)) {
+        ackLikes([l.seq]); // a newer tap for this song was already taken
+        return;
+      }
+      newestLikeSeq.set(l.songId, l.seq);
+      const before = likedRef.current.get(l.songId);
       likedRef.current.set(l.songId, l.liked);
+      pushQueue();
       const song = (useAudioStore.getState().playlist as Song[]).find((x) => x.id === l.songId);
       nativeLog('info', 'remote like', { songId: l.songId, liked: l.liked, seq: l.seq, inQueue: !!song });
-      optsRef.current.onRemoteLike?.(
-        { id: l.songId, title: song?.title || song?.name || l.title, artist: song?.artist || l.artist },
-        l.liked,
-      );
-      void NativeAudio.ackRemoteLikes({ upToSeq: l.seq }).catch((e) => nativeProblem('ackRemoteLikes failed', { seq: l.seq }, e));
-      pushQueue();
+      const run = (likeChains.get(l.songId) ?? Promise.resolve()).then(async () => {
+        if (newestLikeSeq.get(l.songId) !== l.seq) {
+          ackLikes([l.seq]); // superseded while waiting: only the final state is sent
+          return;
+        }
+        await optsRef.current.onRemoteLike?.(
+          { id: l.songId, title: song?.title || song?.name || l.title, artist: song?.artist || l.artist },
+          l.liked,
+        );
+        ackLikes([l.seq]);
+      }).catch((e) => {
+        // Not saved: native keeps the tap, and the next sweep tries it again.
+        likeSeqsTaken.delete(l.seq);
+        if (newestLikeSeq.get(l.songId) === l.seq) {
+          if (before === undefined) likedRef.current.delete(l.songId);
+          else likedRef.current.set(l.songId, before);
+          if (!disposed) pushQueue();
+        }
+        nativeProblem('remote like not saved', { songId: l.songId, seq: l.seq }, e);
+      });
+      likeChains.set(l.songId, run);
+    };
+
+    /** Apply the lock-screen likes native still holds (page reloaded, or an earlier save failed). */
+    const sweepPendingLikes = () => {
+      if (!ready) return;
+      void NativeAudio.getState()
+        .then((st) => {
+          if (disposed) return;
+          [...(st.pendingLikes ?? [])].sort((a, b) => a.seq - b.seq).forEach(applyRemoteLike);
+        })
+        .catch((e) => nativeProblem('getState failed', {}, e));
     };
 
     /** Ask AI DJ to keep enough songs ahead for a locked session (it rate-limits itself). */
@@ -321,6 +377,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         nativeProblem('play failed', { songId: song.id }, e);
         optsRef.current.setIsLoading(false);
       });
+      pushQueue(); // native now holds the store's song: it may handle lock-screen skips
     };
 
     /** Make native match the store. Called on every relevant store change. */
@@ -404,12 +461,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       pushQueue();
       sendCurrentLike();
       // Likes tapped while this page wasn't listening (e.g. the web view reloaded).
-      void NativeAudio.getState()
-        .then((st) => {
-          if (disposed) return;
-          [...(st.pendingLikes ?? [])].sort((a, b) => a.seq - b.seq).forEach(applyRemoteLike);
-        })
-        .catch((e) => nativeProblem('getState failed', {}, e));
+      sweepPendingLikes();
     }).catch((e) => nativeProblem('prepare failed', {}, e));
 
     const unsubscribe = useAudioStore.subscribe((s, prev) => {
@@ -495,8 +547,11 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           catchingUp = true;
           try {
             const st = useAudioStore.getState();
+            const wasPlaying = st.isPlaying;
             if (e.reason === 'previous') st.previousSong();
             else st.nextSong(e.reason === 'skip'); // a skip bypasses repeat-one, like the Next button
+            // nextSong starts playback when repeat-all wraps; a native skip made while paused stays paused.
+            if (userMove && useAudioStore.getState().isPlaying !== wasPlaying) useAudioStore.getState().setIsPlaying(wasPlaying);
             useAudioStore.getState().syncIndexToActiveSong(e.songId);
           } finally {
             catchingUp = false;
@@ -573,10 +628,16 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
 
     // A like changed somewhere else (another device): look the queued songs up again.
     const onFeedbackUpdate = () => {
+      likeGeneration++;
       likedRef.current.clear();
       pushQueue();
     };
     window.addEventListener('playback-feedback-update', onFeedbackUpdate);
+    // Retry lock-screen likes that couldn't be saved (e.g. no signal on unlock).
+    const onOnline = () => sweepPendingLikes();
+    const onVisible = () => { if (document.visibilityState === 'visible') sweepPendingLikes(); };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
 
     const removeTripwire = watchWebAudio();
     // Last chance before iOS suspends JS (lock / background): top up AI DJ.
@@ -588,6 +649,8 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       pushQueueRef.current = null;
       sendCurrentLikeRef.current = null;
       window.removeEventListener('playback-feedback-update', onFeedbackUpdate);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
       removeTripwire();
       document.removeEventListener('visibilitychange', onHidden);
       unsubscribe();

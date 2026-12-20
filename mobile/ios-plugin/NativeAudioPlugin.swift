@@ -62,8 +62,10 @@ import Network
  *  - Like: MPRemoteCommandCenter.likeCommand, kept active for starred songs
  *    (`liked` on queued tracks, setNowPlayingLiked). A tap is queued with the
  *    song id it was meant for and sent as `remoteLike`; JS acks it with
- *    ackRemoteLikes, and getState returns what is still unacked, so a like
- *    made while locked is applied to the right song when JS runs again.
+ *    ackRemoteLikes once the server saved it, and getState returns what is
+ *    still unacked, so a like made while locked is applied to the right song
+ *    when JS runs again (and retried if saving failed).
+ *  - Native skips only while it plays the song JS's queue follows.
  */
 @objc(NativeAudioPlugin)
 public class NativeAudioPlugin: CAPPlugin {
@@ -298,14 +300,25 @@ public class NativeAudioPlugin: CAPPlugin {
         DispatchQueue.main.async {
             self.crossfadeSec = xfade
             self.repeatOne = repeatMode == "one"
-            self.skipsNatively = remoteSkips == "native"
+            // Native skips only when native plays the song this queue follows: after a
+            // song is picked while paused, native still holds the old one (JS loads the
+            // pick on play), and a Next from there would skip from the wrong song.
+            let matches = forSong == nil || forSong == self.currentSongId
+            self.skipsNatively = remoteSkips == "native" && matches
             for t in tracks + previous { if let l = t.liked { self.setLikedFromJS(t.id, l) } }
-            if let forSong, forSong != self.currentSongId, let mine = self.currentSongId {
-                // Sent before JS heard about a native transition: drop what native already played.
-                // `behind` stays native's own: it already holds the songs native moved past.
-                if let i = tracks.firstIndex(where: { $0.id == mine }) {
+            if let forSong, !matches, let mine = self.currentSongId {
+                // Sent before JS heard about a native transition. Native's song can be
+                // ahead of forSong (crossfade, end, Next) or behind it (Back). On
+                // repeat-all it is in both lists, so go by the nearer match.
+                let ahead = tracks.firstIndex(where: { $0.id == mine })
+                let behindAt = previous.firstIndex(where: { $0.id == mine })
+                if let i = ahead, behindAt.map({ i <= $0 }) ?? true {
+                    // Ahead: drop what native already played. `behind` stays native's
+                    // own: it already holds the songs native moved past.
                     self.upcoming = Array(tracks[(i + 1)...])
                 } else {
+                    // Behind (a native Back already put forSong back in front of
+                    // `upcoming`), or not in the queue at all: keep native's queue.
                     self.diag("setQueue for \(forSong) while playing \(mine): kept previous queue")
                     return call.resolve()
                 }
@@ -334,11 +347,11 @@ public class NativeAudioPlugin: CAPPlugin {
         DispatchQueue.main.async { self.setLikedFromJS(id, liked); call.resolve() }
     }
 
-    /// JS applied the lock-screen likes up to `upToSeq`.
+    /// JS saved (or dropped as superseded) these lock-screen likes.
     @objc func ackRemoteLikes(_ call: CAPPluginCall) {
-        let upTo = call.getInt("upToSeq") ?? 0
+        let seqs = Set((call.getArray("seqs") ?? []).compactMap { ($0 as? NSNumber)?.intValue })
         DispatchQueue.main.async {
-            self.pendingLikes.removeAll { $0.seq <= upTo }
+            self.pendingLikes.removeAll { seqs.contains($0.seq) }
             call.resolve()
         }
     }
