@@ -317,8 +317,7 @@ public class NativeAudioPlugin: CAPPlugin {
             self.lastPlayingPosition = 0
             self.autoAdvancedFrom = nil
             self.load(url: url, on: self.activeDeck, songId: id, at: nil)
-            self.refreshCookies()
-            self.refreshCache()
+            self.refreshCookies { self.refreshCache() }
             self.activeDeck.volume = 1.0
             self.userPlay("play()")
             call.resolve()
@@ -378,8 +377,7 @@ public class NativeAudioPlugin: CAPPlugin {
                 self.behind = Array(previous.prefix(self.maxBehind))
             }
             self.trimLiked()
-            self.refreshCookies()
-            self.refreshCache()
+            self.refreshCookies { self.refreshCache() }
             call.resolve()
         }
     }
@@ -523,7 +521,8 @@ public class NativeAudioPlugin: CAPPlugin {
                   failedItems.insert(ObjectIdentifier(item)).inserted else { return }
             let err = item.error as NSError?
             diag("item failed: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")\(Self.errorLogSummary(item))")
-            scheduleRecovery(reason: "item failed", transient: Self.isTransient(err))
+            let fromFile = discardStoredFileIfPlaying(item, why: "item failed")
+            scheduleRecovery(reason: "item failed", transient: fromFile || Self.isTransient(err))
         default:
             break
         }
@@ -605,7 +604,8 @@ public class NativeAudioPlugin: CAPPlugin {
                   self.failedItems.insert(ObjectIdentifier(item)).inserted else { return }
             let err = n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
             self.diag("failed to play to end: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")\(Self.errorLogSummary(item))")
-            self.scheduleRecovery(reason: "failed to play to end", transient: Self.isTransient(err))
+            let fromFile = self.discardStoredFileIfPlaying(item, why: "failed to play to end")
+            self.scheduleRecovery(reason: "failed to play to end", transient: fromFile || Self.isTransient(err))
         }
     }
 
@@ -1065,10 +1065,19 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Tell the downloader what plays now and next (cheap; it replans only on change).
     private func refreshCache() {
         let item = { (t: Track) in NativeTrackCache.Item(id: t.id, url: t.url, durationSec: t.durationSec) }
-        trackCache.update(current: currentTrack.map(item), upcoming: upcoming.prefix(6).map(item))
         // While a streamed song starts or buffers, downloads wait (they'd compete for bandwidth).
+        // Set before the update, so its replan already sees it.
         let streaming = (activeDeck.currentItem?.asset as? AVURLAsset).map { !$0.url.isFileURL } ?? false
         trackCache.setHeld(streaming && wantsToPlay && (activeDeck.timeControlStatus != .playing || currentPosition() < 8))
+        trackCache.update(current: currentTrack.map(item), upcoming: upcoming.prefix(6).map(item))
+    }
+
+    /// The active item played from a stored file and failed: delete the file so the
+    /// recovery streams the song instead. True when that happened.
+    private func discardStoredFileIfPlaying(_ item: AVPlayerItem, why: String) -> Bool {
+        guard let url = (item.asset as? AVURLAsset)?.url, url.isFileURL, let id = currentSongId else { return false }
+        trackCache.discard(id, why: why)
+        return true
     }
 
     private func pushCacheConditions() {
@@ -1080,8 +1089,9 @@ public class NativeAudioPlugin: CAPPlugin {
     }
 
     /// Downloads use the web view's session cookie, like the stream requests.
-    private func refreshCookies() {
-        guard let host = (currentTrack?.url ?? upcoming.first?.url)?.host else { return }
+    /// `then` runs on the main thread once the cookie is handed to the downloader.
+    private func refreshCookies(then: @escaping () -> Void = {}) {
+        guard let host = (currentTrack?.url ?? upcoming.first?.url)?.host else { return then() }
         let matches = { (c: HTTPCookie) -> Bool in
             let d = c.domain.hasPrefix(".") ? String(c.domain.dropFirst()) : c.domain
             return host == d || host.hasSuffix("." + d)
@@ -1090,6 +1100,7 @@ public class NativeAudioPlugin: CAPPlugin {
             var mine = cookies.filter(matches)
             if mine.isEmpty { mine = (HTTPCookieStorage.shared.cookies ?? []).filter(matches) }
             self?.trackCache.setCookieHeader(HTTPCookie.requestHeaderFields(with: mine)["Cookie"])
+            DispatchQueue.main.async(execute: then)
         }
         if let store = bridge?.webView?.configuration.websiteDataStore.httpCookieStore {
             store.getAllCookies(apply)

@@ -17,7 +17,9 @@ import os
  * A download is stored only when complete: HTTP 200, a playable format, the
  * advertised size (originals), and a length within 3% of the song's (transcodes).
  * A failed download is retried after 30 s, 2 min and 10 min, then left until the
- * queue changes. A 401/403 stops all downloads until the next queue update.
+ * queue changes; a format iPhone can't play, or a stored file that failed to
+ * play, isn't tried again this session. A 401/403 stops all downloads until the
+ * next queue update. Nothing starts before the session cookie has been read.
  *
  * Every step is logged as "cache: ..." through `log` (→ Sentry [NATIVE]).
  * All state lives on `queue`; `log` is called on the main thread.
@@ -41,8 +43,13 @@ final class NativeTrackCache {
 
     private var current: Item?
     private var upcoming: [Item] = []
-    private var active: (item: Item, version: String, task: URLSessionDownloadTask, startedAt: Date)?
-    private var resumeData: [String: Data] = [:]
+    private var active: (item: Item, version: String, task: URLSessionDownloadTask, startedAt: Date, gen: Int)?
+    /// Increases with every download, so a late callback from a cancelled task is recognised.
+    private var generation = 0
+    /// Songs not to download again this session (format can't play, or the stored file failed).
+    private var rejected = Set<String>()
+    /// The session cookie has been read at least once (downloads wait for it).
+    private var cookieReady = false
     private var failures: [String: (count: Int, retryAt: Date)] = [:]
     private var authBlocked = false
     /// The player is streaming and not settled yet: start nothing new, so a
@@ -114,6 +121,7 @@ final class NativeTrackCache {
                 self.authBlocked = false
                 // A new queue is a fresh chance for songs that failed before.
                 self.failures = self.failures.filter { $0.value.count < self.backoff.count }
+                // (`rejected` stays: a new queue doesn't make those files playable.)
             }
             self.replan()
         }
@@ -138,7 +146,25 @@ final class NativeTrackCache {
     }
 
     func setCookieHeader(_ header: String?) {
-        queue.async { self.cookieHeader = header }
+        queue.async {
+            self.cookieHeader = header
+            let first = !self.cookieReady
+            self.cookieReady = true
+            if first { self.replan() }
+        }
+    }
+
+    /// A stored file failed to play: delete it and don't download that song again this session.
+    func discard(_ songId: String, why: String) {
+        os_unfair_lock_lock(&snapshotLock)
+        snapshot[songId] = nil
+        os_unfair_lock_unlock(&snapshotLock)
+        queue.async {
+            let freed = self.store.remove(songIds: [songId])
+            self.rejected.insert(songId)
+            self.refreshSnapshot()
+            self.say("cache: removed \(songId) (\(Self.mb(freed))): \(why); streaming it instead")
+        }
     }
 
     /// For logs: count and size of what is stored.
@@ -161,20 +187,18 @@ final class NativeTrackCache {
         let now = Date()
         let ids = DownloadPlan.order(current: current?.id, upcoming: upcoming.map(\.id),
                                      stored: { self.store.contains($0) }, c: conditions)
-            .filter { id in failures[id].map { $0.retryAt <= now && $0.count < backoff.count } ?? true }
+            .filter { id in !rejected.contains(id) && (failures[id].map { $0.retryAt <= now && $0.count < backoff.count } ?? true) }
 
         if let a = active, !ids.contains(a.item.id) {
             let done = a.task.countOfBytesExpectedToReceive > 0
                 ? Double(a.task.countOfBytesReceived) / Double(a.task.countOfBytesExpectedToReceive) : 0
             if done < 0.5 {
                 say("cache: stopped \(a.item.id) (left the queue at \(Int(done * 100))%)")
-                a.task.cancel(byProducingResumeData: { data in
-                    self.queue.async { if let data { self.resumeData[a.item.id] = data } }
-                })
+                a.task.cancel()
                 active = nil
             }
         }
-        guard active == nil, !authBlocked, !held, let next = ids.first, let item = all.first(where: { $0.id == next }) else {
+        guard active == nil, cookieReady, !authBlocked, !held, let next = ids.first, let item = all.first(where: { $0.id == next }) else {
             scheduleRetryIfNeeded()
             return
         }
@@ -202,26 +226,28 @@ final class NativeTrackCache {
         if let cookieHeader { req.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
         req.setValue("AIDJ-iOS/cache", forHTTPHeaderField: "User-Agent")
 
-        let resumed = version == "original" ? resumeData.removeValue(forKey: item.id) : nil
-        let handler: (URL?, URLResponse?, Error?) -> Void = { [weak self] tmp, resp, err in
+        // No resuming: a resumed request returns 206 with a partial length and would
+        // need its own checks; songs are small enough to fetch again.
+        generation += 1
+        let gen = generation
+        let task = session.downloadTask(with: req) { [weak self] tmp, resp, err in
             // Runs on `queue` (the session's delegate queue). `tmp` is deleted when this returns.
-            self?.finished(item, version: version, tmp: tmp, resp: resp, err: err)
+            self?.finished(item, version: version, gen: gen, tmp: tmp, resp: resp, err: err)
         }
-        let task = resumed.map { session.downloadTask(withResumeData: $0, completionHandler: handler) }
-            ?? session.downloadTask(with: req, completionHandler: handler)
-        active = (item, version, task, Date())
-        say("cache: downloading \(item.id) (\(version), \(conditions.network.rawValue)\(resumed != nil ? ", resumed" : ""))")
+        active = (item, version, task, Date(), gen)
+        say("cache: downloading \(item.id) (\(version), \(conditions.network.rawValue))")
         task.resume()
     }
 
-    private func finished(_ item: Item, version: String, tmp: URL?, resp: URLResponse?, err: Error?) {
+    private func finished(_ item: Item, version: String, gen: Int, tmp: URL?, resp: URLResponse?, err: Error?) {
+        // Only the current download's callback clears `active`; a cancelled one's comes late.
+        guard active?.gen == gen else { return }
         let started = active?.startedAt ?? Date()
-        if active?.item.id == item.id { active = nil }
+        active = nil
         defer { replan() }
 
         if let err = err as NSError? {
             if err.domain == NSURLErrorDomain, err.code == NSURLErrorCancelled { return }
-            if let data = err.userInfo[NSURLSessionDownloadTaskResumeData] as? Data { resumeData[item.id] = data }
             // No network: not the song's fault; the next network change replans.
             if err.domain == NSURLErrorDomain, err.code == NSURLErrorNotConnectedToInternet { return }
             fail(item, "\(err.domain) \(err.code) \(err.localizedDescription)")
@@ -238,7 +264,7 @@ final class NativeTrackCache {
         }
         let type = http.value(forHTTPHeaderField: "Content-Type")
         guard let ext = TrackStore.fileExtension(contentType: type) else {
-            failures[item.id] = (backoff.count, .distantFuture) // won't play natively; don't retry
+            rejected.insert(item.id) // won't play natively; not again this session
             say("cache: skipped \(item.id): \(type ?? "unknown type") can't be played on iPhone")
             return
         }

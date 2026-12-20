@@ -10,14 +10,15 @@ import os
  * The visualizers analyse a Web Audio AnalyserNode, which native playback never
  * feeds. This listens in on each deck's AVPlayerItem with an MTAudioProcessingTap
  * (it reads the decoded samples and passes them through untouched), keeps the
- * last ~0.2 s per deck in a ring, and hands JS a mono window of the mix: both
+ * last ~1.4 s per deck in a ring, and hands JS a mono window of the mix: both
  * decks weighted by their volume, so a crossfade looks like one.
  *
  * Limits: no samples over AirPlay (the audio is rendered on the receiver), and
  * none for HLS streams; the visualizers then just sit still.
  */
 final class VizRing {
-    static let capacity = 8192
+    /// ~1.4 s at 48 kHz: room for the window plus Bluetooth latency and the offset.
+    static let capacity = 65536
     private var buf = [Float](repeating: 0, count: VizRing.capacity)
     /// Frames written so far.
     private var written = 0
@@ -72,7 +73,8 @@ final class VizRing {
         let cap = VizRing.capacity
         // The tap runs ahead of the speaker: step back by the output delay, but
         // count the time since the last block so the window glides between blocks.
-        let ahead = Int(((now - lastWriteAt) - delaySec) * sampleRate)
+        let maxDelay = Double(cap - n) / sampleRate
+        let ahead = Int(((now - lastWriteAt) - min(delaySec, maxDelay)) * sampleRate)
         let end = min(written, max(n, written + ahead))
         let start = end - n
         for i in 0..<n {
