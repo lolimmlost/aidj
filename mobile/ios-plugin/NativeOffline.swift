@@ -57,8 +57,8 @@ struct NativeSong {
 protocol OfflinePlayer: AnyObject {
     /// Play this list from `index`; native owns the queue, and the web app follows.
     func nativePlay(_ songs: [NativeSong], from index: Int)
-    /// Like or unlike; returns the new state. Sent through the web app, or saved to send later.
-    func toggleLike(_ songId: String, title: String, artist: String) -> Bool
+    /// Like or unlike. Sent through the web app, or saved to send later.
+    func setLike(_ songId: String, liked: Bool, title: String, artist: String)
     /// GET the app's Subsonic proxy: /api/navidrome/rest/<endpoint>?f=json&…
     func libraryGet(_ endpoint: String, _ params: [String: String]) async throws -> Data
     func isStored(_ songId: String) -> Bool
@@ -188,6 +188,9 @@ final class NowModel: ObservableObject {
     var duration: Double { now.duration }
 
     weak var player: OfflinePlayer?
+    /// Shows Now Playing (set by the tab bar, so one sheet serves every tab). Without it,
+    /// the bar presents the sheet itself (offline screen shown on its own).
+    var presenter: (() -> Void)?
     private var timer: Timer?
 
     init(player: OfflinePlayer?) {
@@ -208,11 +211,14 @@ final class NowModel: ObservableObject {
     func openNow() {
         upNext = player?.offlineUpNext() ?? []
         showNow = true
+        presenter?()
     }
 
     func toggleLike() {
         guard let p = player, let id = now.id else { return }
-        now.liked = p.toggleLike(id, title: now.title, artist: now.artist)
+        let liked = !(now.liked ?? false)
+        p.setLike(id, liked: liked, title: now.title, artist: now.artist)
+        now.liked = liked
     }
 }
 
@@ -247,7 +253,9 @@ struct NowBar: View {
             }
             .padding(.horizontal).padding(.vertical, 8)
             .background(.ultraThinMaterial)
-            .sheet(isPresented: $now.showNow) { NowPlayingSheet(model: now) }
+            // Several bars can be on screen (tabs, pushed pages): only one may present.
+            .sheet(isPresented: Binding(get: { now.showNow && now.presenter == nil },
+                                        set: { if !$0 { now.showNow = false } })) { NowPlayingSheet(model: now) }
         }
     }
 }

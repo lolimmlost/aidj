@@ -48,6 +48,7 @@ final class LibraryModel: ObservableObject {
             async let r = p.libraryGet("getAlbumList2", ["type": "newest", "size": "30"])
             let (ld, pld, rd) = try await (l, pl, r)
             liked = try Subsonic.starredSongs(ld)
+            likeOverrides = [:] // fresh from the server
             playlists = try Subsonic.playlists(pld)
             recent = try Subsonic.albumList(rd)
             loadedOnce = true
@@ -82,10 +83,15 @@ final class LibraryModel: ObservableObject {
         nowModel.tick()
     }
 
+    /// Likes changed here, over what lists loaded earlier say (they keep their own copies).
+    @Published private var likeOverrides: [String: Bool] = [:]
+
     /// Like or unlike; updates every list that shows the song.
     func toggleLike(_ song: LibrarySong) {
         guard let p = player else { return }
-        let on = p.toggleLike(song.id, title: song.title, artist: song.artist)
+        let on = !isLiked(song)
+        p.setLike(song.id, liked: on, title: song.title, artist: song.artist)
+        likeOverrides[song.id] = on
         if on {
             if !liked.contains(where: { $0.id == song.id }) { var s = song; s.starred = true; liked.insert(s, at: 0) }
         } else {
@@ -95,7 +101,9 @@ final class LibraryModel: ObservableObject {
         objectWillChange.send()
     }
 
-    func isLiked(_ song: LibrarySong) -> Bool { liked.contains { $0.id == song.id } || song.starred }
+    func isLiked(_ song: LibrarySong) -> Bool {
+        likeOverrides[song.id] ?? (song.starred || liked.contains { $0.id == song.id })
+    }
 
     func songs(_ endpoint: String, id: String, parse: (Data) throws -> [LibrarySong]) async throws -> [LibrarySong] {
         guard let p = player else { return [] }

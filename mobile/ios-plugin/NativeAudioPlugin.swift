@@ -301,11 +301,11 @@ public class NativeAudioPlugin: CAPPlugin {
             let kind: DownloadPlan.Network = path.status != .satisfied ? .offline
                 : path.isConstrained ? .constrained : path.isExpensive ? .cellular : .wifi
             DispatchQueue.main.async {
-                let wasOffline = self?.networkKind == .offline
                 self?.onPath(path.status == .satisfied)
                 self?.networkKind = kind
                 self?.pushCacheConditions()
-                if wasOffline, kind != .offline { self?.flushOutbox() }
+                // Also right after launch: plays and likes left from a previous offline session.
+                if kind != .offline { self?.flushOutbox() }
             }
         }
         pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
@@ -887,14 +887,14 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private func onRemoteLike() -> MPRemoteCommandHandlerStatus {
         guard let id = currentSongId, !id.isEmpty else { return .noActionableNowPlayingItem }
-        _ = toggleLike(id, title: currentMeta.title, artist: currentMeta.artist)
+        setLike(id, liked: !(likedById[id] ?? false), title: currentMeta.title, artist: currentMeta.artist)
         return .success
     }
 
     /// Lock screen and native screens. The web app saves it (and acks) when it runs;
-    /// otherwise the Outbox sends it to the server.
-    func toggleLike(_ id: String, title: String, artist: String) -> Bool {
-        let liked = !(likedById[id] ?? false)
+    /// otherwise the Outbox sends it to the server. The caller says which state it wants:
+    /// native doesn't know the liked state of songs it never queued.
+    func setLike(_ id: String, liked: Bool, title: String, artist: String) {
         likedById[id] = liked
         if id == currentSongId { refreshLikeCommand() }
         if hasListeners("remoteLike") {
@@ -910,7 +910,6 @@ public class NativeAudioPlugin: CAPPlugin {
             diag("\(liked ? "like" : "unlike") \(id) saved to send later (\(outbox.items.count) waiting)")
             flushOutbox()
         }
-        return liked
     }
 
     private func refreshLikeCommand() {
@@ -1152,7 +1151,10 @@ public class NativeAudioPlugin: CAPPlugin {
     /// `then` runs on the main thread once the cookie is handed to the downloader.
     private func refreshCookies(then: @escaping () -> Void = {}) {
         // Before anything is queued (the native tab at launch) the app's own server is the host.
-        guard let host = (currentTrack?.url ?? upcoming.first?.url ?? bridge?.config.appStartServerURL)?.host else { return then() }
+        // A stored song's URL is a file (no host): use the first web URL, else the app's own server.
+        let web = ([currentTrack?.url] + upcoming.prefix(5).map { Optional($0.url) } + [bridge?.config.appStartServerURL])
+            .compactMap { $0 }.first { !$0.isFileURL && $0.host != nil }
+        guard let host = web?.host else { return then() }
         let matches = { (c: HTTPCookie) -> Bool in
             let d = c.domain.hasPrefix(".") ? String(c.domain.dropFirst()) : c.domain
             return host == d || host.hasSuffix("." + d)
@@ -1554,8 +1556,9 @@ extension NativeAudioPlugin: OfflinePlayer {
         guard songs.indices.contains(index) else { return }
         let origin = serverOrigin
         let tracks: [Track] = songs.compactMap { s in
-            // Stored songs play from the phone either way (load() looks there first).
-            guard let url = s.file ?? origin.map({ streamURL(origin: $0, songId: s.id) }) else { return nil }
+            // The stream URL even for stored songs: load() plays the stored file when there is
+            // one, and streams if it was removed meanwhile.
+            guard let url = origin.map({ streamURL(origin: $0, songId: s.id) }) ?? s.file else { return nil }
             let art = s.art ?? (origin.flatMap { o in s.albumId.map { coverURL(origin: o, albumId: $0) } })
             return Track(id: s.id, url: url, title: s.title, artist: s.artist, album: s.album,
                          durationSec: s.durationSec, liked: s.liked, artworkUrl: art)

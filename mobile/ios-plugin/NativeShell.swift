@@ -64,6 +64,15 @@ final class RootTabController: UITabBarController {
         web.tabBarItem = UITabBarItem(title: "AIDJ", image: UIImage(systemName: "globe"), tag: 2)
         viewControllers = [library, device]
         delegate = self
+        nowModel.presenter = { [weak self] in self?.presentNowPlaying() }
+    }
+
+    /// One Now Playing sheet for every tab (each tab's bar asks the model, the model asks here).
+    private func presentNowPlaying() {
+        guard presentedViewController == nil else { return }
+        let sheet = NowPlayingHost(rootView: NowPlayingSheet(model: nowModel))
+        sheet.onClose = { [weak self] in self?.nowModel.showNow = false }
+        present(sheet, animated: true)
     }
 
     /// The web tab gets an opaque bar, so the web app (and its own player bar) ends above it.
@@ -106,6 +115,16 @@ extension RootTabController: UITabBarControllerDelegate {
 }
 
 // MARK: - Now Playing (native sheet)
+
+@available(iOS 15.0, *)
+final class NowPlayingHost: UIHostingController<NowPlayingSheet> {
+    var onClose: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || presentingViewController == nil { onClose?() }
+    }
+}
 
 @available(iOS 15.0, *)
 struct NowPlayingSheet: View {
