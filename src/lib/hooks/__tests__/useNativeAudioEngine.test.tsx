@@ -123,6 +123,7 @@ function setup(enabled = true, extra: Record<string, unknown> = {}) {
   return { opts, hook };
 }
 type QueueArg = {
+  repeatMode?: string;
   tracks: Array<{ id: string; liked?: boolean }>; previous: Array<{ id: string; liked?: boolean }>;
   currentSongId: string; remoteSkips: string;
 };
@@ -229,6 +230,15 @@ describe('useNativeAudioEngine', () => {
     tick('b', 0);
     const seeks = native.calls.filter((c) => c.name === 'seek').map((c) => c.arg);
     expect(seeks).toEqual([{ positionSec: 42 }]); // only the first song resumed
+  });
+
+  it('sends repeat-all of a one-song playlist to native as repeat-one', async () => {
+    store.reset({ playlist: [song('a')], currentSongIndex: 0, repeatMode: 'all' });
+    setup();
+    await flush();
+    expect(lastQueue()).toMatchObject({ tracks: [], repeatMode: 'one' });
+    act(() => store.set({ playlist: [song('a'), song('b')] }));
+    expect(lastQueue()).toMatchObject({ repeatMode: 'all' });
   });
 
   it('mirrors position into the store and scrobbles at the threshold once', async () => {
