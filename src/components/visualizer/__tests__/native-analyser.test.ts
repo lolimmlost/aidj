@@ -80,4 +80,12 @@ describe('NativeAnalyser', () => {
     expect(setVisualizer).toHaveBeenLastCalledWith({ enabled: false });
     expect(addListener).toHaveBeenCalledTimes(1);
   });
+
+  it('removes its frame listener once the last user stops', async () => {
+    const a = new NativeAnalyser();
+    a.start();
+    await Promise.resolve(); // the listener handle arrives asynchronously
+    a.stop();
+    await vi.waitFor(() => expect(remove).toHaveBeenCalled());
+  });
 });
