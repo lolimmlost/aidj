@@ -130,65 +130,212 @@ final class NowPlayingHost: UIHostingController<NowPlayingSheet> {
 struct NowPlayingSheet: View {
     @ObservedObject var model: NowModel
     @State private var scrubbing: Double?
+    @State private var pane: Pane = .upNext
+    enum Pane: String, CaseIterable { case upNext = "Up next", lyrics = "Lyrics", info = "Info" }
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 14) {
             Capsule().fill(Color.secondary.opacity(0.4)).frame(width: 40, height: 5).padding(.top, 8)
-            NowArt(url: model.now.art, image: model.now.image, size: 280)
-            VStack(spacing: 4) {
-                Text(model.now.title).font(.title3.bold()).lineLimit(2).multilineTextAlignment(.center)
-                Text([model.now.artist, model.now.album ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .foregroundColor(.secondary).lineLimit(1)
-            }
-            .padding(.horizontal)
-            VStack(spacing: 2) {
-                Slider(value: Binding(get: { scrubbing ?? model.position },
-                                      set: { scrubbing = $0 }),
-                       in: 0...max(1, model.duration),
-                       onEditingChanged: { editing in
-                           if !editing, let s = scrubbing {
-                               model.player?.offlineSeek(s)
-                               scrubbing = nil
-                           }
-                       })
-                HStack {
-                    Text(clock(scrubbing ?? model.position))
-                    Spacer()
-                    Text("-" + clock(max(0, model.duration - (scrubbing ?? model.position))))
+            // Lyrics and Info want the room: the cover shrinks beside the title.
+            if pane == .upNext {
+                NowArt(url: model.now.art, image: model.now.image, size: 240)
+                titleBlock(center: true)
+            } else {
+                HStack(spacing: 12) {
+                    NowArt(url: model.now.art, image: model.now.image, size: 64)
+                    titleBlock(center: false)
+                    Spacer(minLength: 0)
                 }
-                .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                .padding(.horizontal)
             }
-            .padding(.horizontal, 24)
-            HStack(spacing: 48) {
+            scrubber
+            HStack(spacing: 40) {
+                Button { model.toggleLike() } label: {
+                    Image(systemName: model.now.liked == true ? "heart.fill" : "heart").font(.title2)
+                        .foregroundColor(model.now.liked == true ? .pink : .primary)
+                }
                 Button { model.player?.offlinePrevious() } label: { Image(systemName: "backward.fill").font(.title) }
                 Button { model.player?.offlineToggle() } label: {
-                    Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 64))
+                    Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 60))
                 }
                 Button { model.player?.offlineNext() } label: { Image(systemName: "forward.fill").font(.title) }
+                Color.clear.frame(width: 24, height: 24) // balances the heart
             }
-            Button { model.toggleLike() } label: {
-                Label(model.now.liked == true ? "Liked" : "Like",
-                      systemImage: model.now.liked == true ? "heart.fill" : "heart")
-                    .foregroundColor(model.now.liked == true ? .pink : .primary)
+            Picker("", selection: $pane) {
+                ForEach(Pane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            switch pane {
+            case .upNext: upNext
+            case .lyrics: LyricsPane(model: model)
+            case .info: info
+            }
+        }
+    }
+
+    private func titleBlock(center: Bool) -> some View {
+        VStack(alignment: center ? .center : .leading, spacing: 4) {
+            Text(model.now.title).font(center ? .title3.bold() : .headline).lineLimit(2)
+                .multilineTextAlignment(center ? .center : .leading)
+            Text(subtitle).foregroundColor(.secondary).lineLimit(1).font(center ? .body : .subheadline)
+        }
+        .padding(.horizontal, center ? 16 : 0)
+    }
+
+    /// Artist · Album · Year (year once the server answered).
+    private var subtitle: String {
+        [model.now.artist, model.now.album ?? "", model.details?.year.map(String.init) ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var scrubber: some View {
+        VStack(spacing: 2) {
+            Slider(value: Binding(get: { scrubbing ?? model.position }, set: { scrubbing = $0 }),
+                   in: 0...max(1, model.duration),
+                   onEditingChanged: { editing in
+                       if !editing, let s = scrubbing {
+                           model.player?.offlineSeek(s)
+                           scrubbing = nil
+                       }
+                   })
+            HStack {
+                Text(clock(scrubbing ?? model.position))
+                Spacer()
+                Text("-" + clock(max(0, model.duration - (scrubbing ?? model.position))))
+            }
+            .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 24)
+    }
+
+    @State private var editingQueue = false
+
+    /// Tap a song to play it now, swipe to remove, Edit to drag into a new order.
+    private var upNext: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(model.upNext.isEmpty ? "Nothing queued" : "\(model.upNext.count) songs")
+                    .font(.caption).foregroundColor(.secondary)
+                Spacer()
+                if !model.upNext.isEmpty {
+                    Button("Clear", role: .destructive) { model.edit(.clear) }
+                    Button(editingQueue ? "Done" : "Edit") { editingQueue.toggle() }.padding(.leading, 12)
+                }
+            }
+            .font(.subheadline)
+            .padding(.horizontal)
             List {
-                Section("Up next") {
-                    if model.upNext.isEmpty { Text("Nothing queued").foregroundColor(.secondary) }
-                    ForEach(Array(model.upNext.enumerated()), id: \.offset) { _, t in
+                ForEach(Array(model.upNext.enumerated()), id: \.offset) { i, t in
+                    Button { model.edit(.jump(to: i)) } label: {
                         VStack(alignment: .leading) {
                             Text(t.title).lineLimit(1)
                             Text(t.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                }
+                .onDelete { idx in idx.sorted(by: >).forEach { model.edit(.remove(at: $0)) } }
+                .onMove { from, to in
+                    guard let f = from.first else { return }
+                    // List gives the slot before which it lands; the queue wants the final index.
+                    model.edit(.move(from: f, to: to > f ? to - 1 : to))
                 }
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
+            .environment(\.editMode, .constant(editingQueue ? .active : .inactive))
         }
+    }
+
+    private var info: some View {
+        let d = model.details
+        let rows: [(String, String?)] = [
+            ("Title", model.now.title),
+            ("Artist", d?.artist ?? model.now.artist),
+            ("Album", d?.album ?? model.now.album),
+            ("Year", d?.year.map(String.init)),
+            ("Genre", d?.genre),
+            ("Track", d?.track.map(String.init)),
+            ("Length", model.duration > 0 ? clock(model.duration) : nil),
+            ("Format", d?.format),
+            ("Plays", d?.playCount.map(String.init)),
+            ("On this iPhone", model.player?.isStored(model.now.id ?? "") == true ? "Yes" : "No"),
+        ]
+        return List {
+            ForEach(rows.filter { !($0.1 ?? "").isEmpty }, id: \.0) { row in
+                HStack(alignment: .top) {
+                    Text(row.0).foregroundColor(.secondary)
+                    Spacer()
+                    Text(row.1 ?? "").multilineTextAlignment(.trailing)
+                }
+                .textSelection(.enabled)
+            }
+            if d == nil { Text("More details appear when the server can be reached.").font(.caption).foregroundColor(.secondary) }
+        }
+        .listStyle(.plain)
     }
 
     private func clock(_ s: Double) -> String {
         guard s.isFinite else { return "0:00" }
         return String(format: "%d:%02d", Int(s) / 60, Int(s) % 60)
+    }
+}
+
+/// Lyrics: synced ones follow the song (tap a line to jump there); plain ones scroll.
+@available(iOS 15.0, *)
+struct LyricsPane: View {
+    @ObservedObject var model: NowModel
+
+    var body: some View {
+        switch model.lyricsState {
+        case .loading, .none:
+            VStack { Spacer(); ProgressView(); Spacer() }
+        case .offline:
+            message("Lyrics load when the server can be reached. Songs heard online keep theirs for offline.")
+        case .missing:
+            message("No lyrics found for this song.")
+        case .loaded:
+            if let l = model.lyrics {
+                if l.instrumental && l.synced.isEmpty && l.plain == nil {
+                    message("Instrumental")
+                } else if !l.synced.isEmpty {
+                    synced(l)
+                } else {
+                    ScrollView { Text(l.plain ?? "").font(.title3).padding().frame(maxWidth: .infinity, alignment: .leading) }
+                }
+            }
+        }
+    }
+
+    private func synced(_ l: Lyrics) -> some View {
+        let current = l.lineIndex(at: model.position)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ForEach(Array(l.synced.enumerated()), id: \.offset) { i, line in
+                        Text(line.text)
+                            .font(.title3.weight(i == current ? .bold : .regular))
+                            .foregroundColor(i == current ? .primary : .secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture { model.player?.offlineSeek(line.time) }
+                            .id(i)
+                    }
+                }
+                .padding()
+            }
+            .onChange(of: current) { i in
+                guard let i else { return }
+                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(i, anchor: .center) }
+            }
+            .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
+        }
+    }
+
+    private func message(_ text: String) -> some View {
+        VStack { Spacer(); Text(text).foregroundColor(.secondary).multilineTextAlignment(.center).padding(); Spacer() }
     }
 }
 

@@ -29,6 +29,23 @@ struct NowInfo {
     var liked: Bool?
 }
 
+/// A song in Up next.
+struct QueuedSong: Equatable {
+    let id: String
+    let title: String
+    let artist: String
+}
+
+/// An edit to what plays after the current song (positions count from the next song).
+enum QueueEdit {
+    case playNext([NativeSong])
+    case addToQueue([NativeSong])
+    case remove(at: Int)
+    case move(from: Int, to: Int)
+    case clear
+    case jump(to: Int)
+}
+
 /// A song a native screen asks the player to play: stored (file) or streamed.
 struct NativeSong {
     let id: String
@@ -61,13 +78,16 @@ protocol OfflinePlayer: AnyObject {
     func setLike(_ songId: String, liked: Bool, title: String, artist: String)
     /// GET the app's Subsonic proxy: /api/navidrome/rest/<endpoint>?f=json&…
     func libraryGet(_ endpoint: String, _ params: [String: String]) async throws -> Data
+    /// GET one of the app's own routes, e.g. "api/lyrics".
+    func apiGet(_ path: String, _ params: [String: String]) async throws -> Data
     func isStored(_ songId: String) -> Bool
     func offlineToggle()
     func offlineNext()
     func offlinePrevious()
     func offlineSeek(_ sec: Double)
     func offlineNowPlaying() -> NowInfo
-    func offlineUpNext() -> [(title: String, artist: String)]
+    func offlineUpNext() -> [QueuedSong]
+    func editQueue(_ edit: QueueEdit)
     /// Delete these stored songs from the phone.
     func offlineRemove(_ songIds: Set<String>)
     /// Ask the server for title, artist and cover of stored songs that have none; `done` on main.
@@ -181,7 +201,7 @@ final class OfflineModel: ObservableObject {
 @MainActor
 final class NowModel: ObservableObject {
     @Published var now = NowInfo()
-    @Published var upNext: [(title: String, artist: String)] = []
+    @Published var upNext: [QueuedSong] = []
     @Published var showNow = false
     var playing: Bool { now.playing }
     var position: Double { now.position }
@@ -204,8 +224,66 @@ final class NowModel: ObservableObject {
 
     func tick() {
         guard let p = player else { return }
+        let before = now.id
         now = p.offlineNowPlaying()
-        if showNow { upNext = p.offlineUpNext() }
+        // Only on change: a list being dragged must not be replaced under the finger.
+        if showNow { let u = p.offlineUpNext(); if u != upNext { upNext = u } }
+        if now.id != before, let id = now.id { songChanged(id) }
+    }
+
+    // MARK: Details and lyrics of what is playing
+
+    /// Everything the server knows about the playing song (year, genre, format, plays).
+    @Published var details: LibrarySong?
+    @Published var lyrics: Lyrics?
+    @Published var lyricsState: LyricsState = .none
+    enum LyricsState { case none, loading, loaded, missing, offline }
+
+    private var detailsCache: [String: LibrarySong] = [:]
+    private var lyricsTask: Task<Void, Never>?
+
+    private func songChanged(_ id: String) {
+        details = detailsCache[id]
+        lyrics = nil
+        lyricsState = .loading
+        lyricsTask?.cancel()
+        let info = now
+        lyricsTask = Task { [weak self] in
+            await self?.loadDetails(id)
+            await self?.loadLyrics(id, info)
+        }
+    }
+
+    private func loadDetails(_ id: String) async {
+        guard detailsCache[id] == nil, let p = player,
+              let data = try? await p.libraryGet("getSong", ["id": id]),
+              let song = try? Subsonic.oneSong(data) else { return }
+        detailsCache[id] = song
+        if now.id == id { details = song }
+    }
+
+    /// Lyrics come from the phone when saved, else from the server, and are saved for
+    /// offline: every song heard online keeps its lyrics.
+    private func loadLyrics(_ id: String, _ info: NowInfo) async {
+        if let saved = LyricsStore.load(id) {
+            if now.id == id { lyrics = saved; lyricsState = saved.isEmpty ? .missing : .loaded }
+            return
+        }
+        guard let p = player else { return }
+        let title = info.title, artist = details?.artist ?? info.artist
+        guard !title.isEmpty, !artist.isEmpty else { if now.id == id { lyricsState = .missing }; return }
+        var params = ["songId": id, "title": title, "artist": artist]
+        if let a = info.album { params["album"] = a }
+        if info.duration > 0 { params["duration"] = String(Int(info.duration)) }
+        do {
+            let l = try Lyrics.parse(try await p.apiGet("api/lyrics", params))
+            LyricsStore.save(l, id)
+            guard now.id == id else { return }
+            lyrics = l
+            lyricsState = l.isEmpty ? .missing : .loaded
+        } catch {
+            if now.id == id { lyricsState = .offline }
+        }
     }
 
     func openNow() {
@@ -214,11 +292,44 @@ final class NowModel: ObservableObject {
         presenter?()
     }
 
+    /// Edit Up next; the list on screen follows at once.
+    func edit(_ e: QueueEdit) {
+        guard let p = player else { return }
+        p.editQueue(e)
+        upNext = p.offlineUpNext()
+        tick()
+    }
+
     func toggleLike() {
         guard let p = player, let id = now.id else { return }
         let liked = !(now.liked ?? false)
         p.setLike(id, liked: liked, title: now.title, artist: now.artist)
         now.liked = liked
+    }
+}
+
+/// Lyrics saved on the phone (Application Support/aidj-lyrics), so stored songs have them offline.
+enum LyricsStore {
+    private static let dir: URL = {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("aidj-lyrics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    private static func file(_ songId: String) -> URL {
+        let safe = songId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? songId
+        return dir.appendingPathComponent(safe + ".json")
+    }
+
+    static func load(_ songId: String) -> Lyrics? {
+        guard let data = try? Data(contentsOf: file(songId)) else { return nil }
+        return try? JSONDecoder().decode(Lyrics.self, from: data)
+    }
+
+    /// Songs with none are saved too ("no lyrics"), so offline doesn't keep asking.
+    static func save(_ lyrics: Lyrics, _ songId: String) {
+        try? JSONEncoder().encode(lyrics).write(to: file(songId), options: .atomic)
     }
 }
 
@@ -317,9 +428,21 @@ struct OfflineView: View {
                                     }
                                 }
                                 .contextMenu {
+                                    Button { now.edit(.playNext([NativeSong(song)])) } label: {
+                                        Label("Play next", systemImage: "text.insert")
+                                    }
+                                    Button { now.edit(.addToQueue([NativeSong(song)])) } label: {
+                                        Label("Add to queue", systemImage: "text.append")
+                                    }
                                     Button(role: .destructive) { model.remove([song.id]) } label: {
                                         Label("Remove from iPhone", systemImage: "trash")
                                     }
+                                }
+                                .swipeActions(edge: .leading) {
+                                    Button { now.edit(.playNext([NativeSong(song)])) } label: {
+                                        Label("Play next", systemImage: "text.insert")
+                                    }
+                                    .tint(.orange)
                                 }
                         }
                     }

@@ -16,6 +16,8 @@ final class LibraryModel: ObservableObject {
     @Published var liked: [LibrarySong] = []
     @Published var playlists: [LibraryPlaylist] = []
     @Published var recent: [LibraryAlbum] = []
+    /// Newest plays from AIDJ's listening history.
+    @Published var recentPlays: [HistoryEntry] = []
     @Published var loading = false
     @Published var error: String?
     @Published var query = ""
@@ -54,6 +56,8 @@ final class LibraryModel: ObservableObject {
             playlists = try Subsonic.playlists(pld)
             recent = try Subsonic.albumList(rd)
             loadedOnce = true
+            // History is AIDJ's own (not Navidrome): a failure here doesn't hide the rest.
+            if let h = try? await historyPage(before: nil, limit: 20) { recentPlays = h.entries }
         } catch {
             self.error = "Couldn't load your library: \(error)"
         }
@@ -122,6 +126,13 @@ final class LibraryModel: ObservableObject {
         return try parse(try await p.libraryGet(endpoint, ["id": id]))
     }
 
+    func historyPage(before: String?, limit: Int = 50) async throws -> (entries: [HistoryEntry], next: String?) {
+        guard let p = player else { return ([], nil) }
+        var params = ["limit": String(limit), "days": "365"]
+        if let before { params["before"] = before }
+        return try History.parse(try await p.apiGet("api/listening-history/full", params))
+    }
+
     func albums(ofArtist id: String) async throws -> [LibraryAlbum] {
         guard let p = player else { return [] }
         return try Subsonic.artistAlbums(try await p.libraryGet("getArtist", ["id": id]))
@@ -166,6 +177,15 @@ struct LibraryView: View {
                     Label("All \(model.liked.count) liked songs", systemImage: "heart.fill")
                 }
                 Button { model.shuffle(model.liked) } label: { Label("Shuffle liked songs", systemImage: "shuffle") }
+            }
+        }
+        if !model.recentPlays.isEmpty {
+            Section("Recently played") {
+                let songs = model.recentPlays.prefix(5).map(\.song)
+                ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
+                    SongRow(song: song, model: model, list: Array(songs), index: i)
+                }
+                NavigationLink { HistoryView(model: model) } label: { Label("All history", systemImage: "clock") }
             }
         }
         Section("Playlists") {
@@ -302,6 +322,20 @@ struct SongListView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                if !shown.isEmpty {
+                    Menu {
+                        Button { model.nowModel.edit(.playNext(shown.map(NativeSong.init))) } label: {
+                            Label("Play all next", systemImage: "text.insert")
+                        }
+                        Button { model.nowModel.edit(.addToQueue(shown.map(NativeSong.init))) } label: {
+                            Label("Add all to queue", systemImage: "text.append")
+                        }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
+            }
+        }
         .task { if songs.isEmpty { await reload() } }
     }
 
@@ -316,8 +350,18 @@ struct SongListView: View {
 struct SongRow: View {
     let song: LibrarySong
     @ObservedObject var model: LibraryModel
+    /// Watched too, so the playing song lights up as soon as it starts.
+    @ObservedObject private var now: NowModel
     let list: [LibrarySong]
     let index: Int
+
+    init(song: LibrarySong, model: LibraryModel, list: [LibrarySong], index: Int) {
+        self.song = song
+        self.model = model
+        self.now = model.nowModel
+        self.list = list
+        self.index = index
+    }
 
     var body: some View {
         let liked = model.isLiked(song)
@@ -325,9 +369,9 @@ struct SongRow: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title)
-                        .foregroundColor(model.nowModel.now.id == song.id ? .accentColor : .primary)
+                        .foregroundColor(now.now.id == song.id ? .accentColor : .primary)
                         .lineLimit(1)
-                    Text([song.artist, song.album ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text(song.subtitle)
                         .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
                 Spacer()
@@ -349,11 +393,78 @@ struct SongRow: View {
             }
             .tint(.pink)
         }
+        .swipeActions(edge: .trailing) {
+            Button { now.edit(.addToQueue([NativeSong(song)])) } label: { Label("Add to queue", systemImage: "text.append") }
+                .tint(.blue)
+            Button { now.edit(.playNext([NativeSong(song)])) } label: { Label("Play next", systemImage: "text.insert") }
+                .tint(.orange)
+        }
         .contextMenu {
+            Button { now.edit(.playNext([NativeSong(song)])) } label: { Label("Play next", systemImage: "text.insert") }
+            Button { now.edit(.addToQueue([NativeSong(song)])) } label: { Label("Add to queue", systemImage: "text.append") }
             Button { model.toggleLike(song) } label: {
                 Label(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash" : "heart")
             }
         }
+    }
+}
+
+/// AIDJ's listening history, newest first, a page at a time.
+@available(iOS 15.0, *)
+struct HistoryView: View {
+    @ObservedObject var model: LibraryModel
+    @State private var entries: [HistoryEntry] = []
+    @State private var next: String?
+    @State private var loading = false
+    @State private var error: String?
+    @State private var done = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            List {
+                if let error { Text(error).foregroundColor(.secondary) }
+                ForEach(Array(entries.enumerated()), id: \.element.id) { i, e in
+                    VStack(alignment: .leading, spacing: 2) {
+                        SongRow(song: e.song, model: model, list: entries.map(\.song), index: i)
+                        Text(when(e)).font(.caption2).foregroundColor(.secondary)
+                    }
+                    .onAppear { if i == entries.count - 1 { Task { await more() } } }
+                }
+                if loading { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
+                if done && entries.isEmpty { Text("No plays yet.").foregroundColor(.secondary) }
+            }
+            .listStyle(.plain)
+            .refreshable { entries = []; next = nil; done = false; await more() }
+            NowBar(now: model.nowModel)
+        }
+        .navigationTitle("History")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { if entries.isEmpty { await more() } }
+    }
+
+    private func more() async {
+        guard !loading, !done else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let page = try await model.historyPage(before: next)
+            entries += page.entries
+            next = page.next
+            done = page.next == nil
+            error = nil
+        } catch {
+            self.error = "Couldn't load history: \(error)"
+        }
+    }
+
+    private static let relative: RelativeDateTimeFormatter = {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .short
+        return f
+    }()
+
+    private func when(_ e: HistoryEntry) -> String {
+        Self.relative.localizedString(for: e.playedAt, relativeTo: Date()) + (e.skipped ? " · skipped" : "")
     }
 }
 
