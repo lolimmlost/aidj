@@ -18,6 +18,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Fixed
 
+- **iPhone repeat-all stopped after one pass while locked:** the native player was only given one lap of a repeat-all playlist, so with the phone locked a playlist of fewer than 50 songs stopped at the end of its first pass. The queue sent to native now keeps cycling up to 50 songs.
+
 - **YouTube fallback skipped studio tracks when the library only had a live version:** a request for "Cold Light" against a library copy of "Cold Light (Live on KEXP)" was skipped as already in the library. A live, acoustic, remix, demo, instrumental, edit, version, mix, unplugged, session, cover or karaoke qualifier on only one side now flags the skip for review (#264).
 - **Silent song after a transfer on iPhone:** a skip sent from another device could create the Web Audio graph without a tap, which iOS starts suspended, so the new song played silently for about 10 s. The graph is now only created inside a tap (or on a context that already runs); until then songs play on the plain audio element and change with a hard cut, and the next tap creates it (#583).
 - **Library reconciliation missed songs with video tags:** a cached title like "Big Bad City (Official Audio)" was searched with the tag left in, so songs that were in the library stayed unmatched. Reconciliation now strips "(Official Audio)", "(Official Video)", "(Official Music Video)", "(Music Video)", "(Lyric Video)", "(Official Lyric Video)", "(Visualizer)", "(Audio)" and "(Lyrics)" in either bracket type before it searches. The same list now backs the `"Artist - Title"` parser, which had lost some of these tags (#237).
@@ -29,6 +31,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Internal
 
+- **iOS native bridge contract test:** a test now checks that the NativeAudio methods and events agree across the TypeScript bridge, the ObjC registration (`NativeAudioPlugin.m`) and the Swift plugin, so a method left out of the `.m` file fails CI instead of failing only on the phone.
+- **iOS docs:** `mobile/README.md` describes the app as it is now (how playback is split between the store and native, how to add a bridge method), and the build steps copy the plugin from `main`, since the spike branch still holds the old draft.
 - **Vite 7.3.8:** Vite goes from 7.3.7 to 7.3.8 for a critical advisory on its development server (GHSA-p4f5-76q4-ffq7), which turned CI's security check red on every pull request. The production build doesn't run that server.
 - **Typecheck in CI:** a new `typecheck` job fails a pull request only when a file has more TypeScript errors than on `main`, so the existing errors never block a merge and the count can only go down (#243).
 

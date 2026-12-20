@@ -1,5 +1,5 @@
 /**
- * NativeAudio — web↔native playback bridge (Capacitor plugin) — SPIKE.
+ * NativeAudio — web↔native playback bridge (Capacitor plugin).
  *
  * This is the entire surface area that has to move off the web audio pipeline
  * to fix background / lock-screen playback on iOS (#165, #166). Everything else
@@ -11,11 +11,15 @@
  * existing dual-deck HTMLAudioElement path unchanged. Guard usage with
  * `isNativeAudioAvailable()`.
  *
- * Design mirrors the crossfade contract in src/lib/stores/audio.ts so the store
- * can delegate to native playback without changing its own state model:
- *   - the web app remains the source of truth for QUEUE + recommendations
- *   - native owns the actual sample playback, crossfade ramps, and Now Playing
- *   - native emits position/state/ended events back so the store stays in sync
+ * Split (see mobile/README.md):
+ *   - the web app remains the source of truth for the queue + recommendations;
+ *     useNativeAudioEngine keeps native's copy of the next songs current
+ *   - native owns sample playback, crossfades, moving on to the next queued
+ *     song while JS is suspended (phone locked), and Now Playing
+ *   - native emits position/state/trackChanged events back so the store catches up
+ *
+ * Adding a method: also add it to mobile/ios-plugin/NativeAudioPlugin.m and as
+ * an @objc func in the Swift file; native-bridge-contract.test.ts checks this.
  */
 
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';

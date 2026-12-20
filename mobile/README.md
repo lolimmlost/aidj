@@ -1,33 +1,59 @@
-# AIDJ native shell — Capacitor spike
+# AIDJ iOS app (Capacitor shell + native audio)
 
-Goal: prove that moving **only audio playback** to native (AVQueuePlayer +
-AVAudioSession) fixes background / lock-screen playback on iOS (#165, #166),
-while reusing 100% of the existing web app via `server.url`.
+The iOS app is a Capacitor shell whose WKWebView loads the live server
+(`server.url` in `capacitor.config.ts`), plus one native piece: the
+`NativeAudio` plugin, which plays the audio in AVPlayer so it keeps going with
+the screen locked (#165, #166). It is a TestFlight-only proof of concept for
+now (epic #560).
 
-**Non-goal:** bundling the app offline. The WKWebView loads the live server.
+**Non-goal (for now):** bundling the app offline. The WKWebView loads the live
+server; a standalone build is tracked in #553 and #558.
 
-## What's in this branch (`spike/capacitor-native-audio`)
+## Files
 
 | File | Role |
 |------|------|
 | `capacitor.config.ts` | Points the shell at `server.url` (deployed app). No SSR bundling. |
-| `src/lib/mobile/native-audio.ts` | Typed web↔native bridge + **web no-op shim** (app still runs unchanged in a browser). |
-| `mobile/ios-plugin/NativeAudioPlugin.swift` | Draft native player: dual-deck crossfade, Now Playing, remote commands, interruptions. |
+| `src/lib/mobile/native-audio.ts` | Typed web↔native bridge + web no-op shim (the app still runs unchanged in a browser). |
+| `src/lib/hooks/useNativeAudioEngine.ts` | Drives the plugin from the audio store inside the shell (PlayerBar mounts it instead of the web decks). |
+| `src/lib/mobile/native-telemetry.ts` | Sends native engine events to Sentry Logs (`[NATIVE]`) and real problems as Sentry issues. |
+| `src/routes/debug/native-audio.tsx` | `/debug/native-audio`: a test bench for the plugin with no web player mounted. |
+| `mobile/ios-plugin/NativeAudioPlugin.swift` | The native player: two AVPlayer decks with crossfade, the native queue, Now Playing, remote commands, interruptions and stream recovery. |
 | `mobile/ios-plugin/NativeAudioPlugin.m` | ObjC registration so `registerPlugin('NativeAudio')` resolves on iOS. |
 | `mobile/www/index.html` | Throwaway `webDir` placeholder for `cap sync`. |
+| `mobile/test-harness.js` | Spike-era console snippet for poking the bridge by hand; `/debug/native-audio` replaces it. |
 
-## The vertical slice to prove (before porting the whole crossfade)
+## How playback is split
 
-1. App loads in the native shell from `server.url`. ✅ = web reuse works.
-2. `NativeAudio.prepare()` → `play({url: <navidrome stream>})` plays a track.
-3. **Lock the screen / background the app for 10+ min → audio keeps playing.**
-   This is the whole point — the web pipeline fails here.
-4. Lock-screen controls (play/pause/next) fire `remoteCommand` events.
-5. `crossfadeTo()` swaps decks with a gain ramp while backgrounded.
+- **The store decides what plays.** `src/lib/stores/audio.ts` keeps the queue,
+  AI DJ and recommendations. `useNativeAudioEngine` makes native follow it:
+  play, pause, resume, seek, and a cut to a picked song.
+- **Native decides when to move on.** iOS suspends the WKWebView's JavaScript
+  while the phone is locked, so JS can't time a crossfade there. The hook keeps
+  native's queue current with `setQueue` (the next 50 songs, cycling on
+  repeat-all, plus the crossfade length and repeat mode). Native crossfades,
+  advances, repeats and skips unplayable songs by itself, and reports each
+  switch with `trackChanged`; the hook replays those into the store, scrobbles
+  and listening history whenever JS runs again.
+- **Native reports back** with `positionChange` (about once a second),
+  `audioStateChange` (transitions only), `trackEnded` (the native queue ran
+  out), `remoteCommand` (lock screen and headset), `recovery` and `diagnostic`.
 
-If (3) holds, the background-audio bug class is solved and the rest is wiring.
+### Adding a method or event to the bridge
 
-## How far can you get without an Apple Developer account ($99/yr)?
+A method has to be added in three places: the `NativeAudioPlugin` interface in
+`native-audio.ts` (and its web shim), a `CAP_PLUGIN_METHOD` line in
+`NativeAudioPlugin.m`, and an `@objc func name(_ call: CAPPluginCall)` in the
+Swift file. A method missing from the `.m` file builds fine and only fails on
+the phone, so `src/lib/mobile/__tests__/native-bridge-contract.test.ts` checks
+that the three agree, and that every event Swift sends is typed in TypeScript.
+
+## Checked on a device
+
+- Dec 19 2026: a 10-minute locked-phone test kept playing, and the sleep timer
+  paused on time.
+
+## Background: how far you can get without a paid Apple account (spike notes, Aug 2026)
 
 The paid account is **not** the gate for proving this spike. The `audio`
 background mode works on **free** provisioning — it's an `Info.plist` capability
@@ -78,9 +104,10 @@ npm install
 # 2. scaffold the iOS project (macOS-only step)
 npx cap add ios
 
-# 3. copy the draft plugin into the App target
-cp mobile/ios-plugin/NativeAudioPlugin.swift ios/App/App/
-cp mobile/ios-plugin/NativeAudioPlugin.m     ios/App/App/
+# 3. copy the plugin into the App target, FROM MAIN: the spike branch still
+#    holds the Aug 2026 draft (about 200 lines), not the current player.
+git show origin/main:mobile/ios-plugin/NativeAudioPlugin.swift > ios/App/App/NativeAudioPlugin.swift
+git show origin/main:mobile/ios-plugin/NativeAudioPlugin.m     > ios/App/App/NativeAudioPlugin.m
 
 # 4. push config (server.url) into the native project
 npx cap sync ios
@@ -102,14 +129,3 @@ Point the shell at a different server for on-device dev against `npm run dev`:
 CAP_SERVER_URL="http://<your-LAN-ip>:3003" npx cap sync ios
 # (add the LAN host to server.allowNavigation + NSAppTransportSecurity for http)
 ```
-
-## Wiring native playback into the store (next step, not in this spike)
-
-`src/lib/stores/audio.ts` keeps owning queue + recommendations. Where it today
-drives the two `HTMLAudioElement` decks, branch on `isNativeAudioAvailable()`:
-
-- native → `NativeAudio.play / crossfadeTo / pause`, and subscribe to
-  `trackEnded` (advance queue), `remoteCommand` (lock-screen), `positionChange`
-  (scrubber). The web dual-deck path stays the fallback for browsers.
-
-Keep the delegation thin: native is a playback device, the store stays the brain.
