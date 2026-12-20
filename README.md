@@ -9,6 +9,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4">
   <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL">
+  <a href="#ios-app"><img src="https://img.shields.io/badge/iOS_app-beta-000000?style=flat-square&logo=apple&logoColor=white" alt="iOS app: beta"></a>
 </p>
 
 <p align="center">
@@ -40,6 +41,27 @@
 </table>
 
 > [See full screenshot gallery](docs/screenshots/GALLERY.md)
+
+---
+
+## iOS App
+
+**Your library in your pocket, and it keeps playing with the phone locked.**
+
+AIDJ for iPhone wraps the full web app in a native shell with a native audio
+engine, so it behaves like a real music app instead of a browser tab that iOS
+pauses:
+
+- **Keeps playing locked.** A native AVPlayer engine owns playback, crossfades and song changes, so the music doesn't stop when the screen goes dark.
+- **Real lock-screen controls.** Play, pause, Next, Back, scrubbing and **Like** (★) from the lock screen, Control Center, headphones and car Bluetooth, with **album art**.
+- **The queue keeps going.** Native holds the next 50 songs, repeat one and repeat all work locked, AI DJ tops the queue up whenever the app wakes, and unplayable songs are skipped instead of stalling.
+- **Recovers by itself.** It rides out stalls, network switches and audio interruptions, and resumes where it left off.
+- **Native DJ (beta).** Two decks straight from a playlist or your liked songs: cues, EQ with kills, filters, tempo sync, bar-aligned mixes, an auto mode and "best next" picks.
+
+> **Status: beta.** Not on the App Store yet: build it from source on a Mac and
+> sideload it. It points at your own AIDJ server. See [`mobile/README.md`](mobile/README.md)
+> for how it works and [`mobile/ios/README.md`](mobile/ios/README.md) for the native
+> code and the road to a full SwiftUI app ([#560](https://github.com/lolimmlost/aidj/issues/560)).
 
 ---
 

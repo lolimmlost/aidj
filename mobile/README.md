@@ -3,8 +3,8 @@
 The iOS app is a Capacitor shell whose WKWebView loads the live server
 (`server.url` in `capacitor.config.ts`), plus one native piece: the
 `NativeAudio` plugin, which plays the audio in AVPlayer so it keeps going with
-the screen locked (#165, #166). It is a TestFlight-only proof of concept for
-now (epic #560).
+the screen locked (#165, #166). It is in beta: built from source and sideloaded,
+not on the App Store yet (epic #560).
 
 **Non-goal (for now):** bundling the app offline. The WKWebView loads the live
 server; a standalone build is tracked in #553 and #558.
@@ -19,6 +19,8 @@ server; a standalone build is tracked in #553 and #558.
 | `src/lib/mobile/native-telemetry.ts` | Sends native engine events to Sentry Logs (`[NATIVE]`) and real problems as Sentry issues. |
 | `src/routes/debug/native-audio.tsx` | `/debug/native-audio`: a test bench for the plugin with no web player mounted. |
 | `mobile/ios-plugin/NativeAudioPlugin.swift` | The native player: two AVPlayer decks with crossfade, the native queue, Now Playing, remote commands, interruptions and stream recovery. |
+| `mobile/ios-plugin/NativeDJ.swift` | The native two-deck DJ screen (AVAudioEngine + SwiftUI), opened from the DJ page. |
+| `mobile/ios/AIDJKit/` | The Capacitor-free Swift core (models, server client, mix math), tested with `swift test`; see `mobile/ios/README.md`. |
 | `mobile/ios-plugin/NativeAudioPlugin.m` | ObjC registration so `registerPlugin('NativeAudio')` resolves on iOS. |
 | `mobile/www/index.html` | Throwaway `webDir` placeholder for `cap sync`. |
 | `mobile/test-harness.js` | Spike-era console snippet for poking the bridge by hand; `/debug/native-audio` replaces it. |
