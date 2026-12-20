@@ -937,14 +937,17 @@ public class NativeAudioPlugin: CAPPlugin {
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.isEnabled = true
         c.playCommand.addTarget { [weak self] _ in
+            if let self, self.djRemote("play") { return .success }
             self?.emitRemote("play"); self?.userPlay("remote play"); return .success
         }
         c.pauseCommand.isEnabled = true
         c.pauseCommand.addTarget { [weak self] _ in
+            if let self, self.djRemote("pause") { return .success }
             self?.emitRemote("pause"); self?.userPause("remote pause"); return .success
         }
         c.togglePlayPauseCommand.isEnabled = true
         c.togglePlayPauseCommand.addTarget { [weak self] _ in
+            if let self, self.djRemote("toggle") { return .success }
             guard let self else { return .commandFailed }
             if self.wantsToPlay {
                 self.emitRemote("pause"); self.userPause("remote toggle")
@@ -957,12 +960,14 @@ public class NativeAudioPlugin: CAPPlugin {
         // trackChanged; JS gets the plain command when native has nowhere to go.
         c.nextTrackCommand.isEnabled = true
         c.nextTrackCommand.addTarget { [weak self] _ in
+            if let self, self.djRemote("next") { return .success }
             guard let self else { return .commandFailed }
             if !(self.skipsNatively && self.skipNext()) { self.emitRemote("next") }
             return .success
         }
         c.previousTrackCommand.isEnabled = true
         c.previousTrackCommand.addTarget { [weak self] _ in
+            if let self, self.djRemote("previous") { return .success }
             guard let self else { return .commandFailed }
             if !(self.skipsNatively && self.skipBack()) { self.emitRemote("previous") }
             return .success
@@ -970,10 +975,14 @@ public class NativeAudioPlugin: CAPPlugin {
         c.likeCommand.isEnabled = true
         c.likeCommand.localizedTitle = "Like"
         c.likeCommand.localizedShortTitle = "Like"
-        c.likeCommand.addTarget { [weak self] _ in self?.onRemoteLike() ?? .commandFailed }
+        c.likeCommand.addTarget { [weak self] _ in
+            if let self, self.djRemote("like") { return .commandFailed }
+            return self?.onRemoteLike() ?? .commandFailed
+        }
         c.changePlaybackPositionCommand.isEnabled = true
         c.changePlaybackPositionCommand.addTarget { [weak self] e in
             guard let self, let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            if self.djRemote("seek") { return .commandFailed }
             self.seek(to: e.positionTime)
             self.notifyListeners("remoteCommand", data: ["command": "seek", "positionSec": e.positionTime])
             return .success
@@ -983,6 +992,7 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Full rewrite each time (cheap): elapsed + rate let the lock screen run its
     /// own scrubber and show the right play/pause button between updates.
     private func refreshNowPlaying() {
+        if djController != nil { return } // the DJ screen owns Now Playing while it's open
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: currentMeta.title,
             MPMediaItemPropertyArtist: currentMeta.artist,
@@ -999,6 +1009,51 @@ public class NativeAudioPlugin: CAPPlugin {
         refreshLikeCommand()
         // The next song's cover too, so a locked crossfade shows it straight away.
         loadArtwork(upcoming.first?.id)
+    }
+
+    // MARK: - Native DJ (proof of concept)
+
+    /// The DJ screen while it's open; lock-screen commands go to it, not the AVPlayer.
+    private var djController: UIViewController?
+    private var djHandler: ((String) -> Void)?
+
+    /// Hands a lock-screen command to the DJ screen. True when the DJ took it.
+    private func djRemote(_ command: String) -> Bool {
+        guard let h = djHandler else { return false }
+        h(command)
+        return true
+    }
+
+    @objc func openDJ(_ call: CAPPluginCall) {
+        guard let origin = call.getString("origin").flatMap(URL.init(string:)) else {
+            return call.reject("missing/invalid origin")
+        }
+        Task { @MainActor in
+            guard #available(iOS 15.0, *) else { return call.reject("Native DJ needs iOS 15") }
+            guard self.djController == nil, let host = self.bridge?.viewController else { return call.resolve() }
+            if self.wantsToPlay {
+                self.userPause("dj opened")
+                self.emitRemote("pause")
+            }
+            let model = DJModel(origin: origin, webView: self.bridge?.webView)
+            let vc = DJHostingController(model: model)
+            model.onClose = { [weak self, weak vc, weak model] in
+                model?.shutdown()
+                vc?.dismiss(animated: true)
+                guard let self else { return }
+                self.djHandler = nil
+                self.djController = nil
+                self.diag("dj closed")
+                self.refreshNowPlaying()
+            }
+            self.djHandler = { [weak model] cmd in
+                Task { @MainActor in _ = model?.remote(cmd) }
+            }
+            self.djController = vc
+            host.present(vc, animated: true)
+            self.diag("dj opened")
+            call.resolve()
+        }
     }
 
     // MARK: - Artwork (#621)
