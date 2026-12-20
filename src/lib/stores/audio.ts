@@ -24,6 +24,14 @@ export interface RadioDiscoveryArtist {
 /** How you added a song yourself (the queue shows it next to AI DJ / Autoplay picks). */
 export type UserQueued = 'next' | 'end' | 'now';
 
+/** Where an AI DJ drip pick goes: right after the current song, behind any songs you
+ *  chose to play next (Play now / Play next), so your pick still plays first. */
+export function dripInsertIndex(playlist: { id: string }[], current: number, user: Record<string, UserQueued>): number {
+  let i = current + 1;
+  while (i < playlist.length && (user[playlist[i].id] === 'next' || user[playlist[i].id] === 'now')) i++;
+  return i;
+}
+
 /** Tag songs as added by you, without dropping earlier tags. */
 const tagUser = (prev: Record<string, UserQueued>, songs: Song[], how: UserQueued) => {
   const next = { ...prev };
@@ -1149,8 +1157,9 @@ export const useAudioStore = create<AudioState>()(
         // For threshold refill: append to end of queue
         let newPlaylist: Song[];
         if (isDripTrigger) {
-          // Insert after current song position
-          const insertIndex = freshState.currentSongIndex + 1;
+          // Insert after the current song, but behind songs you chose to play next:
+          // a Play next pick stays next.
+          const insertIndex = dripInsertIndex(freshState.playlist, freshState.currentSongIndex, freshState.userQueuedSongIds);
           newPlaylist = [
             ...freshState.playlist.slice(0, insertIndex),
             ...recommendations,
