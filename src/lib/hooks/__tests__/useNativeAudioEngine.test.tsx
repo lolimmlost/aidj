@@ -97,7 +97,7 @@ const navidrome = vi.hoisted(() => ({
 vi.mock('@/lib/services/navidrome', () => navidrome);
 
 import {
-  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio,
+  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio, toNativeTrack,
   NATIVE_QUEUE_LENGTH, NATIVE_AI_DJ_MIN_AHEAD, NATIVE_PREVIOUS_LENGTH,
 } from '../useNativeAudioEngine';
 
@@ -415,6 +415,42 @@ describe('useNativeAudioEngine', () => {
     act(() => native.emit('remoteCommand', { command: 'previous' }));
     expect(opts.onRemoteNext).toHaveBeenCalledTimes(1);
     expect(opts.onRemotePrevious).toHaveBeenCalledTimes(1);
+  });
+
+  describe('lock-screen Next on the last song (#623)', () => {
+    it('is ignored with repeat off, so the music keeps playing', async () => {
+      const { opts } = setup();
+      await flush();
+      act(() => store.set({ currentSongIndex: 2, isPlaying: true }));
+      act(() => native.emit('remoteCommand', { command: 'next' }));
+      expect(opts.onRemoteNext).not.toHaveBeenCalled();
+      expect(store.get().isPlaying).toBe(true);
+      expect(store.get().currentSongIndex).toBe(2);
+    });
+
+    it('asks AI DJ for more songs instead', async () => {
+      const { opts } = setup();
+      await flush();
+      act(() => store.set({ currentSongIndex: 2, isPlaying: true, aiDJEnabled: true }));
+      (store.get().monitorQueueForAIDJ as ReturnType<typeof vi.fn>).mockClear();
+      act(() => native.emit('remoteCommand', { command: 'next' }));
+      expect(opts.onRemoteNext).not.toHaveBeenCalled();
+      expect(store.get().monitorQueueForAIDJ).toHaveBeenCalled();
+    });
+
+    it('still wraps on repeat-all', async () => {
+      const { opts } = setup();
+      await flush();
+      act(() => store.set({ currentSongIndex: 2, repeatMode: 'all' }));
+      act(() => native.emit('remoteCommand', { command: 'next' }));
+      expect(opts.onRemoteNext).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('sends cover art for the lock screen when the song has an album (#621)', () => {
+    expect(toNativeTrack({ ...song('a'), albumId: 'al 1' } as never, 'https://x.test').artworkUrl)
+      .toBe('https://x.test/api/navidrome/rest/getCoverArt?id=al%201&size=600');
+    expect(toNativeTrack(song('b') as never, 'https://x.test').artworkUrl).toBeUndefined();
   });
 
   describe('lock-screen Next / Back (#577)', () => {

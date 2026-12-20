@@ -100,6 +100,8 @@ export function toNativeTrack(song: Song, origin = window.location.origin): Nati
     artist: song.artist || '',
     album: song.album,
     durationSec: song.duration && song.duration > 0 ? song.duration : undefined,
+    // Lock-screen / Control Center art (#621); same route the web player uses.
+    artworkUrl: song.albumId ? `${origin}/api/navidrome/rest/getCoverArt?id=${encodeURIComponent(song.albumId)}&size=600` : undefined,
   };
 }
 
@@ -610,6 +612,13 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
             if (s.isPlaying) { s.markUserPause(); s.setIsPlaying(false); }
             break;
           case 'next':
+            // Last song, repeat off: keep playing (#623). The store's "stop at the end"
+            // would stop the music and leave native on a song the store moved off.
+            if (s.repeatMode === 'off' && s.currentSongIndex >= s.playlist.length - 1) {
+              nativeLog('info', 'remote next at end of queue: ignored', { songId: s.playlist[s.currentSongIndex]?.id });
+              topUpAIDJ();
+              break;
+            }
             o.onRemoteNext();
             break;
           case 'previous':

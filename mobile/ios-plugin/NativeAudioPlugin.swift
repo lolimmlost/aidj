@@ -66,6 +66,9 @@ import Network
  *    still unacked, so a like made while locked is applied to the right song
  *    when JS runs again (and retried if saving failed).
  *  - Native skips only while it plays the song JS's queue follows.
+ *
+ * Rev 6: lock-screen / Control Center cover art (#621), fetched off the main
+ * thread from each track's `artworkUrl`, cached (20), next song prefetched.
  */
 @objc(NativeAudioPlugin)
 public class NativeAudioPlugin: CAPPlugin {
@@ -130,8 +133,11 @@ public class NativeAudioPlugin: CAPPlugin {
         let durationSec: Double?
         /// Starred in the library, when JS knows (#617).
         let liked: Bool?
+        /// Cover art for the lock screen (#621).
+        let artworkUrl: URL?
 
-        init(id: String, url: URL, title: String, artist: String, album: String?, durationSec: Double?, liked: Bool?) {
+        init(id: String, url: URL, title: String, artist: String, album: String?, durationSec: Double?, liked: Bool?,
+             artworkUrl: URL? = nil) {
             self.id = id
             self.url = url
             self.title = title
@@ -139,13 +145,15 @@ public class NativeAudioPlugin: CAPPlugin {
             self.album = album
             self.durationSec = durationSec
             self.liked = liked
+            self.artworkUrl = artworkUrl
         }
 
         init?(_ o: JSObject) {
             guard let id = o["id"] as? String, !id.isEmpty,
                   let url = (o["url"] as? String).flatMap(URL.init(string:)) else { return nil }
             self.init(id: id, url: url, title: o["title"] as? String ?? "", artist: o["artist"] as? String ?? "",
-                      album: o["album"] as? String, durationSec: o["durationSec"] as? Double, liked: o["liked"] as? Bool)
+                      album: o["album"] as? String, durationSec: o["durationSec"] as? Double, liked: o["liked"] as? Bool,
+                      artworkUrl: (o["artworkUrl"] as? String).flatMap(URL.init(string:)))
         }
     }
     /// Tracks after the current one, in play order.
@@ -257,14 +265,17 @@ public class NativeAudioPlugin: CAPPlugin {
         let meta = (call.getString("title") ?? "", call.getString("artist") ?? "",
                     call.getString("album"), call.getDouble("durationSec"))
         let liked = call.getBool("liked")
+        let artworkUrl = call.getString("artworkUrl").flatMap(URL.init(string:))
         let track = id.flatMap { $0.isEmpty ? nil : Track(id: $0, url: url, title: meta.0, artist: meta.1,
-                                                          album: meta.2, durationSec: meta.3, liked: liked) }
+                                                          album: meta.2, durationSec: meta.3, liked: liked,
+                                                          artworkUrl: artworkUrl) }
         DispatchQueue.main.async {
             self.cancelFade(promoteIncoming: false)
             self.inactiveDeck.pause()
             self.inactiveDeck.replaceCurrentItem(with: nil)
             self.currentSongId = id
             self.currentTrack = track
+            self.rememberArtwork(track)
             self.currentMeta = meta
             if let id, let liked { self.setLikedFromJS(id, liked) }
             self.retriesLeft = self.retryBudget
@@ -305,7 +316,10 @@ public class NativeAudioPlugin: CAPPlugin {
             // pick on play), and a Next from there would skip from the wrong song.
             let matches = forSong == nil || forSong == self.currentSongId
             self.skipsNatively = remoteSkips == "native" && matches
-            for t in tracks + previous { if let l = t.liked { self.setLikedFromJS(t.id, l) } }
+            for t in tracks + previous {
+                if let l = t.liked { self.setLikedFromJS(t.id, l) }
+                self.rememberArtwork(t)
+            }
             if let forSong, !matches, let mine = self.currentSongId {
                 // Sent before JS heard about a native transition. Native's song can be
                 // ahead of forSong (crossfade, end, Next) or behind it (Back). On
@@ -627,6 +641,7 @@ public class NativeAudioPlugin: CAPPlugin {
             self.pushBehind(self.currentTrack)
             self.currentSongId = nextId
             self.currentTrack = nextTrack
+            self.rememberArtwork(nextTrack)
             self.currentMeta = meta
             self.retriesLeft = self.retryBudget
             self.lastPlayingPosition = 0
@@ -978,10 +993,73 @@ public class NativeAudioPlugin: CAPPlugin {
         ]
         if let album = currentMeta.album { info[MPMediaItemPropertyAlbumTitle] = album }
         if let d = currentDuration() ?? currentMeta.durationSec { info[MPMediaItemPropertyPlaybackDuration] = d }
+        if let art = artworkItem(for: currentSongId) { info[MPMediaItemPropertyArtwork] = art }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = wantsToPlay && !isInterrupted ? .playing : .paused
         refreshLikeCommand()
-        // TODO: async-load artworkUrl → MPMediaItemArtwork.
+        // The next song's cover too, so a locked crossfade shows it straight away.
+        loadArtwork(upcoming.first?.id)
+    }
+
+    // MARK: - Artwork (#621)
+
+    /// Cover-art URL per song id, from the tracks JS sends (play, setQueue, crossfadeTo).
+    private var artworkUrlById: [String: URL] = [:]
+    private let artworkCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 20
+        return c
+    }()
+    private var artworkLoading = Set<String>()
+    /// Failed once this session: don't ask again (missing art, or the image didn't decode).
+    private var artworkFailed = Set<String>()
+    /// The MPMediaItemArtwork for the current song, reused across Now Playing rewrites.
+    private var currentArtwork: (id: String, item: MPMediaItemArtwork)?
+
+    private func rememberArtwork(_ t: Track?) {
+        guard let t, let url = t.artworkUrl else { return }
+        artworkUrlById[t.id] = url
+        if artworkUrlById.count > 400 {
+            var keep = Set(upcoming.map(\.id) + behind.map(\.id))
+            if let id = currentSongId { keep.insert(id) }
+            keep.insert(t.id)
+            artworkUrlById = artworkUrlById.filter { keep.contains($0.key) }
+        }
+    }
+
+    private func artworkItem(for id: String?) -> MPMediaItemArtwork? {
+        guard let id, !id.isEmpty else { return nil }
+        if let c = currentArtwork, c.id == id { return c.item }
+        guard let img = artworkCache.object(forKey: id as NSString) else {
+            loadArtwork(id)
+            return nil
+        }
+        let item = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        currentArtwork = (id, item)
+        return item
+    }
+
+    /// Fetch a cover off the main thread (session cookies come from the shared store,
+    /// like the streams). Never blocks playback or Now Playing.
+    private func loadArtwork(_ id: String?) {
+        guard let id, let url = artworkUrlById[id], !artworkLoading.contains(id), !artworkFailed.contains(id),
+              artworkCache.object(forKey: id as NSString) == nil else { return }
+        artworkLoading.insert(id)
+        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let image = (200..<300).contains(status) ? data.flatMap { UIImage(data: $0) } : nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.artworkLoading.remove(id)
+                guard let image else {
+                    self.artworkFailed.insert(id)
+                    self.diag("artwork unavailable for \(id) (http \(status)\(error.map { ", \($0.localizedDescription)" } ?? ""))")
+                    return
+                }
+                self.artworkCache.setObject(image, forKey: id as NSString)
+                if id == self.currentSongId { self.refreshNowPlaying() }
+            }
+        }.resume()
     }
 
     private func onTimeControlStatus(_ player: AVPlayer) {
