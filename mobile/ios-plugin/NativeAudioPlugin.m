@@ -15,4 +15,5 @@ CAP_PLUGIN(NativeAudioPlugin, "NativeAudio",
     CAP_PLUGIN_METHOD(getState, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(setNowPlayingLiked, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(ackRemoteLikes, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(openDJ, CAPPluginReturnPromise);
 )

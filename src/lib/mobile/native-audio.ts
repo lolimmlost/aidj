@@ -122,6 +122,11 @@ export interface NativeAudioPlugin {
 
   /** Tell native whether a song is starred (the playing one, or when its star changes). */
   setNowPlayingLiked(options: { songId: string; liked: boolean }): Promise<void>;
+  /**
+   * Open the native two-deck DJ screen (proof of concept, iOS 15+). Pauses the
+   * normal player. `origin` is the server the DJ screen calls (playlists, grids, streams).
+   */
+  openDJ(options: { origin: string }): Promise<void>;
 
   /** The web app saved these lock-screen likes (or dropped them for a newer tap); native forgets them. */
   ackRemoteLikes(options: { seqs: number[] }): Promise<void>;
@@ -209,6 +214,7 @@ const webShim: NativeAudioPlugin = {
   async setQueue() {},
   async setNowPlayingLiked() {},
   async ackRemoteLikes() {},
+  async openDJ() {},
   async getState() {
     return {
       songId: null, isPlaying: false, isAudible: false, playerState: 'idle',

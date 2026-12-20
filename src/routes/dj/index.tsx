@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import type { ReactNode } from "react";
-import { ChevronRight, Disc, ListMusic, Settings, Shuffle, Wand2 } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronRight, Disc, Disc3, ListMusic, Settings, Shuffle, Wand2 } from "lucide-react";
+import { NativeAudio, isNativeAudioAvailable } from "@/lib/mobile/native-audio";
 import { loginRedirect } from "~/lib/auth/login-redirect";
 import { Card } from "@/components/ui/card";
 import { PageLayout } from "@/components/ui/page-layout";
@@ -32,6 +33,9 @@ function ToolRow({ to, icon, title, line }: { to: "/dj/set-builder" | "/dj/setti
 
 function DJIndex() {
   const { user } = Route.useRouteContext();
+  // Native two-deck DJ (iOS app only; proof of concept)
+  const [nativeDJ, setNativeDJ] = useState(false);
+  useEffect(() => setNativeDJ(isNativeAudioAvailable()), []);
   return (
     <PageLayout title="DJ" icon={<Disc className="h-5 w-5" />} backLink="" compact>
       <div className="mx-auto max-w-3xl space-y-3">
@@ -41,6 +45,23 @@ function DJIndex() {
         <Card className="p-3 sm:p-4">
           <AIDJToggle />
         </Card>
+
+        {nativeDJ && (
+          <Card className="p-0 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => void NativeAudio.openDJ({ origin: window.location.origin }).catch(() => {})}
+              className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/50"
+            >
+              <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/15 text-primary"><Disc3 className="size-4" /></div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium">Native DJ <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase">beta</span></div>
+                <div className="truncate text-xs text-muted-foreground">Two decks from a playlist: cues, EQ, filters, synced mixes. Keeps going locked</div>
+              </div>
+              <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+            </button>
+          </Card>
+        )}
 
         <Card className="divide-y overflow-hidden p-0">
           {user?.role === "admin" && (
