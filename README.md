@@ -9,6 +9,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4">
   <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL">
+  <a href="#ios-app"><img src="https://img.shields.io/badge/iOS_app-beta-000000?style=flat-square&logo=apple&logoColor=white" alt="iOS app: beta"></a>
 </p>
 
 <p align="center">
@@ -40,6 +41,33 @@
 </table>
 
 > [See full screenshot gallery](docs/screenshots/GALLERY.md)
+
+---
+
+## iOS App
+
+**Your library in your pocket, and it keeps playing with the phone locked.**
+
+AIDJ for iPhone wraps the full web app in a native shell with a native audio
+engine, so it behaves like a real music app instead of a browser tab that iOS
+pauses:
+
+- **Keeps playing locked.** A native AVPlayer engine owns playback, crossfades and song changes, so the music doesn't stop when the screen goes dark.
+- **Real lock-screen controls.** Play, pause, Next, Back, scrubbing and **Like** (★) from the lock screen, Control Center, headphones and car Bluetooth, with **album art**.
+- **The queue keeps going.** Native holds the next 50 songs, repeat one and repeat all work locked, AI DJ tops the queue up whenever the app wakes, and unplayable songs are skipped instead of stalling.
+- **Recovers by itself.** It rides out stalls, network switches and audio interruptions, and resumes where it left off.
+- **Native DJ (beta).** Two decks straight from a playlist or your liked songs: cues, EQ with kills, filters, tempo sync, bar-aligned mixes, an auto mode and "best next" picks.
+
+> **Status: beta.** Not on the App Store yet. Build it on a Mac with
+> [`mobile/build-ios.sh`](mobile/build-ios.sh), pointed at your own AIDJ server
+> (`CAP_SERVER_URL`), and sideload the `.ipa`:
+>
+> - With a free Apple ID the install lasts **7 days**, then you re-sign it. A paid developer account gives you TestFlight instead.
+> - Needs **iOS 13+**; the native DJ needs **iOS 15+**.
+>
+> [`mobile/README.md`](mobile/README.md) covers building, installing and how playback is split;
+> [`mobile/ios/README.md`](mobile/ios/README.md) the native code and the road to a full SwiftUI app
+> ([#560](https://github.com/lolimmlost/aidj/issues/560)).
 
 ---
 
@@ -156,7 +184,8 @@
 | Database | [PostgreSQL](https://www.postgresql.org/) + [Drizzle ORM](https://orm.drizzle.team/) (22 schemas, 30 migrations) |
 | Auth | [Better Auth](https://www.better-auth.com/) (email/password, two-factor by authenticator app or email code, optional GitHub / Google OAuth) |
 | Charts | [Recharts](https://recharts.org/) |
-| Audio | Web Audio API, dual-deck crossfade engine |
+| Audio | Web Audio API, dual-deck crossfade engine (browser); AVPlayer and AVAudioEngine (iOS app) |
+| iOS app | [Capacitor 6](https://capacitorjs.com/) shell + Swift: a native audio plugin, a SwiftUI DJ screen, and AIDJKit, a Capacitor-free Swift core tested with `swift test` |
 | Real-time | WebSocket (cross-device sync, collaborative playlists) |
 | Testing | [Vitest](https://vitest.dev/) + [React Testing Library](https://testing-library.com/), [Playwright](https://playwright.dev/) E2E |
 | CI/CD | GitHub Actions, Cloudflare Pages |
@@ -310,6 +339,11 @@ src/
 │   ├── settings/        # Playback, services, profile, notifications
 │   └── tasks/           # Background task management
 └── styles.css
+
+mobile/                  # iOS app (see mobile/README.md)
+├── build-ios.sh         # Builds the unsigned .ipa on a Mac
+├── ios-plugin/          # Capacitor bridge: NativeAudioPlugin (AVPlayer engine), NativeDJ (two-deck DJ)
+└── ios/AIDJKit/         # Capacitor-free Swift core: models, server client, mix math (+ tests)
 ```
 
 ---

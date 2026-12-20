@@ -255,7 +255,7 @@
 | `backfill-temporal-data.ts` | Backfill temporal metadata for listening history |
 | `check-tables.ts` | Verify database table integrity |
 | `capture-readme-screenshots.ts` | Capture app screenshots for README |
-| `update-readme-with-screenshots.ts` | Update README with captured screenshots |
+| `update-readme-with-screenshots.ts.disabled` | Old README generator, disabled: it rewrote the whole README from an outdated template |
 
 ## Migrations (`drizzle/`)
 
