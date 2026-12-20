@@ -4,6 +4,7 @@ import Capacitor
 import AVFoundation
 import MediaPlayer
 import Network
+import WebKit
 
 /**
  * NativeAudioPlugin — rev 4 (native queue auto-advance + fixes from Sentry logs).
@@ -69,6 +70,10 @@ import Network
  *
  * Rev 6: lock-screen / Control Center cover art (#621), fetched off the main
  * thread from each track's `artworkUrl`, cached (20), next song prefetched.
+ *
+ * Rev 8: songs stored on the device (NativeTrackCache.swift, #616). The current
+ * song downloads while it streams, then the next ones; a stored song plays
+ * from its file (load). Logged as "cache: ...".
  *
  * Rev 7: sound for the web visualizers (NativeVisualizer.swift). While JS has
  * setVisualizer({ enabled: true }), each newly ready item gets a pass-through
@@ -193,6 +198,11 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Song id whose automatic transition already started (once per song).
     private var autoAdvancedFrom: String?
 
+    // MARK: Song cache (rev 8)
+
+    private let trackCache = NativeTrackCache()
+    private var networkKind: DownloadPlan.Network = .wifi
+
     // MARK: Visualizer (rev 7)
 
     private let vizRingA = VizRing()
@@ -256,8 +266,17 @@ public class NativeAudioPlugin: CAPPlugin {
             })
         }
 
+        trackCache.log = { [weak self] in self?.diag($0) }
+        nc.addObserver(self, selector: #selector(onPowerStateChange(_:)),
+                       name: .NSProcessInfoPowerStateDidChange, object: nil)
         pathMonitor.pathUpdateHandler = { [weak self] path in
-            DispatchQueue.main.async { self?.onPath(path.status == .satisfied) }
+            let kind: DownloadPlan.Network = path.status != .satisfied ? .offline
+                : path.isConstrained ? .constrained : path.isExpensive ? .cellular : .wifi
+            DispatchQueue.main.async {
+                self?.onPath(path.status == .satisfied)
+                self?.networkKind = kind
+                self?.pushCacheConditions()
+            }
         }
         pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
     }
@@ -298,6 +317,8 @@ public class NativeAudioPlugin: CAPPlugin {
             self.lastPlayingPosition = 0
             self.autoAdvancedFrom = nil
             self.load(url: url, on: self.activeDeck, songId: id, at: nil)
+            self.refreshCookies()
+            self.refreshCache()
             self.activeDeck.volume = 1.0
             self.userPlay("play()")
             call.resolve()
@@ -357,6 +378,8 @@ public class NativeAudioPlugin: CAPPlugin {
                 self.behind = Array(previous.prefix(self.maxBehind))
             }
             self.trimLiked()
+            self.refreshCookies()
+            self.refreshCache()
             call.resolve()
         }
     }
@@ -440,7 +463,16 @@ public class NativeAudioPlugin: CAPPlugin {
     }
 
     private func load(url: URL, on deck: AVPlayer, songId: String?, at position: Double?) {
-        let item = AVPlayerItem(url: url)
+        // A stored song plays from its file (#616); otherwise stream it while it downloads.
+        var source = url
+        if let songId, let hit = trackCache.file(for: songId) {
+            source = hit.url
+            diag("cache: playing \(songId) from the phone (\(hit.version))")
+        } else {
+            if url.isFileURL, let t = currentTrack, t.id == songId { source = t.url } // stored file was removed
+            if let songId { diag("cache: streaming \(songId) (not stored yet)") }
+        }
+        let item = AVPlayerItem(url: source)
         // A new item can reuse a freed one's address: forget any failure recorded under it.
         if failedItems.count > 64 { failedItems.removeAll() }
         failedItems.remove(ObjectIdentifier(item))
@@ -1028,6 +1060,44 @@ public class NativeAudioPlugin: CAPPlugin {
         loadArtwork(upcoming.first?.id)
     }
 
+    // MARK: - Song cache (rev 8)
+
+    /// Tell the downloader what plays now and next (cheap; it replans only on change).
+    private func refreshCache() {
+        let item = { (t: Track) in NativeTrackCache.Item(id: t.id, url: t.url, durationSec: t.durationSec) }
+        trackCache.update(current: currentTrack.map(item), upcoming: upcoming.prefix(6).map(item))
+        // While a streamed song starts or buffers, downloads wait (they'd compete for bandwidth).
+        let streaming = (activeDeck.currentItem?.asset as? AVURLAsset).map { !$0.url.isFileURL } ?? false
+        trackCache.setHeld(streaming && wantsToPlay && (activeDeck.timeControlStatus != .playing || currentPosition() < 8))
+    }
+
+    private func pushCacheConditions() {
+        trackCache.setConditions(.init(network: networkKind, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+    }
+
+    @objc private func onPowerStateChange(_ n: Notification) {
+        DispatchQueue.main.async { self.pushCacheConditions() }
+    }
+
+    /// Downloads use the web view's session cookie, like the stream requests.
+    private func refreshCookies() {
+        guard let host = (currentTrack?.url ?? upcoming.first?.url)?.host else { return }
+        let matches = { (c: HTTPCookie) -> Bool in
+            let d = c.domain.hasPrefix(".") ? String(c.domain.dropFirst()) : c.domain
+            return host == d || host.hasSuffix("." + d)
+        }
+        let apply = { [weak self] (cookies: [HTTPCookie]) in
+            var mine = cookies.filter(matches)
+            if mine.isEmpty { mine = (HTTPCookieStorage.shared.cookies ?? []).filter(matches) }
+            self?.trackCache.setCookieHeader(HTTPCookie.requestHeaderFields(with: mine)["Cookie"])
+        }
+        if let store = bridge?.webView?.configuration.websiteDataStore.httpCookieStore {
+            store.getAllCookies(apply)
+        } else {
+            apply([])
+        }
+    }
+
     // MARK: - Visualizer (rev 7)
 
     @objc func setVisualizer(_ call: CAPPluginCall) {
@@ -1213,6 +1283,7 @@ public class NativeAudioPlugin: CAPPlugin {
             guard let self else { return }
             if self.activeDeck.timeControlStatus == .playing { self.lastPlayingPosition = self.currentPosition() }
             self.checkAutoAdvance()
+            self.refreshCache()
             self.notifyListeners("positionChange", data: self.stateDict())
             self.emitStateIfChanged(force: false)
         }
