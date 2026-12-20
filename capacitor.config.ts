@@ -41,6 +41,8 @@ const config: CapacitorConfig = {
     cleartext: false,
     // The app's own host (streams and cover art go through it too).
     allowNavigation: [serverHost],
+    // errorPath 'offline.html' (the native offline screen) is set by mobile/build-ios.sh
+    // in the generated iOS config: this file's type doesn't list it.
   },
   ios: {
     // Required entitlement for background audio is added in Xcode

@@ -54,6 +54,7 @@ import { useWebAudioGraph } from '@/lib/hooks/useWebAudioGraph';
 import { useDeckEventHandlers } from '@/lib/hooks/useDeckEventHandlers';
 import { useSongLoader } from '@/lib/hooks/useSongLoader';
 import { useNativeAudioEngine, isNativeAudioMode } from '@/lib/hooks/useNativeAudioEngine';
+import { getNativeAnalyser } from '@/components/visualizer/native-analyser';
 import { NativeAudio } from '@/lib/mobile/native-audio';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { haptic } from '@/lib/utils/haptics';
@@ -1792,8 +1793,11 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
         isShuffled={isShuffled}
         repeatMode={repeatMode}
         analyserNode={
-          // eslint-disable-next-line react-hooks/refs -- analyser node identity is stable once created
-          webAudioAnalyserRef.current
+          nativeAudio
+            ? // iOS app: AVPlayer bypasses Web Audio; native sends the sound instead (native-analyser.ts)
+              (getNativeAnalyser() as unknown as AnalyserNode)
+            : // eslint-disable-next-line react-hooks/refs -- analyser node identity is stable once created
+              webAudioAnalyserRef.current
         }
         onTogglePlayPause={remoteAwareTogglePlayPause}
         onPrevious={remoteAwarePrevious}
