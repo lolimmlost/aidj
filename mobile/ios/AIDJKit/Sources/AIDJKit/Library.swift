@@ -12,9 +12,16 @@ public struct LibrarySong: Equatable, Identifiable, Codable {
     public let durationSec: Double?
     public var starred: Bool
     public let track: Int?
+    public var year: Int?
+    public var genre: String?
+    public var playCount: Int?
+    /// File type, e.g. "flac", "mp3".
+    public var suffix: String?
+    public var bitRate: Int?
 
     public init(id: String, title: String, artist: String = "", album: String? = nil, albumId: String? = nil,
-                durationSec: Double? = nil, starred: Bool = false, track: Int? = nil) {
+                durationSec: Double? = nil, starred: Bool = false, track: Int? = nil, year: Int? = nil,
+                genre: String? = nil, playCount: Int? = nil, suffix: String? = nil, bitRate: Int? = nil) {
         self.id = id
         self.title = title
         self.artist = artist
@@ -23,6 +30,22 @@ public struct LibrarySong: Equatable, Identifiable, Codable {
         self.durationSec = durationSec
         self.starred = starred
         self.track = track
+        self.year = year
+        self.genre = genre
+        self.playCount = playCount
+        self.suffix = suffix
+        self.bitRate = bitRate
+    }
+
+    /// "Artist · Album · 2013", leaving out what's missing.
+    public var subtitle: String {
+        [artist, album ?? "", year.map(String.init) ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// "FLAC · 1411 kbps", when known.
+    public var format: String? {
+        let parts = [suffix?.uppercased(), bitRate.map { "\($0) kbps" }].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
@@ -83,7 +106,9 @@ public enum Subsonic {
         return LibrarySong(id: id, title: title, artist: o["artist"] as? String ?? "",
                            album: o["album"] as? String, albumId: str(o["albumId"]),
                            durationSec: num(o["duration"]), starred: o["starred"] != nil,
-                           track: num(o["track"]).map { Int($0) })
+                           track: num(o["track"]).map { Int($0) }, year: num(o["year"]).map { Int($0) },
+                           genre: o["genre"] as? String, playCount: num(o["playCount"]).map { Int($0) },
+                           suffix: o["suffix"] as? String, bitRate: num(o["bitRate"]).map { Int($0) })
     }
 
     public static func songs(_ any: Any?) -> [LibrarySong] {
@@ -137,6 +162,11 @@ public enum Subsonic {
         albums((try body(data)["artist"] as? [String: Any])?["album"])
     }
 
+    /// getSong: one song with everything the server knows.
+    public static func oneSong(_ data: Data) throws -> LibrarySong? {
+        (try body(data)["song"] as? [String: Any]).flatMap(song)
+    }
+
     /// search3.
     public static func search(_ data: Data) throws -> SearchResults {
         let r = try body(data)["searchResult3"] as? [String: Any] ?? [:]
@@ -160,6 +190,84 @@ public enum Subsonic {
     }
 }
 
+/// A line of synced lyrics.
+public struct LyricLine: Equatable, Codable {
+    public let time: Double
+    public let text: String
+    public init(time: Double, text: String) { self.time = time; self.text = text }
+}
+
+/// A song's lyrics, from the app's /api/lyrics (Navidrome or LRCLIB, cached by the server).
+public struct Lyrics: Equatable, Codable {
+    public var synced: [LyricLine]
+    public var plain: String?
+    public var instrumental: Bool
+    public var source: String?
+
+    public var isEmpty: Bool { synced.isEmpty && (plain ?? "").isEmpty && !instrumental }
+
+    public init(synced: [LyricLine] = [], plain: String? = nil, instrumental: Bool = false, source: String? = nil) {
+        self.synced = synced
+        self.plain = plain
+        self.instrumental = instrumental
+        self.source = source
+    }
+
+    public static func parse(_ data: Data) throws -> Lyrics {
+        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SubsonicError.notJSON }
+        let lines = (o["syncedLyrics"] as? [[String: Any]] ?? []).compactMap { l -> LyricLine? in
+            guard let t = (l["time"] as? NSNumber)?.doubleValue, let text = l["text"] as? String else { return nil }
+            return LyricLine(time: t, text: text)
+        }.sorted { $0.time < $1.time }
+        let plain = (o["lyrics"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        return Lyrics(synced: lines, plain: plain, instrumental: o["instrumental"] as? Bool ?? false,
+                      source: o["source"] as? String)
+    }
+
+    /// The synced line being sung at `position`, or nil before the first.
+    public func lineIndex(at position: Double) -> Int? {
+        guard let first = synced.first, position >= first.time else { return nil }
+        var lo = 0, hi = synced.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if synced[mid].time <= position { lo = mid } else { hi = mid - 1 }
+        }
+        return lo
+    }
+}
+
+/// A play from AIDJ's listening history (/api/listening-history/full).
+public struct HistoryEntry: Equatable, Identifiable {
+    public let id: String
+    public let songId: String
+    public let title: String
+    public let artist: String
+    public let album: String?
+    public let playedAt: Date
+    public let skipped: Bool
+
+    public var song: LibrarySong { LibrarySong(id: songId, title: title, artist: artist, album: album) }
+}
+
+public enum History {
+    /// One page of history, newest first, and the cursor for the next page.
+    public static func parse(_ data: Data) throws -> (entries: [HistoryEntry], next: String?) {
+        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SubsonicError.notJSON }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let plain = ISO8601DateFormatter()
+        let entries = (o["history"] as? [[String: Any]] ?? []).compactMap { h -> HistoryEntry? in
+            guard let songId = h["songId"] as? String, let title = h["title"] as? String,
+                  let at = (h["playedAt"] as? String).flatMap({ f.date(from: $0) ?? plain.date(from: $0) }) else { return nil }
+            let id = (h["id"] as? String) ?? (h["id"] as? NSNumber)?.stringValue ?? "\(songId)@\(at.timeIntervalSince1970)"
+            return HistoryEntry(id: id, songId: songId, title: title, artist: h["artist"] as? String ?? "",
+                                album: h["album"] as? String, playedAt: at, skipped: h["skipDetected"] as? Bool ?? false)
+        }
+        let more = o["hasMore"] as? Bool ?? false
+        return (entries, more ? o["nextCursor"] as? String : nil)
+    }
+}
+
 /// When a listen counts as a play (scrobble): the same rule as the web player.
 public enum PlayRule {
     /// `thresholdPercent` of the song heard, or 4 minutes, whichever comes first.
@@ -178,16 +286,21 @@ public final class Outbox {
         case scrobble(songId: String, at: Date)
         case star(songId: String)
         case unstar(songId: String)
+        /// AIDJ's own listening history (stats, recommendations), next to the scrobble.
+        case history(songId: String, title: String, artist: String, album: String?, durationSec: Double, playedSec: Double, at: Date)
 
         public var songId: String {
             switch self {
             case .scrobble(let id, _), .star(let id), .unstar(let id): return id
+            case .history(let id, _, _, _, _, _, _): return id
             }
         }
 
         var isLike: Bool {
-            if case .scrobble = self { return false }
-            return true
+            switch self {
+            case .star, .unstar: return true
+            case .scrobble, .history: return false
+            }
         }
     }
 

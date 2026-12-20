@@ -82,6 +82,7 @@ const store = vi.hoisted(() => {
     get: () => state,
     useAudioStore: Object.assign(() => state, {
       getState: () => state,
+      setState: (patch: Partial<S>) => set(patch),
       subscribe: (fn: (s: S, p: S) => void) => { subs.add(fn); return () => subs.delete(fn); },
     }),
   };
@@ -97,7 +98,7 @@ const navidrome = vi.hoisted(() => ({
 vi.mock('@/lib/services/navidrome', () => navidrome);
 
 import {
-  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio, toNativeTrack, songsFromNative,
+  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio, toNativeTrack, songsFromNative, applyQueueCommand,
   NATIVE_QUEUE_LENGTH, NATIVE_AI_DJ_MIN_AHEAD, NATIVE_PREVIOUS_LENGTH,
 } from '../useNativeAudioEngine';
 
@@ -477,6 +478,47 @@ describe('useNativeAudioEngine', () => {
     expect(store.get().currentSongIndex).toBe(1);
     expect(store.get().isPlaying).toBe(true);
     expect(native.calls.filter((c) => c.name === 'play' || c.name === 'crossfadeTo')).toEqual([]);
+  });
+
+  describe('queue edits from native screens', () => {
+    const songs = (...ids: string[]) => ids.map((id) => ({ id, url: '', title: id, artist: '', duration: 0 }));
+    const withQueue = () => {
+      const st = {
+        addToQueueNext: vi.fn(), addToQueueEnd: vi.fn(), removeFromQueue: vi.fn(),
+        reorderQueue: vi.fn(), clearQueue: vi.fn(),
+      };
+      store.set({ playlist: songs('a', 'b', 'c', 'd'), currentSongIndex: 1, ...st } as never);
+      return st;
+    };
+
+    it('plays next and adds to the end through the store', () => {
+      const st = withQueue();
+      applyQueueCommand({ op: 'next', songs: [{ id: 'x', title: 'X', artist: '' }] });
+      expect(st.addToQueueNext).toHaveBeenCalledWith([expect.objectContaining({ id: 'x', url: '/api/navidrome/stream/x' })]);
+      applyQueueCommand({ op: 'end', songs: [{ id: 'y', title: 'Y', artist: '' }] });
+      expect(st.addToQueueEnd).toHaveBeenCalledWith([expect.objectContaining({ id: 'y' })]);
+    });
+
+    it('maps Up next positions to the playlist, falling back to the song id', () => {
+      const st = withQueue();
+      applyQueueCommand({ op: 'remove', songId: 'c', position: 0 });
+      expect(st.removeFromQueue).toHaveBeenCalledWith(2);
+      applyQueueCommand({ op: 'remove', songId: 'd', position: 0 }); // stale position: found by id
+      expect(st.removeFromQueue).toHaveBeenLastCalledWith(3);
+      applyQueueCommand({ op: 'remove', songId: 'a', position: 5 }); // only songs after the current one
+      expect(st.removeFromQueue).toHaveBeenCalledTimes(2);
+      applyQueueCommand({ op: 'move', songId: 'd', from: 1, to: 0 });
+      expect(st.reorderQueue).toHaveBeenCalledWith(3, 2);
+      applyQueueCommand({ op: 'clear' });
+      expect(st.clearQueue).toHaveBeenCalled();
+    });
+
+    it('jumps to a queued song through the store', () => {
+      withQueue();
+      applyQueueCommand({ op: 'jump', songId: 'd', position: 1 });
+      expect(store.get().currentSongIndex).toBe(3);
+      expect(store.get().isPlaying).toBe(true);
+    });
   });
 
   describe('lock-screen Next / Back (#577)', () => {

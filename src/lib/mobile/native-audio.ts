@@ -61,6 +61,16 @@ export interface NativeSongRef {
   durationSec?: number;
 }
 
+/** A queue edit made on a native screen (positions count from the song after the current one). */
+export interface NativeQueueCommand {
+  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump';
+  songs?: NativeSongRef[];
+  songId?: string;
+  position?: number;
+  from?: number;
+  to?: number;
+}
+
 export interface NativePlaybackState {
   songId: string | null;
   /** Transport intent: the user asked for playback (may still be buffering). */
@@ -204,6 +214,9 @@ export interface NativeAudioPlugin {
     eventName: 'diagnostic',
     cb: (d: { message: string; positionSec: number; songId?: string }) => void,
   ): Promise<PluginListenerHandle>;
+
+  /** A queue edit made on a native screen; native already applied it. */
+  addListener(eventName: 'queueCommand', cb: (c: NativeQueueCommand) => void): Promise<PluginListenerHandle>;
 
   /** A native screen started playing this list from `index` (native owns it); the web app follows. */
   addListener(

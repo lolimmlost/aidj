@@ -3,7 +3,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useAudioStore } from '@/lib/stores/audio';
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
-import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef } from '@/lib/mobile/native-audio';
+import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef, type NativeQueueCommand } from '@/lib/mobile/native-audio';
 import { nativeLog, nativeProblem, isProblemDiagnostic, tagNativeSession } from '@/lib/mobile/native-telemetry';
 import type { Song } from './useDualDeckAudio';
 import type { Song as StoreSong } from '@/lib/types/song';
@@ -104,6 +104,46 @@ export function toNativeTrack(song: Song, origin = window.location.origin): Nati
     // Lock-screen / Control Center art (#621); same route the web player uses.
     artworkUrl: song.albumId ? `${origin}/api/navidrome/rest/getCoverArt?id=${encodeURIComponent(song.albumId)}&size=600` : undefined,
   };
+}
+
+/** A queue edit from a native screen; positions count from the song after the current one. */
+export function applyQueueCommand(c: NativeQueueCommand) {
+  const st = useAudioStore.getState();
+  // Find the song by position when it matches, else by id after the current song.
+  const indexOf = (songId: string | undefined, position: number | undefined) => {
+    const at = position != null ? st.currentSongIndex + 1 + position : -1;
+    if (songId && st.playlist[at]?.id === songId) return at;
+    return st.playlist.findIndex((x, i) => i > st.currentSongIndex && x.id === songId);
+  };
+  nativeLog('info', 'native queue edit', { op: c.op, songId: c.songId, count: c.songs?.length });
+  switch (c.op) {
+    case 'next':
+      if (c.songs?.length) st.addToQueueNext(songsFromNative(c.songs));
+      break;
+    case 'end':
+      if (c.songs?.length) st.addToQueueEnd(songsFromNative(c.songs));
+      break;
+    case 'remove': {
+      const i = indexOf(c.songId, c.position);
+      if (i > st.currentSongIndex) st.removeFromQueue(i);
+      break;
+    }
+    case 'move': {
+      const from = indexOf(c.songId, c.from);
+      const to = st.currentSongIndex + 1 + (c.to ?? 0);
+      if (from > st.currentSongIndex && to < st.playlist.length) st.reorderQueue(from, to);
+      break;
+    }
+    case 'clear':
+      st.clearQueue();
+      break;
+    case 'jump': {
+      // The store picks the song; the engine's normal path moves native there.
+      const i = indexOf(c.songId, c.position);
+      if (i > st.currentSongIndex) useAudioStore.setState({ currentSongIndex: i, isPlaying: true });
+      break;
+    }
+  }
 }
 
 /** Songs a native screen sent (queueReplaced), in the store's shape. */
@@ -670,6 +710,11 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           catchingUp = false;
         }
       }),
+
+      // Play next / Add to queue / Up next edits made on a native screen. Native already
+      // applied them; the store gets the same edit (so the AI DJ knows what you queued)
+      // and its next setQueue matches native's.
+      NativeAudio.addListener('queueCommand', (c) => applyQueueCommand(c)),
 
       NativeAudio.addListener('audioStateChange', (st) => {
         nativeLog('info', 'state', { audioState: st.audioState, playerState: st.playerState, audible: st.isAudible });
