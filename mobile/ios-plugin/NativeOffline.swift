@@ -25,10 +25,43 @@ struct NowInfo {
     var playing = false
     var position: Double = 0
     var duration: Double = 0
+    /// Starred, when known.
+    var liked: Bool?
+}
+
+/// A song a native screen asks the player to play: stored (file) or streamed.
+struct NativeSong {
+    let id: String
+    let title: String
+    let artist: String
+    let album: String?
+    let albumId: String?
+    let durationSec: Double?
+    /// Stored copy, if any (the player finds it anyway when it's stored).
+    var file: URL?
+    /// Stored cover, if any.
+    var art: URL?
+    var liked: Bool?
+
+    init(_ s: NativeTrackCache.StoredSong) {
+        id = s.id; title = s.title; artist = s.artist; album = s.album; albumId = s.albumId
+        durationSec = s.durationSec; file = s.file; art = s.art; liked = nil
+    }
+
+    init(_ s: LibrarySong) {
+        id = s.id; title = s.title; artist = s.artist; album = s.album; albumId = s.albumId
+        durationSec = s.durationSec; file = nil; art = nil; liked = s.starred
+    }
 }
 
 protocol OfflinePlayer: AnyObject {
-    func offlinePlay(_ songs: [NativeTrackCache.StoredSong], from index: Int)
+    /// Play this list from `index`; native owns the queue, and the web app follows.
+    func nativePlay(_ songs: [NativeSong], from index: Int)
+    /// Like or unlike; returns the new state. Sent through the web app, or saved to send later.
+    func toggleLike(_ songId: String, title: String, artist: String) -> Bool
+    /// GET the app's Subsonic proxy: /api/navidrome/rest/<endpoint>?f=json&…
+    func libraryGet(_ endpoint: String, _ params: [String: String]) async throws -> Data
+    func isStored(_ songId: String) -> Bool
     func offlineToggle()
     func offlineNext()
     func offlinePrevious()
@@ -52,13 +85,8 @@ final class OfflineModel: ObservableObject {
     @Published var songs: [NativeTrackCache.StoredSong] = []
     @Published var query = ""
     @Published var sort: Sort = .recent
-    @Published var now = NowInfo()
-    @Published var upNext: [(title: String, artist: String)] = []
-    @Published var showNow = false
-    var nowId: String? { now.id }
-    var playing: Bool { now.playing }
-    var position: Double { now.position }
-    var duration: Double { now.duration }
+    let nowModel: NowModel
+    var nowId: String? { nowModel.now.id }
     @Published var online = false
     /// The banner is for the offline launch; in the tab bar the AIDJ tab is right there.
     var showOnlineBanner: Bool { online && NativeShell.tabs == nil }
@@ -68,16 +96,13 @@ final class OfflineModel: ObservableObject {
     var onRetry: (() -> Void)?
     private let load: () -> [NativeTrackCache.StoredSong]
     private let loadTotals: () -> TrackStore.Totals
-    private var timer: Timer?
     private let monitor = NWPathMonitor()
 
-    init(load: @escaping () -> [NativeTrackCache.StoredSong], totals: @escaping () -> TrackStore.Totals) {
+    init(now: NowModel, load: @escaping () -> [NativeTrackCache.StoredSong], totals: @escaping () -> TrackStore.Totals) {
+        nowModel = now
         self.load = load
         self.loadTotals = totals
         reload()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.tick() }
-        }
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 guard let self else { return }
@@ -89,7 +114,7 @@ final class OfflineModel: ObservableObject {
     }
 
     func shutdown() {
-        timer?.invalidate()
+        nowModel.shutdown()
         monitor.cancel()
     }
 
@@ -139,18 +164,42 @@ final class OfflineModel: ObservableObject {
     func play(_ song: NativeTrackCache.StoredSong) {
         let list = visible
         guard let i = list.firstIndex(where: { $0.id == song.id }) else { return }
-        player?.offlinePlay(list, from: i)
-        tick()
+        player?.nativePlay(list.map(NativeSong.init), from: i)
+        nowModel.tick()
     }
 
     func shuffle() {
         let list = visible.shuffled()
         guard !list.isEmpty else { return }
-        player?.offlinePlay(list, from: 0)
-        tick()
+        player?.nativePlay(list.map(NativeSong.init), from: 0)
+        nowModel.tick()
+    }
+}
+
+/// What is playing, for every native screen (one per app, shared by the tabs).
+@available(iOS 15.0, *)
+@MainActor
+final class NowModel: ObservableObject {
+    @Published var now = NowInfo()
+    @Published var upNext: [(title: String, artist: String)] = []
+    @Published var showNow = false
+    var playing: Bool { now.playing }
+    var position: Double { now.position }
+    var duration: Double { now.duration }
+
+    weak var player: OfflinePlayer?
+    private var timer: Timer?
+
+    init(player: OfflinePlayer?) {
+        self.player = player
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
     }
 
-    private func tick() {
+    func shutdown() { timer?.invalidate() }
+
+    func tick() {
         guard let p = player else { return }
         now = p.offlineNowPlaying()
         if showNow { upNext = p.offlineUpNext() }
@@ -160,12 +209,59 @@ final class OfflineModel: ObservableObject {
         upNext = player?.offlineUpNext() ?? []
         showNow = true
     }
+
+    func toggleLike() {
+        guard let p = player, let id = now.id else { return }
+        now.liked = p.toggleLike(id, title: now.title, artist: now.artist)
+    }
+}
+
+/// The bar above the tabs: what is playing, with controls; tap it for Now Playing.
+@available(iOS 15.0, *)
+struct NowBar: View {
+    @ObservedObject var now: NowModel
+
+    var body: some View {
+        if now.now.id != nil {
+            VStack(spacing: 6) {
+                ProgressView(value: now.duration > 0 ? min(1, now.position / now.duration) : 0)
+                HStack(spacing: 18) {
+                    Button { now.openNow() } label: {
+                        HStack {
+                            NowArt(url: now.now.art, image: now.now.image, size: 40)
+                            VStack(alignment: .leading) {
+                                Text(now.now.title).font(.subheadline.bold()).lineLimit(1)
+                                Text(now.now.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Button { now.player?.offlinePrevious() } label: { Image(systemName: "backward.fill") }
+                    Button { now.player?.offlineToggle() } label: {
+                        Image(systemName: now.playing ? "pause.fill" : "play.fill").font(.title2)
+                    }
+                    Button { now.player?.offlineNext() } label: { Image(systemName: "forward.fill") }
+                }
+            }
+            .padding(.horizontal).padding(.vertical, 8)
+            .background(.ultraThinMaterial)
+            .sheet(isPresented: $now.showNow) { NowPlayingSheet(model: now) }
+        }
+    }
 }
 
 @available(iOS 15.0, *)
 struct OfflineView: View {
     @ObservedObject var model: OfflineModel
+    @ObservedObject var now: NowModel
     @State private var confirmNoInfo = false
+
+    init(model: OfflineModel) {
+        self.model = model
+        self.now = model.nowModel
+    }
 
     var body: some View {
         NavigationView {
@@ -205,7 +301,7 @@ struct OfflineView: View {
                                 .foregroundColor(.secondary)
                         }
                         ForEach(model.visible) { song in
-                            Button { model.play(song) } label: { OfflineRow(song: song, isNow: song.id == model.nowId) }
+                            Button { model.play(song) } label: { OfflineRow(song: song, isNow: song.id == now.now.id) }
                                 .buttonStyle(.plain)
                                 .swipeActions {
                                     Button(role: .destructive) { model.remove([song.id]) } label: {
@@ -234,7 +330,7 @@ struct OfflineView: View {
                 .listStyle(.insetGrouped)
                 .searchable(text: $model.query, prompt: "Search stored songs")
                 .refreshable { model.reload() }
-                if model.nowId != nil { nowBar }
+                NowBar(now: now)
             }
             .navigationTitle(model.online ? "On this iPhone" : "Offline")
             .toolbar {
@@ -244,43 +340,15 @@ struct OfflineView: View {
             }
         }
         .navigationViewStyle(.stack)
-        .sheet(isPresented: $model.showNow) { NowPlayingSheet(model: model) }
         .confirmationDialog("Remove \(model.noInfo.count) songs with no info from this iPhone?",
                             isPresented: $confirmNoInfo, titleVisibility: .visible) {
             Button("Remove", role: .destructive) { model.remove(Set(model.noInfo.map(\.id))) }
         }
     }
-
-    private var nowBar: some View {
-        VStack(spacing: 6) {
-            ProgressView(value: model.duration > 0 ? min(1, model.position / model.duration) : 0)
-            HStack(spacing: 18) {
-                Button { model.openNow() } label: {
-                    HStack {
-                        NowArt(url: model.now.art, image: model.now.image, size: 40)
-                        VStack(alignment: .leading) {
-                            Text(model.now.title).font(.subheadline.bold()).lineLimit(1)
-                            Text(model.now.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Button { model.player?.offlinePrevious() } label: { Image(systemName: "backward.fill") }
-                Button { model.player?.offlineToggle() } label: {
-                    Image(systemName: model.playing ? "pause.fill" : "play.fill").font(.title2)
-                }
-                Button { model.player?.offlineNext() } label: { Image(systemName: "forward.fill") }
-            }
-        }
-        .padding(.horizontal).padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-    }
 }
 
 @available(iOS 15.0, *)
-private struct OfflineRow: View {
+struct OfflineRow: View {
     let song: NativeTrackCache.StoredSong
     let isNow: Bool
 
@@ -303,7 +371,7 @@ private struct OfflineRow: View {
 }
 
 @available(iOS 15.0, *)
-private struct OfflineArt: View {
+struct OfflineArt: View {
     let url: URL?
     let size: CGFloat
 

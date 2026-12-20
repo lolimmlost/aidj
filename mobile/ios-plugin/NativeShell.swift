@@ -9,12 +9,11 @@ import SwiftUI
  * calls NativeShell.install(web:) once it is on screen; that makes a tab bar
  * the window's root with the web view as its "AIDJ" tab.
  *
- * Tabs: On this iPhone (stored songs, works offline) · AIDJ (the web app).
- * Library, Search and Now Playing join in N2–N3.
+ * Tabs: Library (N2-lite) · On this iPhone (stored songs, works offline) ·
+ * AIDJ (the web app). One NowModel feeds the now-playing bar on every native tab.
  *
- * Until the native queue lands (N3) the web app owns the queue: playing from a
- * native tab hands the list to the web app when it is running (see
- * NativeAudioPlugin.offlinePlay); with no web app (offline) native plays it.
+ * Playing from a native tab makes native's queue the real one; the web app is
+ * told (`queueReplaced`) and follows (see NativeAudioPlugin.nativePlay).
  */
 enum NativeShell {
     private static weak var root: UIViewController?
@@ -36,47 +35,63 @@ enum NativeShell {
 
 @available(iOS 15.0, *)
 final class RootTabController: UITabBarController {
-    enum Tab: Int { case device = 0, web = 1 }
+    enum Tab: Int { case library = 0, device = 1, web = 2 }
+    /// The tab order changed when Library arrived: a new key, so old saved indexes don't mislead.
+    private static let tabKey = "aidj.tab.v2"
 
     let web: UIViewController
+    let nowModel: NowModel
     let deviceModel: OfflineModel
+    let libraryModel: LibraryModel
 
     init(web: UIViewController) {
         self.web = web
-        deviceModel = OfflineModel(load: { NativeAudioPlugin.shared?.storedSongs() ?? [] },
+        nowModel = NowModel(player: NativeAudioPlugin.shared)
+        deviceModel = OfflineModel(now: nowModel,
+                                   load: { NativeAudioPlugin.shared?.storedSongs() ?? [] },
                                    totals: { NativeAudioPlugin.shared?.storedTotals() ?? TrackStore.Totals() })
+        libraryModel = LibraryModel(now: nowModel, player: NativeAudioPlugin.shared)
         super.init(nibName: nil, bundle: nil)
         deviceModel.player = NativeAudioPlugin.shared
         deviceModel.onRetry = { [weak self] in
             self?.show(.web)
             NativeAudioPlugin.shared?.reloadWebApp()
         }
+        let library = UIHostingController(rootView: LibraryView(model: libraryModel))
+        library.tabBarItem = UITabBarItem(title: "Library", image: UIImage(systemName: "music.note.list"), tag: 0)
         let device = UIHostingController(rootView: OfflineView(model: deviceModel))
-        device.tabBarItem = UITabBarItem(title: "On this iPhone", image: UIImage(systemName: "arrow.down.circle"), tag: 0)
-        web.tabBarItem = UITabBarItem(title: "AIDJ", image: UIImage(systemName: "globe"), tag: 1)
-        viewControllers = [device]
+        device.tabBarItem = UITabBarItem(title: "On this iPhone", image: UIImage(systemName: "arrow.down.circle"), tag: 1)
+        web.tabBarItem = UITabBarItem(title: "AIDJ", image: UIImage(systemName: "globe"), tag: 2)
+        viewControllers = [library, device]
         delegate = self
-        // Opaque, so tabs end above the bar: the web app's own bottom player stays visible.
-        let appearance = UITabBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        tabBar.standardAppearance = appearance
-        tabBar.scrollEdgeAppearance = appearance
-        tabBar.isTranslucent = false
+    }
+
+    /// The web tab gets an opaque bar, so the web app (and its own player bar) ends above it.
+    /// Native tabs get the standard see-through bar: their content, and the now-playing bar,
+    /// run down to it without a gap.
+    private func applyBarStyle() {
+        let a = UITabBarAppearance()
+        if selectedIndex == Tab.web.rawValue { a.configureWithOpaqueBackground() } else { a.configureWithDefaultBackground() }
+        tabBar.standardAppearance = a
+        tabBar.scrollEdgeAppearance = a
+        tabBar.isTranslucent = selectedIndex != Tab.web.rawValue
     }
 
     @MainActor required dynamic init?(coder: NSCoder) { fatalError("not used") }
 
     /// Adds the web app as a tab, once it is no longer the window's root.
     func attachWeb() {
-        guard let device = viewControllers?.first, !(viewControllers ?? []).contains(web) else { return }
-        viewControllers = [device, web]
-        selectedIndex = UserDefaults.standard.object(forKey: "aidj.tab") as? Int ?? Tab.web.rawValue
+        guard let natives = viewControllers, !natives.contains(web) else { return }
+        viewControllers = natives + [web]
+        selectedIndex = UserDefaults.standard.object(forKey: Self.tabKey) as? Int ?? Tab.web.rawValue
+        applyBarStyle()
     }
 
     /// `remember`: open on this tab next launch (not for the automatic switch when offline).
     func show(_ tab: Tab, remember: Bool = true) {
         selectedIndex = tab.rawValue
-        if remember { UserDefaults.standard.set(tab.rawValue, forKey: "aidj.tab") }
+        if remember { UserDefaults.standard.set(tab.rawValue, forKey: Self.tabKey) }
+        applyBarStyle()
         if tab == .device { deviceModel.reload() }
     }
 }
@@ -84,7 +99,8 @@ final class RootTabController: UITabBarController {
 @available(iOS 15.0, *)
 extension RootTabController: UITabBarControllerDelegate {
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
-        UserDefaults.standard.set(selectedIndex, forKey: "aidj.tab")
+        UserDefaults.standard.set(selectedIndex, forKey: Self.tabKey)
+        applyBarStyle()
         if selectedIndex == Tab.device.rawValue { deviceModel.reload() }
     }
 }
@@ -93,7 +109,7 @@ extension RootTabController: UITabBarControllerDelegate {
 
 @available(iOS 15.0, *)
 struct NowPlayingSheet: View {
-    @ObservedObject var model: OfflineModel
+    @ObservedObject var model: NowModel
     @State private var scrubbing: Double?
 
     var body: some View {
@@ -130,6 +146,11 @@ struct NowPlayingSheet: View {
                     Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 64))
                 }
                 Button { model.player?.offlineNext() } label: { Image(systemName: "forward.fill").font(.title) }
+            }
+            Button { model.toggleLike() } label: {
+                Label(model.now.liked == true ? "Liked" : "Like",
+                      systemImage: model.now.liked == true ? "heart.fill" : "heart")
+                    .foregroundColor(model.now.liked == true ? .pink : .primary)
             }
             List {
                 Section("Up next") {

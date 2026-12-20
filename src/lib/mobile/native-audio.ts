@@ -205,9 +205,9 @@ export interface NativeAudioPlugin {
     cb: (d: { message: string; positionSec: number; songId?: string }) => void,
   ): Promise<PluginListenerHandle>;
 
-  /** A native screen (N1 shell) asks the web app, which owns the queue, to play this list from `index`. */
+  /** A native screen started playing this list from `index` (native owns it); the web app follows. */
   addListener(
-    eventName: 'playRequest',
+    eventName: 'queueReplaced',
     cb: (r: { songs: NativeSongRef[]; index: number }) => void,
   ): Promise<PluginListenerHandle>;
 

@@ -71,10 +71,15 @@ import WebKit
  * Rev 6: lock-screen / Control Center cover art (#621), fetched off the main
  * thread from each track's `artworkUrl`, cached (20), next song prefetched.
  *
+ * Rev 11 (N2/N3-lite): native Library tab. A list played from a native tab is
+ * played here (native owns that queue) and the web app is told with
+ * `queueReplaced` so its player follows without restarting the song. Likes from
+ * native screens go through the web app like lock-screen likes; with no web app
+ * (offline) they, and plays (PlayRule), wait in an Outbox and are sent to the
+ * server when it can be reached.
+ *
  * Rev 10 (N1): the native app shell (NativeShell.swift) puts the web app in a
- * tab next to native screens. A list played from a native tab is handed to the
- * web app as `playRequest` while it runs (it owns the queue until N3);
- * otherwise native plays it.
+ * tab next to native screens.
  *
  * Rev 9: offline mode (NativeOffline.swift). openOffline shows the stored songs
  * when the server can't be reached (opened from mobile/www/offline.html);
@@ -203,6 +208,15 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Lock-screen likes JS hasn't acknowledged yet, oldest first.
     private var pendingLikes: [PendingLike] = []
     private var likeSeq = 0
+    /// Plays and likes made with no web app to send them (offline), sent when online.
+    private lazy var outbox: Outbox = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return Outbox(file: dir.appendingPathComponent("aidj-outbox.json"))
+    }()
+    private var flushingOutbox = false
+    /// The web view's sign-in cookie for the server, as last read (refreshCookies).
+    private var lastCookieHeader: String?
     private var crossfadeSec: Double = 0
     private var repeatOne = false
     /// Song id whose automatic transition already started (once per song).
@@ -287,9 +301,11 @@ public class NativeAudioPlugin: CAPPlugin {
             let kind: DownloadPlan.Network = path.status != .satisfied ? .offline
                 : path.isConstrained ? .constrained : path.isExpensive ? .cellular : .wifi
             DispatchQueue.main.async {
+                let wasOffline = self?.networkKind == .offline
                 self?.onPath(path.status == .satisfied)
                 self?.networkKind = kind
                 self?.pushCacheConditions()
+                if wasOffline, kind != .offline { self?.flushOutbox() }
             }
         }
         pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
@@ -871,16 +887,30 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private func onRemoteLike() -> MPRemoteCommandHandlerStatus {
         guard let id = currentSongId, !id.isEmpty else { return .noActionableNowPlayingItem }
-        let liked = !(likedById[id] ?? false)
-        likeSeq += 1
-        let p = PendingLike(seq: likeSeq, songId: id, liked: liked, title: currentMeta.title, artist: currentMeta.artist)
-        pendingLikes.append(p)
-        if pendingLikes.count > 50 { pendingLikes.removeFirst(pendingLikes.count - 50) }
-        likedById[id] = liked
-        refreshLikeCommand()
-        diag("remote \(liked ? "like" : "unlike") \(id) (#\(p.seq))")
-        notifyListeners("remoteLike", data: p.dict)
+        _ = toggleLike(id, title: currentMeta.title, artist: currentMeta.artist)
         return .success
+    }
+
+    /// Lock screen and native screens. The web app saves it (and acks) when it runs;
+    /// otherwise the Outbox sends it to the server.
+    func toggleLike(_ id: String, title: String, artist: String) -> Bool {
+        let liked = !(likedById[id] ?? false)
+        likedById[id] = liked
+        if id == currentSongId { refreshLikeCommand() }
+        if hasListeners("remoteLike") {
+            likeSeq += 1
+            let p = PendingLike(seq: likeSeq, songId: id, liked: liked, title: title, artist: artist)
+            pendingLikes.removeAll { $0.songId == id }
+            pendingLikes.append(p)
+            if pendingLikes.count > 50 { pendingLikes.removeFirst(pendingLikes.count - 50) }
+            diag("\(liked ? "like" : "unlike") \(id) (#\(p.seq))")
+            notifyListeners("remoteLike", data: p.dict)
+        } else {
+            outbox.add(liked ? .star(songId: id) : .unstar(songId: id))
+            diag("\(liked ? "like" : "unlike") \(id) saved to send later (\(outbox.items.count) waiting)")
+            flushOutbox()
+        }
+        return liked
     }
 
     private func refreshLikeCommand() {
@@ -903,6 +933,13 @@ public class NativeAudioPlugin: CAPPlugin {
     }
 
     private func emitTrackChanged(to: String, from: String, position: Double, duration: Double, reason: String) {
+        // The web app scrobbles when it hears this. With no web app (offline mode) native keeps the play.
+        if !hasListeners("trackChanged"), !from.isEmpty, reason != "error", reason != "previous",
+           PlayRule.counts(positionSec: position, durationSec: duration) {
+            outbox.add(.scrobble(songId: from, at: Date().addingTimeInterval(-position)))
+            diag("play saved to send later: \(from) (\(Int(position))s of \(Int(duration))s; \(outbox.items.count) waiting)")
+            flushOutbox()
+        }
         notifyListeners("trackChanged", data: [
             "songId": to,
             "previousSongId": from,
@@ -1123,7 +1160,9 @@ public class NativeAudioPlugin: CAPPlugin {
         let apply = { [weak self] (cookies: [HTTPCookie]) in
             var mine = cookies.filter(matches)
             if mine.isEmpty { mine = (HTTPCookieStorage.shared.cookies ?? []).filter(matches) }
-            self?.trackCache.setCookieHeader(HTTPCookie.requestHeaderFields(with: mine)["Cookie"])
+            let header = HTTPCookie.requestHeaderFields(with: mine)["Cookie"]
+            self?.lastCookieHeader = header
+            self?.trackCache.setCookieHeader(header)
             DispatchQueue.main.async(execute: then)
         }
         if let store = bridge?.webView?.configuration.websiteDataStore.httpCookieStore {
@@ -1172,7 +1211,7 @@ public class NativeAudioPlugin: CAPPlugin {
             self.setUpOnce()
             if self.crossfadeSec == 0 { self.crossfadeSec = UserDefaults.standard.double(forKey: "aidj.crossfadeSec") }
             let cache = self.trackCache
-            let model = OfflineModel(load: { cache.storedSongs() }, totals: { cache.totals() })
+            let model = OfflineModel(now: NowModel(player: self), load: { cache.storedSongs() }, totals: { cache.totals() })
             model.player = self
             let vc = OfflineHostingController(model: model)
             model.onRetry = { [weak self, weak vc, weak model] in
@@ -1511,29 +1550,18 @@ public class NativeAudioPlugin: CAPPlugin {
 // MARK: - Offline mode controls
 
 extension NativeAudioPlugin: OfflinePlayer {
-    func offlinePlay(_ songs: [NativeTrackCache.StoredSong], from index: Int) {
+    func nativePlay(_ songs: [NativeSong], from index: Int) {
         guard songs.indices.contains(index) else { return }
-        // The web app owns the queue while it runs (until N3): hand it the list; it
-        // plays it the normal way, and stored songs still come from the phone.
-        if hasListeners("playRequest") {
-            notifyListeners("playRequest", data: [
-                "index": index,
-                "songs": songs.map { s -> [String: Any] in
-                    var o: [String: Any] = ["id": s.id, "title": s.title, "artist": s.artist]
-                    if let a = s.album { o["album"] = a }
-                    if let d = s.durationSec { o["durationSec"] = d }
-                    if let a = s.albumId { o["albumId"] = a }
-                    return o
-                },
-            ])
-            diag("native tab: asked the web app to play \(songs[index].id) (\(songs.count) songs)")
-            return
+        let origin = serverOrigin
+        let tracks: [Track] = songs.compactMap { s in
+            // Stored songs play from the phone either way (load() looks there first).
+            guard let url = s.file ?? origin.map({ streamURL(origin: $0, songId: s.id) }) else { return nil }
+            let art = s.art ?? (origin.flatMap { o in s.albumId.map { coverURL(origin: o, albumId: $0) } })
+            return Track(id: s.id, url: url, title: s.title, artist: s.artist, album: s.album,
+                         durationSec: s.durationSec, liked: s.liked, artworkUrl: art)
         }
-        let tracks = songs.map {
-            Track(id: $0.id, url: $0.file, title: $0.title, artist: $0.artist, album: $0.album,
-                  durationSec: $0.durationSec, liked: nil, artworkUrl: $0.art)
-        }
-        guard tracks.indices.contains(index) else { return }
+        guard tracks.count == songs.count else { return diag("native play: no server address for streamed songs") }
+        for s in songs { if let l = s.liked { setLikedFromJS(s.id, l) } }
         cancelFade(promoteIncoming: false)
         inactiveDeck.pause()
         inactiveDeck.replaceCurrentItem(with: nil)
@@ -1546,7 +1574,93 @@ extension NativeAudioPlugin: OfflinePlayer {
         activateSession("offline play")
         cut(to: tracks[index])
         startPositionTimer()
-        diag("offline: playing \(tracks[index].id) (\(tracks.count) songs queued)")
+        refreshCookies { [weak self] in self?.refreshCache() }
+        // The web app follows native's queue (its player bar, AI DJ, scrobbles).
+        if hasListeners("queueReplaced") {
+            notifyListeners("queueReplaced", data: [
+                "index": index,
+                "songs": songs.map { s -> [String: Any] in
+                    var o: [String: Any] = ["id": s.id, "title": s.title, "artist": s.artist]
+                    if let a = s.album { o["album"] = a }
+                    if let d = s.durationSec { o["durationSec"] = d }
+                    if let a = s.albumId { o["albumId"] = a }
+                    return o
+                },
+            ])
+        }
+        diag("native play: \(tracks[index].id) (\(tracks.count) songs queued\(hasListeners("queueReplaced") ? ", web app follows" : ""))")
+    }
+
+    func isStored(_ songId: String) -> Bool { trackCache.has(songId) }
+
+    /// The server the app was opened from, e.g. https://aidj.example.com/
+    var serverOrigin: URL? {
+        guard let start = bridge?.config.appStartServerURL,
+              var c = URLComponents(url: start, resolvingAgainstBaseURL: false) else { return nil }
+        c.path = "/"; c.query = nil; c.fragment = nil
+        return c.url
+    }
+
+    private func streamURL(origin: URL, songId: String) -> URL {
+        let id = songId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? songId
+        return URL(string: "api/navidrome/stream/\(id)", relativeTo: origin)!.absoluteURL
+    }
+
+    private func coverURL(origin: URL, albumId: String) -> URL {
+        var c = URLComponents(url: origin.appendingPathComponent("api/navidrome/rest/getCoverArt"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [URLQueryItem(name: "id", value: albumId), URLQueryItem(name: "size", value: "600")]
+        return c.url!
+    }
+
+    func libraryGet(_ endpoint: String, _ params: [String: String]) async throws -> Data {
+        guard let origin = serverOrigin else { throw SubsonicError.failed("no server address") }
+        let cookie: String? = await withCheckedContinuation { cont in
+            DispatchQueue.main.async { self.refreshCookies { cont.resume(returning: self.lastCookieHeader) } }
+        }
+        var c = URLComponents(url: origin.appendingPathComponent("api/navidrome/rest/\(endpoint)"), resolvingAgainstBaseURL: false)!
+        c.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) } + [URLQueryItem(name: "f", value: "json")]
+        var req = URLRequest(url: c.url!, timeoutInterval: 20)
+        if let cookie { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 { throw SubsonicError.failed("not signed in: open the AIDJ tab and sign in") }
+        guard code == 200 else { throw SubsonicError.failed("server answered \(code)") }
+        return data
+    }
+
+    /// Send waiting plays and likes, oldest first; stops at the first network failure.
+    func flushOutbox() {
+        guard !flushingOutbox, !outbox.items.isEmpty, networkKind != .offline else { return }
+        flushingOutbox = true
+        let items = outbox.items
+        Task { @MainActor in
+            defer { self.flushingOutbox = false }
+            var sent = Set<Int>(), failed = Set<Int>()
+            for item in items {
+                var params = ["id": item.action.songId]
+                let endpoint: String
+                switch item.action {
+                case .scrobble(_, let at):
+                    endpoint = "scrobble"
+                    params["time"] = String(Int64(at.timeIntervalSince1970 * 1000))
+                    params["submission"] = "true"
+                case .star: endpoint = "star"
+                case .unstar: endpoint = "unstar"
+                }
+                do {
+                    _ = try Subsonic.body(try await self.libraryGet(endpoint, params))
+                    sent.insert(item.seq)
+                } catch let e as SubsonicError {
+                    failed.insert(item.seq)
+                    self.diag("outbox: \(endpoint) \(item.action.songId) failed: \(e)")
+                } catch {
+                    break // network: try again when online
+                }
+            }
+            self.outbox.remove(seqs: sent)
+            self.outbox.failed(seqs: failed)
+            if !sent.isEmpty { self.diag("outbox: sent \(sent.count) plays/likes saved while offline (\(self.outbox.items.count) waiting)") }
+        }
     }
 
     func offlineToggle() {
@@ -1573,6 +1687,7 @@ extension NativeAudioPlugin: OfflinePlayer {
             n.image = artworkCache.object(forKey: id as NSString)
         }
         n.playing = wantsToPlay
+        n.liked = currentSongId.flatMap { likedById[$0] }
         n.position = currentPosition()
         n.duration = currentDuration() ?? currentMeta.durationSec ?? 0
         return n

@@ -460,6 +460,25 @@ describe('useNativeAudioEngine', () => {
     });
   });
 
+  it('follows a queue a native screen started, without asking native to play it again (N3-lite)', async () => {
+    const playSong = vi.fn((id: string, list: never[]) => {
+      store.set({ playlist: list, currentSongIndex: (list as { id: string }[]).findIndex((x) => x.id === id), isPlaying: true });
+    });
+    store.set({ playSong } as never);
+    setup();
+    await flush();
+    native.calls.length = 0;
+    act(() => native.emit('queueReplaced', {
+      index: 1,
+      songs: [{ id: 'x', title: 'X', artist: 'A' }, { id: 'y', title: 'Y', artist: 'B', durationSec: 100 }],
+    }));
+    await flush();
+    expect(playSong).toHaveBeenCalledWith('y', expect.any(Array));
+    expect(store.get().currentSongIndex).toBe(1);
+    expect(store.get().isPlaying).toBe(true);
+    expect(native.calls.filter((c) => c.name === 'play' || c.name === 'crossfadeTo')).toEqual([]);
+  });
+
   describe('lock-screen Next / Back (#577)', () => {
     it('sends native the songs before the current one and lets it handle skips once it plays', async () => {
       store.set({ currentSongIndex: 2 });

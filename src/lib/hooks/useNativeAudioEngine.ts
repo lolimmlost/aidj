@@ -106,7 +106,7 @@ export function toNativeTrack(song: Song, origin = window.location.origin): Nati
   };
 }
 
-/** Songs a native screen sent (playRequest), in the store's shape. */
+/** Songs a native screen sent (queueReplaced), in the store's shape. */
 export function songsFromNative(refs: NativeSongRef[]): StoreSong[] {
   return refs.map((r) => ({
     id: r.id,
@@ -648,13 +648,27 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
 
       NativeAudio.addListener('remoteLike', (l) => applyRemoteLike(l)),
 
-      // A list played from a native tab (N1): the web app owns the queue, so play it here.
-      NativeAudio.addListener('playRequest', (r) => {
+      // A native screen started a list and native is already playing it: follow it
+      // (player bar, queue, AI DJ, scrobbles) without asking native to start it again.
+      NativeAudio.addListener('queueReplaced', (r) => {
         const songs = songsFromNative(r.songs);
         const first = songs[r.index];
         if (!first) return;
-        nativeLog('info', 'native tab play', { songId: first.id, count: songs.length });
-        useAudioStore.getState().playSong(first.id, songs);
+        nativeLog('info', 'native queue adopted', { songId: first.id, count: songs.length, index: r.index });
+        loadedIdRef.current = first.id;
+        wantsRef.current = true;
+        catchingUp = true;
+        try {
+          const st = useAudioStore.getState();
+          st.playSong(first.id, songs);
+          const now = useAudioStore.getState();
+          now.syncIndexToActiveSong(first.id);
+          if (!now.isPlaying) now.setIsPlaying(true);
+          now.setCurrentTime(0);
+          resetPerSong(first as unknown as Song);
+        } finally {
+          catchingUp = false;
+        }
       }),
 
       NativeAudio.addListener('audioStateChange', (st) => {
