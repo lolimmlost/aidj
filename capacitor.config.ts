@@ -10,7 +10,7 @@ interface CapacitorConfig {
 }
 
 /**
- * Capacitor config for the AIDJ iOS shell (TestFlight proof of concept).
+ * Capacitor config for the AIDJ iOS shell (beta, sideloaded).
  *
  * Strategy: this is NOT a bundled offline app. AIDJ is a TanStack Start SSR
  * app with server API routes, better-auth cookies, a WebSocket sync channel,
@@ -24,10 +24,11 @@ interface CapacitorConfig {
  * failures (issues #165 / #166). Playback moves to AVQueuePlayer +
  * AVAudioSession + MPNowPlayingInfoCenter; the web app sends it commands.
  *
- * Set CAP_SERVER_URL to target a different environment (dev box, LAN IP for
- * on-device testing against `npm run dev`, etc.).
+ * Set CAP_SERVER_URL to your own AIDJ server (or a LAN IP for on-device
+ * testing against `npm run dev`); mobile/build-ios.sh requires it.
  */
-const serverUrl = process.env.CAP_SERVER_URL ?? 'https://dev3.appahouse.com';
+const serverUrl = process.env.CAP_SERVER_URL ?? 'https://aidj.appahouse.com';
+const serverHost = new URL(serverUrl).hostname;
 
 const config: CapacitorConfig = {
   appId: 'com.appahouse.aidj',
@@ -38,8 +39,8 @@ const config: CapacitorConfig = {
   server: {
     url: serverUrl,
     cleartext: false,
-    // Allow the app's own origin + the Navidrome stream host through WKWebView.
-    allowNavigation: ['dev3.appahouse.com', '*.appahouse.com'],
+    // The app's own host (streams and cover art go through it too).
+    allowNavigation: [serverHost],
   },
   ios: {
     // Required entitlement for background audio is added in Xcode

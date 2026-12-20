@@ -42,8 +42,7 @@
     "deploy": "npm run build:cloudflare && wrangler pages deploy .output/public",
     "deploy:production": "npm run build:cloudflare && wrangler pages deploy .output/public --branch=main",
     "deploy:preview": "npm run build:cloudflare && wrangler pages deploy .output/public --branch=preview",
-    "readme:screenshots": "npx tsx scripts/capture-readme-screenshots.ts",
-    "readme:update": "npx tsx scripts/update-readme-with-screenshots.ts"
+    "readme:screenshots": "npx tsx scripts/capture-readme-screenshots.ts"
   },
   "dependencies": {
     "@capacitor/core": "^6.2.1",

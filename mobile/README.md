@@ -93,52 +93,60 @@ fall back to TestFlight to dodge that. Recommended order:
 3. **$99** mainly earns its keep by making the device loop painless (TestFlight,
    no cable, no 7-day churn) — worth it *after* Tier 1 checks out.
 
-## Build loop on docker-osx (no physical Mac)
+## Building the app
 
-> Reality check: docker-osx can **compile**, but you still need an **Apple
-> Developer account ($99/yr)** to sign + get the `audio` background entitlement,
-> and background-audio must be tested on a **real device** (Simulator models it
-> poorly). USB passthrough of an iPhone into the QEMU VM is flaky — the reliable
-> loop is **build in the VM → upload to TestFlight → install on the phone**.
-
-Inside the docker-osx macOS VM (Xcode + CocoaPods + Node installed):
+`mobile/build-ios.sh` builds an **unsigned** `.ipa` on a Mac (a real one or
+docker-osx) with Xcode, CocoaPods and Node:
 
 ```bash
-# 1. install JS deps, including the iOS build tools.
-#    @capacitor/cli and @capacitor/ios are NOT in main's package.json: the
-#    Capacitor 6 CLI only works with tar 6 (tar 7/8 break `cap add`), and every
-#    tar < 8.0.2 has open high advisories that fail CI's npm audit (main also
-#    overrides tar to 7.x). Build the shell from a checkout without that
-#    override, e.g. spike/capacitor-native-audio (that is what ~/aidj-build.sh
-#    on the build Mac uses). Moving to a Capacitor CLI on tar >= 8.0.2 would end this.
-git checkout spike/capacitor-native-audio
-npm install
-
-# 2. scaffold the iOS project (macOS-only step)
-npx cap add ios
-
-# 3. copy the plugin into the App target, FROM MAIN: the spike branch still
-#    holds the Aug 2026 draft (about 200 lines), not the current player.
-git show origin/main:mobile/ios-plugin/NativeAudioPlugin.swift > ios/App/App/NativeAudioPlugin.swift
-git show origin/main:mobile/ios-plugin/NativeAudioPlugin.m     > ios/App/App/NativeAudioPlugin.m
-
-# 4. push config (server.url) into the native project
-npx cap sync ios
-
-# 5. open in Xcode
-npx cap open ios
+CAP_SERVER_URL=https://music.example.com \
+BUILD_DIR=~/src/aidj-capacitor \
+  mobile/build-ios.sh            # → ~/aidj-build/AIDJ-unsigned.ipa
 ```
 
-In Xcode (one-time):
-- **Signing & Capabilities** → add **Background Modes** → check **Audio, AirPlay, and Picture in Picture**.
-- Set your Team (Apple Developer account) for signing.
-- `Info.plist` already gets `UIBackgroundModes: [audio]` from the capability.
+- `CAP_SERVER_URL` (required): your AIDJ server. The app is a shell that loads
+  it, so the server must be reachable from the phone over HTTPS. Add
+  `?debug=true` to turn on the Eruda console inside the app.
+- `BUILD_DIR`: a checkout that has the Capacitor CLI. `@capacitor/cli` and
+  `@capacitor/ios` are **not** in main's `package.json`: the Capacitor 6 CLI
+  only works with tar 6 (tar 7/8 break `cap add`), and every tar < 8.0.2 has
+  open high advisories that fail CI's `npm audit` (main also overrides tar to
+  7.x). Use a checkout without that override, such as the
+  `spike/capacitor-native-audio` branch. Moving to a Capacitor CLI on
+  tar >= 8.0.2 would end this.
+- `NATIVE_DIR` (default: this repo): where the Swift comes from, normally main.
+  The spike branch still has the Aug 2026 draft plugin.
+- `OUT` (default `~/aidj-build`): earlier `.ipa` files there move to `previous/`.
 
-Then: build to a real device, or **Product → Archive → Distribute → TestFlight**.
+What the script does, if you'd rather do it by hand in Xcode:
 
-Point the shell at a different server for on-device dev against `npm run dev`:
+1. `npm ci`, then a fresh `npx cap add ios` in `BUILD_DIR`.
+2. Copies **every** `.swift` and `.m` from `mobile/ios-plugin/` and
+   `mobile/ios/AIDJKit/Sources/` into `ios/App/App/` and adds them to the App
+   target. Copying only the plugin file no longer compiles: it uses
+   `NativeDJ.swift` and the AIDJKit core.
+3. **Registers the plugin.** Capacitor 6 only auto-registers npm plugins, so it
+   writes a `MainViewController: CAPBridgeViewController` that calls
+   `bridge?.registerPluginInstance(NativeAudioPlugin())` in `capacitorDidLoad()`,
+   and points `Main.storyboard` at it. Without this the app runs but has no
+   native player.
+4. Adds `UIBackgroundModes: [audio]` to `Info.plist` (Xcode: Signing &
+   Capabilities → Background Modes → Audio, AirPlay, and Picture in Picture).
+5. `npx cap sync ios`, then an unsigned Release archive, zipped into an `.ipa`.
+
+### Installing it
+
+- **Free Apple ID:** sideload the `.ipa` with Sideloadly or AltStore. The
+  signature lasts **7 days**: re-sign (reinstall) weekly. Up to 3 sideloaded apps.
+- **Paid developer account ($99/yr):** sign with your team in Xcode and use
+  TestFlight: no cable, no weekly re-sign.
+- Needs **iOS 13** or later; the native DJ screen needs **iOS 15**.
+- Background audio must be tested on a real phone: the Simulator doesn't model
+  the lock screen or Low Power throttling.
+
+For on-device dev against `npm run dev`:
 
 ```bash
-CAP_SERVER_URL="http://<your-LAN-ip>:3003" npx cap sync ios
-# (add the LAN host to server.allowNavigation + NSAppTransportSecurity for http)
+CAP_SERVER_URL="http://<your-LAN-ip>:3003" mobile/build-ios.sh
+# plain http also needs NSAppTransportSecurity exceptions in Info.plist
 ```
