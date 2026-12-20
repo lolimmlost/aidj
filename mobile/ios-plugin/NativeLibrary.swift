@@ -47,8 +47,10 @@ final class LibraryModel: ObservableObject {
             async let pl = p.libraryGet("getPlaylists", [:])
             async let r = p.libraryGet("getAlbumList2", ["type": "newest", "size": "30"])
             let (ld, pld, rd) = try await (l, pl, r)
-            liked = try Subsonic.starredSongs(ld)
-            likeOverrides = [:] // fresh from the server
+            let fresh = try Subsonic.starredSongs(ld)
+            likeOverrides = likeOverrides.filter { Date().timeIntervalSince($0.value.at) < Self.overrideKeep }
+            // Recent unlikes the server may not have yet stay out of the list.
+            liked = fresh.filter { likeOverrides[$0.id]?.on ?? true }
             playlists = try Subsonic.playlists(pld)
             recent = try Subsonic.albumList(rd)
             loadedOnce = true
@@ -84,14 +86,17 @@ final class LibraryModel: ObservableObject {
     }
 
     /// Likes changed here, over what lists loaded earlier say (they keep their own copies).
-    @Published private var likeOverrides: [String: Bool] = [:]
+    /// Kept for a while after a reload too: the web app saves the change a moment after the
+    /// tap, so the server can still answer with the old state.
+    @Published private var likeOverrides: [String: (on: Bool, at: Date)] = [:]
+    private static let overrideKeep: TimeInterval = 30
 
     /// Like or unlike; updates every list that shows the song.
     func toggleLike(_ song: LibrarySong) {
         guard let p = player else { return }
         let on = !isLiked(song)
         p.setLike(song.id, liked: on, title: song.title, artist: song.artist)
-        likeOverrides[song.id] = on
+        likeOverrides[song.id] = (on, Date())
         if on {
             if !liked.contains(where: { $0.id == song.id }) { var s = song; s.starred = true; liked.insert(s, at: 0) }
         } else {
@@ -102,7 +107,14 @@ final class LibraryModel: ObservableObject {
     }
 
     func isLiked(_ song: LibrarySong) -> Bool {
-        likeOverrides[song.id] ?? (song.starred || liked.contains { $0.id == song.id })
+        likeOverrides[song.id]?.on ?? (song.starred || liked.contains { $0.id == song.id })
+    }
+
+    /// The liked songs, fresh from the server (the Liked songs page refreshes with this).
+    func reloadLiked() async throws -> [LibrarySong] {
+        await load()
+        if let error { throw SubsonicError.failed(error) }
+        return liked
     }
 
     func songs(_ endpoint: String, id: String, parse: (Data) throws -> [LibrarySong]) async throws -> [LibrarySong] {
@@ -150,7 +162,7 @@ struct LibraryView: View {
         Section("Liked songs") {
             if model.liked.isEmpty && !model.loading { Text("No liked songs yet.").foregroundColor(.secondary) }
             if !model.liked.isEmpty {
-                NavigationLink { SongListView(title: "Liked songs", model: model, load: { [liked = model.liked] in liked }) } label: {
+                NavigationLink { SongListView(title: "Liked songs", model: model, likedOnly: true, load: { try await model.reloadLiked() }) } label: {
                     Label("All \(model.liked.count) liked songs", systemImage: "heart.fill")
                 }
                 Button { model.shuffle(model.liked) } label: { Label("Shuffle liked songs", systemImage: "shuffle") }
@@ -245,36 +257,41 @@ struct ArtistView: View {
 struct SongListView: View {
     let title: String
     @ObservedObject var model: LibraryModel
+    /// Liked songs page: a song unliked here leaves the list.
+    var likedOnly = false
     let load: () async throws -> [LibrarySong]
     @State private var songs: [LibrarySong] = []
     @State private var loading = true
     @State private var error: String?
+
+    private var shown: [LibrarySong] { likedOnly ? songs.filter { model.isLiked($0) } : songs }
 
     var body: some View {
         VStack(spacing: 0) {
             List {
                 if loading { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
                 if let error { Text(error).foregroundColor(.secondary) }
-                if !songs.isEmpty {
+                if !shown.isEmpty {
                     Section {
                         HStack(spacing: 12) {
-                            Button { model.play(songs, from: 0) } label: {
+                            Button { model.play(shown, from: 0) } label: {
                                 HStack(spacing: 6) { Image(systemName: "play.fill"); Text("Play") }
                                     .foregroundColor(.white).lineLimit(1).fixedSize()
                             }
                             .buttonStyle(.borderedProminent)
-                            Button { model.shuffle(songs) } label: {
+                            Button { model.shuffle(shown) } label: {
                                 HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }
                                     .lineLimit(1).fixedSize()
                             }
                             .buttonStyle(.bordered)
                             Spacer()
-                            Text("\(songs.count) songs").font(.caption).foregroundColor(.secondary)
+                            Text("\(shown.count) songs").font(.caption).foregroundColor(.secondary)
                         }
                     }
                     Section {
-                        ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
-                            SongRow(song: song, model: model, list: songs, index: i)
+                        // By position: a playlist can hold the same song twice.
+                        ForEach(Array(shown.enumerated()), id: \.offset) { i, song in
+                            SongRow(song: song, model: model, list: shown, index: i)
                         }
                     }
                 }
