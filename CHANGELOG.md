@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ## [Unreleased]
 
+### Security
+- `SENTRY_AUTH_TOKEN` reaches the Docker build as a BuildKit secret instead of a build arg, so it no longer lands in the build stage's history. On Coolify this needs "Use Docker Build Secrets"; rotate any token used before this change.
+
 ### Added
 
 - **Like from the iPhone lock screen:** the lock screen and Control Center now have a Like for the playing song, filled in when the song is already starred. A Like tapped while the phone is locked stars the song it was tapped for once the app runs again, even if another song is playing by then, the same as the heart in the player (#617).

@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # --- Build stage ---
 FROM node:26-slim AS build
 
@@ -11,13 +12,17 @@ COPY . .
 # into the version label in Settings and the sidebar (#433).
 ARG SOURCE_COMMIT
 # Sentry (#607), all optional build variables in Coolify: VITE_SENTRY_DSN turns on the browser
-# SDK; SENTRY_AUTH_TOKEN (with SENTRY_ORG / SENTRY_PROJECT) uploads source maps and deletes them
-# from the output. These ARGs live in this build stage only, not in the final image.
+# SDK; SENTRY_AUTH_TOKEN (a build secret, with SENTRY_ORG / SENTRY_PROJECT) uploads source maps and deletes them
+# from the output. These live in this build stage only, not in the final image.
 ARG VITE_SENTRY_DSN
-ARG SENTRY_AUTH_TOKEN
 ARG SENTRY_ORG
 ARG SENTRY_PROJECT
-RUN npm run build
+# SENTRY_AUTH_TOKEN comes in as a BuildKit secret, never an ARG or ENV: it
+# exists only while this RUN runs and is in no layer and no build history.
+#   docker build --secret id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN .
+# On Coolify, turn on "Use Docker Build Secrets" for the build variables.
+RUN --mount=type=secret,id=SENTRY_AUTH_TOKEN,env=SENTRY_AUTH_TOKEN \
+    npm run build
 
 # --- Production stage ---
 FROM node:26-slim AS production
