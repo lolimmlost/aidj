@@ -17,4 +17,6 @@ CAP_PLUGIN(NativeAudioPlugin, "NativeAudio",
     CAP_PLUGIN_METHOD(ackRemoteLikes, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(openDJ, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(setVisualizer, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(openOffline, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(reloadApp, CAPPluginReturnPromise);
 )

@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Shown by Capacitor when the server page can't load (server.errorPath in
+     capacitor.config.ts): it opens the native offline screen, the songs stored
+     on the phone (NativeOffline.swift). Bundled in the app, so it needs no network. -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>AIDJ offline</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+           justify-content: center; gap: 14px; background: #0b0e14; color: #e6e6e6;
+           font: 16px -apple-system, system-ui, sans-serif; text-align: center; padding: 24px; box-sizing: border-box; }
+    h1 { font-size: 22px; margin: 0; }
+    p { margin: 0; color: #9aa0aa; max-width: 320px; }
+    button { font: inherit; padding: 12px 20px; border-radius: 12px; border: 0; width: 260px; }
+    .primary { background: #7c5cff; color: white; }
+    .secondary { background: #222733; color: #e6e6e6; }
+  </style>
+</head>
+<body>
+  <h1>Can't reach AIDJ</h1>
+  <p id="why">You're offline, or the server isn't answering. Songs stored on this iPhone still play.</p>
+  <button class="primary" onclick="openOffline()">Play stored songs</button>
+  <button class="secondary" onclick="retry()">Try again</button>
+  <script>
+    function call(method) {
+      var cap = window.Capacitor;
+      if (!cap || !cap.nativePromise) return Promise.reject(new Error('no native bridge'));
+      return cap.nativePromise('NativeAudio', method, {});
+    }
+    function openOffline() {
+      call('openOffline').catch(function (e) {
+        document.getElementById('why').textContent = 'Offline mode is not available in this app version (' + e.message + ').';
+      });
+    }
+    function retry() { call('reloadApp').catch(function () { location.reload(); }); }
+    // Straight to the stored songs. The offline screen offers the way back once online.
+    openOffline();
+  </script>
+</body>
+</html>

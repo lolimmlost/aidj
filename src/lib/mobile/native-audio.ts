@@ -51,6 +51,16 @@ export interface NativeRemoteLike {
   artist: string;
 }
 
+/** A song as a native screen sends it (stored on the phone, so it plays offline too). */
+export interface NativeSongRef {
+  id: string;
+  title: string;
+  artist: string;
+  album?: string;
+  albumId?: string;
+  durationSec?: number;
+}
+
 export interface NativePlaybackState {
   songId: string | null;
   /** Transport intent: the user asked for playback (may still be buffering). */
@@ -135,6 +145,11 @@ export interface NativeAudioPlugin {
    */
   setVisualizer(options: { enabled: boolean; fps?: number; offsetMs?: number }): Promise<void>;
 
+  /** Offline mode (rev 9, iOS 15+): the songs stored on the phone, playable with no network. */
+  openOffline(): Promise<void>;
+  /** Load the server's page again (offline.html's and offline mode's "Try again"). */
+  reloadApp(): Promise<void>;
+
   /** The web app saved these lock-screen likes (or dropped them for a newer tap); native forgets them. */
   ackRemoteLikes(options: { seqs: number[] }): Promise<void>;
 
@@ -190,6 +205,12 @@ export interface NativeAudioPlugin {
     cb: (d: { message: string; positionSec: number; songId?: string }) => void,
   ): Promise<PluginListenerHandle>;
 
+  /** A native screen (N1 shell) asks the web app, which owns the queue, to play this list from `index`. */
+  addListener(
+    eventName: 'playRequest',
+    cb: (r: { songs: NativeSongRef[]; index: number }) => void,
+  ): Promise<PluginListenerHandle>;
+
   /** A mono window of what is playing (both decks mixed): Int16 LE samples, base64. */
   addListener(
     eventName: 'audioFrame',
@@ -229,6 +250,8 @@ const webShim: NativeAudioPlugin = {
   async ackRemoteLikes() {},
   async openDJ() {},
   async setVisualizer() {},
+  async openOffline() {},
+  async reloadApp() {},
   async getState() {
     return {
       songId: null, isPlaying: false, isAudible: false, playerState: 'idle',

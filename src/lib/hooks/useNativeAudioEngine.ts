@@ -3,9 +3,10 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useAudioStore } from '@/lib/stores/audio';
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
-import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike } from '@/lib/mobile/native-audio';
+import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef } from '@/lib/mobile/native-audio';
 import { nativeLog, nativeProblem, isProblemDiagnostic, tagNativeSession } from '@/lib/mobile/native-telemetry';
 import type { Song } from './useDualDeckAudio';
+import type { Song as StoreSong } from '@/lib/types/song';
 
 /**
  * iOS native playback engine (#165, #166).
@@ -103,6 +104,21 @@ export function toNativeTrack(song: Song, origin = window.location.origin): Nati
     // Lock-screen / Control Center art (#621); same route the web player uses.
     artworkUrl: song.albumId ? `${origin}/api/navidrome/rest/getCoverArt?id=${encodeURIComponent(song.albumId)}&size=600` : undefined,
   };
+}
+
+/** Songs a native screen sent (playRequest), in the store's shape. */
+export function songsFromNative(refs: NativeSongRef[]): StoreSong[] {
+  return refs.map((r) => ({
+    id: r.id,
+    url: `/api/navidrome/stream/${encodeURIComponent(r.id)}`,
+    title: r.title,
+    name: r.title,
+    artist: r.artist,
+    album: r.album,
+    albumId: r.albumId ?? '',
+    duration: r.durationSec ?? 0,
+    track: 0,
+  }));
 }
 
 /**
@@ -631,6 +647,15 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       }),
 
       NativeAudio.addListener('remoteLike', (l) => applyRemoteLike(l)),
+
+      // A list played from a native tab (N1): the web app owns the queue, so play it here.
+      NativeAudio.addListener('playRequest', (r) => {
+        const songs = songsFromNative(r.songs);
+        const first = songs[r.index];
+        if (!first) return;
+        nativeLog('info', 'native tab play', { songId: first.id, count: songs.length });
+        useAudioStore.getState().playSong(first.id, songs);
+      }),
 
       NativeAudio.addListener('audioStateChange', (st) => {
         nativeLog('info', 'state', { audioState: st.audioState, playerState: st.playerState, audible: st.isAudible });

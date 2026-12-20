@@ -41,6 +41,9 @@ const config: CapacitorConfig = {
     cleartext: false,
     // The app's own host (streams and cover art go through it too).
     allowNavigation: [serverHost],
+    // Bundled page shown when the server can't load: opens the native offline
+    // screen with the songs stored on the phone (mobile/www/offline.html).
+    errorPath: 'offline.html',
   },
   ios: {
     // Required entitlement for background audio is added in Xcode

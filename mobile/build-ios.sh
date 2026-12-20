@@ -57,6 +57,12 @@ class MainViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(NativeAudioPlugin())
     }
+
+    // The native app shell (NativeShell.swift) makes this web view one of its tabs.
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        DispatchQueue.main.async { NativeShell.install(web: self) }
+    }
 }
 SW
 sed -i '' 's/customClass="CAPBridgeViewController" customModule="Capacitor"/customClass="MainViewController" customModule="App" customModuleProvider="target"/' ios/App/App/Base.lproj/Main.storyboard
@@ -84,6 +90,18 @@ PL=ios/App/App/Info.plist
 
 step "cap sync ios"
 npx cap sync ios
+
+step "offline page (server.errorPath)"
+# Shown when the server can't load: opens the native offline screen. Patched in
+# here so it works whatever checkout builds (BUILD_DIR's config may predate it).
+cp "$NATIVE_DIR/mobile/www/offline.html" ios/App/App/public/offline.html
+node -e '
+const f = "ios/App/App/capacitor.config.json";
+const c = JSON.parse(require("fs").readFileSync(f, "utf8"));
+c.server = { ...(c.server || {}), errorPath: "offline.html" };
+require("fs").writeFileSync(f, JSON.stringify(c, null, 2));
+console.log("errorPath:", c.server.errorPath, "url:", c.server.url);
+'
 
 step "xcodebuild archive (unsigned, Release, iphoneos)"
 mkdir -p "$OUT/previous"

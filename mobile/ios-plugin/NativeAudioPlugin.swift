@@ -71,6 +71,16 @@ import WebKit
  * Rev 6: lock-screen / Control Center cover art (#621), fetched off the main
  * thread from each track's `artworkUrl`, cached (20), next song prefetched.
  *
+ * Rev 10 (N1): the native app shell (NativeShell.swift) puts the web app in a
+ * tab next to native screens. A list played from a native tab is handed to the
+ * web app as `playRequest` while it runs (it owns the queue until N3);
+ * otherwise native plays it.
+ *
+ * Rev 9: offline mode (NativeOffline.swift). openOffline shows the stored songs
+ * when the server can't be reached (opened from mobile/www/offline.html);
+ * offline, Next and auto-advance skip songs that aren't stored. Log lines sent
+ * while no page listens are kept and delivered when one does.
+ *
  * Rev 8: songs stored on the device (NativeTrackCache.swift, #616). The current
  * song downloads while it streams, then the next ones; a stored song plays
  * from its file (load). Logged as "cache: ...".
@@ -214,10 +224,14 @@ public class NativeAudioPlugin: CAPPlugin {
     private var vizWindow = [Float](repeating: 0, count: 2048)
     private var vizFramesSent = 0
 
+    /// The registered instance, for the native screens (NativeShell).
+    static weak var shared: NativeAudioPlugin?
+
     public override init() {
         activeDeck = deckA
         inactiveDeck = deckB
         super.init()
+        NativeAudioPlugin.shared = self
     }
 
     deinit {
@@ -346,6 +360,7 @@ public class NativeAudioPlugin: CAPPlugin {
         let remoteSkips = call.getString("remoteSkips") ?? "js"
         DispatchQueue.main.async {
             self.crossfadeSec = xfade
+            UserDefaults.standard.set(xfade, forKey: "aidj.crossfadeSec") // offline mode has no JS to ask
             self.repeatOne = repeatMode == "one"
             // Native skips only when native plays the song this queue follows: after a
             // song is picked while paused, native still holds the old one (JS loads the
@@ -725,6 +740,7 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Called every second from the position timer: start the crossfade into
     /// the next queued track without waiting for (possibly suspended) JS.
     private func checkAutoAdvance() {
+        skipUnstoredWhileOffline()
         guard wantsToPlay, !isInterrupted, !reachedEnd, fade == nil, !repeatOne,
               crossfadeSec > 0, let next = upcoming.first,
               let current = currentSongId, autoAdvancedFrom != current,
@@ -771,6 +787,7 @@ public class NativeAudioPlugin: CAPPlugin {
     /// happen while playing; a user skip also moves while paused (and stays paused).
     private func advanceToQueued(reason: String, from songId: String?, position: Double, duration: Double,
                                  userSkip: Bool = false) -> Bool {
+        skipUnstoredWhileOffline()
         guard wantsToPlay || userSkip, let next = upcoming.first else { return false }
         upcoming.removeFirst()
         diag("\(reason) → \(next.id)")
@@ -828,6 +845,9 @@ public class NativeAudioPlugin: CAPPlugin {
             seek(to: 0)
             notifyListeners("remoteCommand", data: ["command": "seek", "positionSec": 0])
             return true
+        }
+        if networkKind == .offline {
+            while let b = behind.first, !trackCache.has(b.id) { behind.removeFirst() }
         }
         guard let prev = behind.first, let cur = currentTrack else { return false }
         let pos = currentPosition()
@@ -1064,7 +1084,10 @@ public class NativeAudioPlugin: CAPPlugin {
 
     /// Tell the downloader what plays now and next (cheap; it replans only on change).
     private func refreshCache() {
-        let item = { (t: Track) in NativeTrackCache.Item(id: t.id, url: t.url, durationSec: t.durationSec) }
+        let item = { (t: Track) in
+            NativeTrackCache.Item(id: t.id, url: t.url, durationSec: t.durationSec, title: t.title, artist: t.artist,
+                                  album: t.album, artworkUrl: t.artworkUrl)
+        }
         // While a streamed song starts or buffers, downloads wait (they'd compete for bandwidth).
         // Set before the update, so its replan already sees it.
         let streaming = (activeDeck.currentItem?.asset as? AVURLAsset).map { !$0.url.isFileURL } ?? false
@@ -1091,7 +1114,8 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Downloads use the web view's session cookie, like the stream requests.
     /// `then` runs on the main thread once the cookie is handed to the downloader.
     private func refreshCookies(then: @escaping () -> Void = {}) {
-        guard let host = (currentTrack?.url ?? upcoming.first?.url)?.host else { return then() }
+        // Before anything is queued (the native tab at launch) the app's own server is the host.
+        guard let host = (currentTrack?.url ?? upcoming.first?.url ?? bridge?.config.appStartServerURL)?.host else { return then() }
         let matches = { (c: HTTPCookie) -> Bool in
             let d = c.domain.hasPrefix(".") ? String(c.domain.dropFirst()) : c.domain
             return host == d || host.hasSuffix("." + d)
@@ -1106,6 +1130,102 @@ public class NativeAudioPlugin: CAPPlugin {
             store.getAllCookies(apply)
         } else {
             apply([])
+        }
+    }
+
+    /// Offline: drop the songs ahead that aren't stored, so Next and auto-advance land on one that plays.
+    private func skipUnstoredWhileOffline() {
+        guard networkKind == .offline else { return }
+        var skipped: [String] = []
+        while let f = upcoming.first, !trackCache.has(f.id) {
+            skipped.append(f.id)
+            upcoming.removeFirst()
+        }
+        if !skipped.isEmpty { diag("offline: skipped \(skipped.count) songs not stored") }
+    }
+
+    // MARK: - Offline mode (rev 9)
+
+    private var offlineController: UIViewController?
+
+    @objc func openOffline(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            // Offline the error page can ask before the shell is installed: give it a moment.
+            if #available(iOS 15.0, *) {
+                for _ in 0..<10 where NativeShell.tabs == nil {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+            guard #available(iOS 15.0, *) else { return call.reject("Offline mode needs iOS 15") }
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+            self.setUpOnce()
+            if self.crossfadeSec == 0 { self.crossfadeSec = UserDefaults.standard.double(forKey: "aidj.crossfadeSec") }
+            // In the native shell the stored songs are a tab.
+            if let tabs = NativeShell.tabs {
+                tabs.show(.device, remember: false)
+                self.diag("offline: showing stored songs (\(self.trackCache.totals().count))")
+                return call.resolve()
+            }
+            guard self.offlineController == nil, let host = self.bridge?.viewController else { return call.resolve() }
+            // No JS ran prepare/setQueue on this launch: set the session up here.
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+            self.setUpOnce()
+            if self.crossfadeSec == 0 { self.crossfadeSec = UserDefaults.standard.double(forKey: "aidj.crossfadeSec") }
+            let cache = self.trackCache
+            let model = OfflineModel(load: { cache.storedSongs() }, totals: { cache.totals() })
+            model.player = self
+            let vc = OfflineHostingController(model: model)
+            model.onRetry = { [weak self, weak vc, weak model] in
+                model?.shutdown()
+                vc?.dismiss(animated: true)
+                self?.offlineController = nil
+                self?.diag("offline: back to the app")
+                self?.reloadServerPage()
+            }
+            self.offlineController = vc
+            host.present(vc, animated: true)
+            self.diag("offline: opened (\(model.totals.count) songs stored)")
+            call.resolve()
+        }
+    }
+
+    /// Load the server's page again (from offline.html, or after offline mode).
+    @objc func reloadApp(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.reloadServerPage()
+            call.resolve()
+        }
+    }
+
+    func reloadWebApp() { reloadServerPage() }
+
+    func storedSongs() -> [NativeTrackCache.StoredSong] { trackCache.storedSongs() }
+
+    func storedTotals() -> TrackStore.Totals { trackCache.totals() }
+
+    private func reloadServerPage() {
+        guard let url = bridge?.config.appStartServerURL else { return }
+        bridge?.webView?.load(URLRequest(url: url))
+    }
+
+    // MARK: - Logs while no page listens (rev 9)
+
+    /// Diagnostics sent while no page was listening (offline, or before the page loaded).
+    private var pendingDiagnostics: [(at: Date, message: String, position: Double, songId: String)] = []
+
+    public override func addListener(_ call: CAPPluginCall) {
+        super.addListener(call)
+        guard call.getString("eventName") == "diagnostic" else { return }
+        // Capacitor calls this off the main thread; the buffer belongs to the main thread.
+        DispatchQueue.main.async {
+            let pending = self.pendingDiagnostics
+            self.pendingDiagnostics.removeAll()
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm:ss"
+            for d in pending {
+                self.notifyListeners("diagnostic", data: ["message": "[earlier \(f.string(from: d.at))] \(d.message)",
+                                                          "positionSec": d.position, "songId": d.songId])
+            }
         }
     }
 
@@ -1253,7 +1373,8 @@ public class NativeAudioPlugin: CAPPlugin {
         artworkLoading.insert(id)
         URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            let image = (200..<300).contains(status) ? data.flatMap { UIImage(data: $0) } : nil
+            let ok = url.isFileURL || (200..<300).contains(status) // offline mode uses stored covers
+            let image = ok ? data.flatMap { UIImage(data: $0) } : nil
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.artworkLoading.remove(id)
@@ -1368,6 +1489,11 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private func diag(_ message: String) {
         NSLog("[NativeAudio] %@", message)
+        guard hasListeners("diagnostic") else {
+            pendingDiagnostics.append((Date(), message, currentPosition(), currentSongId ?? ""))
+            if pendingDiagnostics.count > 300 { pendingDiagnostics.removeFirst(pendingDiagnostics.count - 300) }
+            return
+        }
         notifyListeners("diagnostic", data: ["message": message, "positionSec": currentPosition(),
                                              "songId": currentSongId ?? ""])
     }
@@ -1379,5 +1505,92 @@ public class NativeAudioPlugin: CAPPlugin {
         case .background: return "background"
         @unknown default: return "?"
         }
+    }
+}
+
+// MARK: - Offline mode controls
+
+extension NativeAudioPlugin: OfflinePlayer {
+    func offlinePlay(_ songs: [NativeTrackCache.StoredSong], from index: Int) {
+        guard songs.indices.contains(index) else { return }
+        // The web app owns the queue while it runs (until N3): hand it the list; it
+        // plays it the normal way, and stored songs still come from the phone.
+        if hasListeners("playRequest") {
+            notifyListeners("playRequest", data: [
+                "index": index,
+                "songs": songs.map { s -> [String: Any] in
+                    var o: [String: Any] = ["id": s.id, "title": s.title, "artist": s.artist]
+                    if let a = s.album { o["album"] = a }
+                    if let d = s.durationSec { o["durationSec"] = d }
+                    if let a = s.albumId { o["albumId"] = a }
+                    return o
+                },
+            ])
+            diag("native tab: asked the web app to play \(songs[index].id) (\(songs.count) songs)")
+            return
+        }
+        let tracks = songs.map {
+            Track(id: $0.id, url: $0.file, title: $0.title, artist: $0.artist, album: $0.album,
+                  durationSec: $0.durationSec, liked: nil, artworkUrl: $0.art)
+        }
+        guard tracks.indices.contains(index) else { return }
+        cancelFade(promoteIncoming: false)
+        inactiveDeck.pause()
+        inactiveDeck.replaceCurrentItem(with: nil)
+        behind = Array(tracks[..<index].reversed())
+        upcoming = Array(tracks[(index + 1)...])
+        skipsNatively = true
+        tracks.forEach { rememberArtwork($0) }
+        wantsToPlay = true
+        isInterrupted = false
+        activateSession("offline play")
+        cut(to: tracks[index])
+        startPositionTimer()
+        diag("offline: playing \(tracks[index].id) (\(tracks.count) songs queued)")
+    }
+
+    func offlineToggle() {
+        if wantsToPlay { userPause("offline pause") } else { userPlay("offline play") }
+    }
+
+    func offlineNext() { _ = skipNext() }
+
+    func offlinePrevious() { _ = skipBack() }
+
+    func offlineSeek(_ sec: Double) {
+        seek(to: sec)
+        notifyListeners("remoteCommand", data: ["command": "seek", "positionSec": sec])
+    }
+
+    func offlineNowPlaying() -> NowInfo {
+        var n = NowInfo()
+        n.id = currentSongId
+        n.title = currentMeta.title
+        n.artist = currentMeta.artist
+        n.album = currentMeta.album
+        if let id = currentSongId {
+            n.art = trackCache.storedArt(id)
+            n.image = artworkCache.object(forKey: id as NSString)
+        }
+        n.playing = wantsToPlay
+        n.position = currentPosition()
+        n.duration = currentDuration() ?? currentMeta.durationSec ?? 0
+        return n
+    }
+
+    func offlineRemove(_ songIds: Set<String>) {
+        trackCache.remove(songIds)
+    }
+
+    func offlineFillInfo(done: @escaping (Int) -> Void) {
+        guard let start = bridge?.config.appStartServerURL,
+              var c = URLComponents(url: start, resolvingAgainstBaseURL: false) else { return done(0) }
+        c.path = "/"; c.query = nil; c.fragment = nil
+        guard let origin = c.url else { return done(0) }
+        refreshCookies { [weak self] in self?.trackCache.fillMissingInfo(origin: origin, done: done) }
+    }
+
+    func offlineUpNext() -> [(title: String, artist: String)] {
+        upcoming.prefix(30).map { ($0.title, $0.artist) }
     }
 }

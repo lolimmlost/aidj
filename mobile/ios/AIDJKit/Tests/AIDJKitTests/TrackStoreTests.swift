@@ -154,6 +154,31 @@ final class TrackStoreTests: XCTestCase {
         XCTAssertNil(TrackStore.fileExtension(contentType: nil))
     }
 
+    func testSongInfoAndCover() throws {
+        let s = makeStore()
+        let part = s.partURL(songId: "a", version: "original")
+        try Data(repeating: 1, count: 10).write(to: part)
+        let meta = TrackStore.SongMeta(title: "Song", artist: "Artist", album: "LP", durationSec: 200)
+        try s.commit(songId: "a", version: "original", ext: "mp3", from: part, expectedBytes: 10, meta: meta)
+        XCTAssertEqual(s.entry(for: "a")?.meta, meta)
+        try Data([9]).write(to: s.artURL(songId: "a"))
+        s.setArt(songId: "a")
+        XCTAssertEqual(makeStore().entry(for: "a")?.artFile, s.artURL(songId: "a").lastPathComponent)
+        // A smaller copy later keeps the info and cover.
+        try put(s, "a", bytes: 5, version: "mp3-320")
+        XCTAssertEqual(s.allEntries.filter { $0.songId == "a" }.map(\.meta), [meta, meta])
+        s.remove(songIds: ["a"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: s.artURL(songId: "a").path))
+    }
+
+    func testOldIndexWithoutInfoStillLoads() throws {
+        let s = makeStore()
+        try put(s, "a", bytes: 10)
+        XCTAssertNil(makeStore().entry(for: "a")?.meta)
+        s.setMeta(.init(title: "T", artist: "A"), songId: "a")
+        XCTAssertEqual(makeStore().entry(for: "a")?.meta?.title, "T")
+    }
+
     func testKeysAreFileSafe() {
         XCTAssertEqual(TrackStore.key(songId: "a/b:c", version: "mp3-320"), "a_b_c~mp3-320")
     }

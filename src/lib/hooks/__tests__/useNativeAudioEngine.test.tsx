@@ -97,7 +97,7 @@ const navidrome = vi.hoisted(() => ({
 vi.mock('@/lib/services/navidrome', () => navidrome);
 
 import {
-  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio, toNativeTrack,
+  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio, toNativeTrack, songsFromNative,
   NATIVE_QUEUE_LENGTH, NATIVE_AI_DJ_MIN_AHEAD, NATIVE_PREVIOUS_LENGTH,
 } from '../useNativeAudioEngine';
 
@@ -451,6 +451,13 @@ describe('useNativeAudioEngine', () => {
     expect(toNativeTrack({ ...song('a'), albumId: 'al 1' } as never, 'https://x.test').artworkUrl)
       .toBe('https://x.test/api/navidrome/rest/getCoverArt?id=al%201&size=600');
     expect(toNativeTrack(song('b') as never, 'https://x.test').artworkUrl).toBeUndefined();
+  });
+
+  it('turns songs from a native tab into store songs that stream through the app (N1)', () => {
+    const [s] = songsFromNative([{ id: 'a/b', title: 'T', artist: 'A', album: 'L', albumId: 'al', durationSec: 200 }]);
+    expect(s).toEqual({
+      id: 'a/b', url: '/api/navidrome/stream/a%2Fb', title: 'T', name: 'T', artist: 'A', album: 'L', albumId: 'al', duration: 200, track: 0,
+    });
   });
 
   describe('lock-screen Next / Back (#577)', () => {

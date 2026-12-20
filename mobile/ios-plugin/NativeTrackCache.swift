@@ -11,7 +11,7 @@ import os
  *
  * Files go to Application Support/aidj-tracks, left out of iCloud backup, so iOS
  * doesn't purge them under storage pressure; TrackStore drops the least recently
- * played auto songs itself when free space falls below the floor (5 GB / 10%).
+ * played auto songs itself when free space falls below 1 GB.
  * The current and upcoming songs are never dropped.
  *
  * A download is stored only when complete: HTTP 200, a playable format, the
@@ -29,6 +29,35 @@ final class NativeTrackCache {
         let id: String
         let url: URL
         let durationSec: Double?
+        var title = ""
+        var artist = ""
+        var album: String?
+        var artworkUrl: URL?
+
+        var meta: TrackStore.SongMeta? {
+            guard !title.isEmpty else { return nil }
+            var m = TrackStore.SongMeta(title: title, artist: artist, album: album, durationSec: durationSec)
+            // The cover URL carries the album id (…/getCoverArt?id=<albumId>).
+            m.albumId = artworkUrl.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                .queryItems?.first { $0.name == "id" }?.value
+            return m
+        }
+    }
+
+    /// A stored song, for the offline screen.
+    struct StoredSong: Identifiable {
+        let id: String
+        let file: URL
+        let art: URL?
+        let title: String
+        let artist: String
+        let album: String?
+        let albumId: String?
+        let durationSec: Double?
+        let lastPlayed: Date
+        let bytes: Int64
+        /// False for songs stored before their info was saved: shown as "Unknown song".
+        let hasInfo: Bool
     }
 
     /// Main-thread logger (the plugin's diag).
@@ -97,6 +126,36 @@ final class NativeTrackCache {
         return hit
     }
 
+    /// Whether a song is stored (no side effects; for the offline skip).
+    func has(_ songId: String) -> Bool {
+        os_unfair_lock_lock(&snapshotLock)
+        defer { os_unfair_lock_unlock(&snapshotLock) }
+        return snapshot[songId] != nil
+    }
+
+    /// Every stored song, most recently played first.
+    func storedSongs() -> [StoredSong] {
+        queue.sync {
+            var seen = Set<String>()
+            return store.allEntries.compactMap { e in
+                guard seen.insert(e.songId).inserted, let hit = snapshot[e.songId] else { return nil }
+                return StoredSong(id: e.songId, file: hit.url,
+                                  art: e.artFile.map { store.directory.appendingPathComponent($0) },
+                                  title: e.meta?.title ?? "Unknown song", artist: e.meta?.artist ?? "",
+                                  album: e.meta?.album, albumId: e.meta?.albumId, durationSec: e.meta?.durationSec,
+                                  lastPlayed: e.lastUsed, bytes: e.bytes, hasInfo: e.meta != nil)
+            }
+        }
+    }
+
+    func totals() -> TrackStore.Totals { queue.sync { store.totals } }
+
+    /// The stored cover for a song, when there is one (the path is fixed per song).
+    func storedArt(_ songId: String) -> URL? {
+        let url = store.artURL(songId: songId)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     /// songId → stored file, rebuilt after every change to the store.
     private var snapshot: [String: (url: URL, version: String)] = [:]
     private var snapshotLock = os_unfair_lock()
@@ -117,6 +176,12 @@ final class NativeTrackCache {
             let changed = current != self.current || upcoming != self.upcoming
             self.current = current
             self.upcoming = upcoming
+            // Songs stored before their info was saved get it now, and a cover if missing.
+            for item in ([current].compactMap { $0 } + upcoming) where self.store.contains(item.id) {
+                let e = self.store.entry(for: item.id)
+                if e?.meta == nil, let m = item.meta { self.store.setMeta(m, songId: item.id) }
+                if e?.artFile == nil { self.fetchArt(item) }
+            }
             if changed {
                 self.authBlocked = false
                 // A new queue is a fresh chance for songs that failed before.
@@ -164,6 +229,67 @@ final class NativeTrackCache {
             self.rejected.insert(songId)
             self.refreshSnapshot()
             self.say("cache: removed \(songId) (\(Self.mb(freed))): \(why); streaming it instead")
+        }
+    }
+
+    /// The listener removed these songs. Not downloaded again this session, even if queued.
+    func remove(_ songIds: Set<String>) {
+        os_unfair_lock_lock(&snapshotLock)
+        for id in songIds { snapshot[id] = nil }
+        os_unfair_lock_unlock(&snapshotLock)
+        queue.async {
+            let freed = self.store.remove(songIds: songIds)
+            self.rejected.formUnion(songIds)
+            self.refreshSnapshot()
+            self.say("cache: you removed \(songIds.count) song\(songIds.count == 1 ? "" : "s") (\(Self.mb(freed))); \(self.store.totals.count) left")
+        }
+    }
+
+    /// Fetch title, artist, album and cover from the server (`origin` + the app's Subsonic proxy)
+    /// for stored songs that have no info. `done(filled)` runs on the main thread.
+    func fillMissingInfo(origin: URL, done: @escaping (Int) -> Void) {
+        queue.async {
+            var seen = Set<String>()
+            let ids = self.store.allEntries.filter { $0.meta == nil && seen.insert($0.songId).inserted }.map(\.songId)
+            guard !ids.isEmpty else { return DispatchQueue.main.async { done(0) } }
+            guard let cookie = self.cookieHeader else {
+                self.say("cache: can't look up \(ids.count) songs with no info yet (not signed in)")
+                return DispatchQueue.main.async { done(0) }
+            }
+            let group = DispatchGroup()
+            var filled = 0, failed = 0
+            for id in ids.prefix(100) {
+                var c = URLComponents(url: origin.appendingPathComponent("api/navidrome/rest/getSong"), resolvingAgainstBaseURL: false)!
+                c.queryItems = [URLQueryItem(name: "id", value: id), URLQueryItem(name: "f", value: "json")]
+                var req = URLRequest(url: c.url!)
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+                group.enter()
+                self.session.dataTask(with: req) { data, resp, _ in
+                    // On `queue` (the session's delegate queue).
+                    defer { group.leave() }
+                    guard (resp as? HTTPURLResponse)?.statusCode == 200, let data,
+                          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let song = (root["subsonic-response"] as? [String: Any])?["song"] as? [String: Any],
+                          let title = song["title"] as? String, self.store.contains(id) else { failed += 1; return }
+                    var meta = TrackStore.SongMeta(title: title, artist: song["artist"] as? String ?? "",
+                                                   album: song["album"] as? String,
+                                                   durationSec: (song["duration"] as? NSNumber)?.doubleValue)
+                    meta.albumId = song["albumId"] as? String
+                    self.store.setMeta(meta, songId: id)
+                    filled += 1
+                    if let albumId = meta.albumId {
+                        var art = URLComponents(url: origin.appendingPathComponent("api/navidrome/rest/getCoverArt"), resolvingAgainstBaseURL: false)!
+                        art.queryItems = [URLQueryItem(name: "id", value: albumId), URLQueryItem(name: "size", value: "600")]
+                        self.fetchArt(Item(id: id, url: c.url!, durationSec: meta.durationSec, artworkUrl: art.url))
+                    }
+                }.resume()
+            }
+            group.notify(queue: self.queue) {
+                self.refreshSnapshot()
+                self.say("cache: looked up songs with no info: \(filled) found, \(failed) not found")
+                // Covers arrive a moment later: report after they have had a chance.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { done(filled) }
+            }
         }
     }
 
@@ -273,7 +399,8 @@ final class NativeTrackCache {
             try? FileManager.default.removeItem(at: part)
             try FileManager.default.moveItem(at: tmp, to: part)
             let expected = version == "original" && http.expectedContentLength > 0 ? http.expectedContentLength : nil
-            let entry = try store.commit(songId: item.id, version: version, ext: ext, from: part, expectedBytes: expected)
+            let entry = try store.commit(songId: item.id, version: version, ext: ext, from: part, expectedBytes: expected,
+                                         meta: item.meta)
             let file = store.directory.appendingPathComponent(entry.fileName)
             if let problem = Self.check(file, durationSec: item.durationSec) {
                 store.remove(songIds: [item.id])
@@ -282,6 +409,7 @@ final class NativeTrackCache {
             }
             failures[item.id] = nil
             refreshSnapshot()
+            if entry.artFile == nil { fetchArt(item) }
             let secs = Date().timeIntervalSince(started)
             say(String(format: "cache: stored %@ (%@, %@, %.1fs) · %@", item.id, version, Self.mb(entry.bytes), secs,
                        "\(store.totals.count) songs, \(Self.mb(store.totals.bytes))"))
@@ -290,6 +418,26 @@ final class NativeTrackCache {
             try? FileManager.default.removeItem(at: part)
             fail(item, "\(error)")
         }
+    }
+
+    private var artLoading = Set<String>()
+
+    /// Save the song's cover next to it (for the offline screen and lock screen).
+    private func fetchArt(_ item: Item) {
+        guard let url = item.artworkUrl, cookieReady, artLoading.insert(item.id).inserted else { return }
+        var req = URLRequest(url: url)
+        if let cookieHeader { req.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        session.dataTask(with: req) { [weak self] data, resp, _ in
+            guard let self else { return }
+            // On `queue`.
+            if let data, data.count > 100, (resp as? HTTPURLResponse)?.statusCode == 200,
+               self.store.contains(item.id) {
+                try? data.write(to: self.store.artURL(songId: item.id), options: .atomic)
+                self.store.setArt(songId: item.id)
+            } else {
+                self.artLoading.remove(item.id) // try again another time
+            }
+        }.resume()
     }
 
     private func fail(_ item: Item, _ why: String) {

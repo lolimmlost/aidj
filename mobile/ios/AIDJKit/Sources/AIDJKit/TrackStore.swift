@@ -24,6 +24,22 @@ import Foundation
 public final class TrackStore {
     public enum Kind: String, Codable { case auto, kept }
 
+    /// What the offline screen shows (saved with the download).
+    public struct SongMeta: Codable, Equatable {
+        public var title: String
+        public var artist: String
+        public var album: String?
+        public var durationSec: Double?
+        public var albumId: String?
+        public init(title: String, artist: String, album: String? = nil, durationSec: Double? = nil, albumId: String? = nil) {
+            self.title = title
+            self.artist = artist
+            self.album = album
+            self.durationSec = durationSec
+            self.albumId = albumId
+        }
+    }
+
     public struct Entry: Codable, Equatable {
         public let key: String
         public let songId: String
@@ -34,6 +50,9 @@ public final class TrackStore {
         public var kind: Kind
         public var addedAt: Date
         public var lastUsed: Date
+        /// Song info and cover file (nil in indexes written before Phase 1.5).
+        public var meta: SongMeta?
+        public var artFile: String?
     }
 
     public struct Policy: Equatable {
@@ -43,7 +62,7 @@ public final class TrackStore {
         /// Optional ceiling for the whole store; nil = use the available storage.
         public var capBytes: Int64?
 
-        public init(minFreeBytes: Int64 = 5 * 1_000_000_000, minFreeFraction: Double = 0.10, capBytes: Int64? = nil) {
+        public init(minFreeBytes: Int64 = 1_000_000_000, minFreeFraction: Double = 0, capBytes: Int64? = nil) {
             self.minFreeBytes = minFreeBytes
             self.minFreeFraction = minFreeFraction
             self.capBytes = capBytes
@@ -155,7 +174,7 @@ public final class TrackStore {
     /// Content-Length) is checked when known; a transcode has none.
     @discardableResult
     public func commit(songId: String, version: String, ext: String, from part: URL,
-                       expectedBytes: Int64?, kind: Kind = .auto) throws -> Entry {
+                       expectedBytes: Int64?, kind: Kind = .auto, meta: SongMeta? = nil) throws -> Entry {
         guard fm.fileExists(atPath: part.path) else { throw StoreError.missingPart }
         let size = (try? fm.attributesOfItem(atPath: part.path)[.size] as? NSNumber)?.int64Value ?? 0
         guard size > 0 else {
@@ -177,11 +196,39 @@ public final class TrackStore {
         if let previous, previous.fileName != name {
             try? fm.removeItem(at: directory.appendingPathComponent(previous.fileName))
         }
-        let e = Entry(key: key, songId: songId, version: version, fileName: name, bytes: size,
+        var e = Entry(key: key, songId: songId, version: version, fileName: name, bytes: size,
                       kind: previous?.kind == .kept ? .kept : kind, addedAt: t, lastUsed: t)
+        e.meta = meta ?? previous?.meta ?? entries.values.first { $0.songId == songId && $0.meta != nil }?.meta
+        e.artFile = previous?.artFile ?? entries.values.first { $0.songId == songId && $0.artFile != nil }?.artFile
         entries[key] = e
         save()
         return e
+    }
+
+    /// Fill in song info for a stored song (songs stored before info was saved).
+    public func setMeta(_ meta: SongMeta, songId: String) {
+        var changed = false
+        for (k, var e) in entries where e.songId == songId && e.meta != meta {
+            e.meta = meta
+            entries[k] = e
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    /// Where a song's cover goes; record it with `setArt` once written.
+    public func artURL(songId: String) -> URL {
+        directory.appendingPathComponent(TrackStore.key(songId: songId, version: "art") + ".img")
+    }
+
+    public func setArt(songId: String) {
+        let name = artURL(songId: songId).lastPathComponent
+        guard fm.fileExists(atPath: directory.appendingPathComponent(name).path) else { return }
+        for (k, var e) in entries where e.songId == songId {
+            e.artFile = name
+            entries[k] = e
+        }
+        save()
     }
 
     public func setKind(_ kind: Kind, songId: String) {
@@ -198,6 +245,7 @@ public final class TrackStore {
         var freed: Int64 = 0
         for (k, e) in entries where songIds.contains(e.songId) {
             try? fm.removeItem(at: directory.appendingPathComponent(e.fileName))
+            if let art = e.artFile { try? fm.removeItem(at: directory.appendingPathComponent(art)) }
             freed += e.bytes
             entries[k] = nil
         }
@@ -260,6 +308,9 @@ public final class TrackStore {
         let drop = evictionCandidates(toFree: bytes, protect: protect)
         for e in drop {
             try? fm.removeItem(at: directory.appendingPathComponent(e.fileName))
+            if let art = e.artFile, !entries.values.contains(where: { $0.songId == e.songId && $0.key != e.key }) {
+                try? fm.removeItem(at: directory.appendingPathComponent(art))
+            }
             entries[e.key] = nil
         }
         if !drop.isEmpty { save() }
