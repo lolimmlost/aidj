@@ -203,6 +203,14 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
     let ready = false;
     /** True while replaying a native transition into the store (sync once at the end). */
     let catchingUp = false;
+    /**
+     * The song whose saved position (store currentTime) may be resumed: the one the
+     * store held when the engine started (page reload, handoff). Any other song, e.g.
+     * one picked or skipped to while paused, starts from 0, because the store's
+     * currentTime still holds the previous song's position until it plays.
+     */
+    let resumableId: string | null =
+      (useAudioStore.getState().playlist[useAudioStore.getState().currentSongIndex] as Song | undefined)?.id ?? null;
 
     const resetPerSong = (song: Song) => {
       const o = optsRef.current;
@@ -396,7 +404,8 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         if (s.isPlaying) {
           // A different song was picked (tap, skip, AI DJ, remote): cut to it.
           // Resume a saved position only for the very first load (reload / handoff).
-          const resumeAt = loadedIdRef.current === null && s.currentTime > 0.5 ? s.currentTime : 0;
+          const resumeAt = loadedIdRef.current === null && song.id === resumableId && s.currentTime > 0.5 ? s.currentTime : 0;
+          resumableId = null;
           startSong(song, resumeAt);
         } else {
           // Paused on a new song: load lazily when play is pressed.

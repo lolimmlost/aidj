@@ -202,6 +202,35 @@ describe('useNativeAudioEngine', () => {
     expect(native.calls.find((c) => c.name === 'seek')?.arg).toEqual({ positionSec: 42 });
   });
 
+  it('starts a song picked while paused from 0, not at the previous song\'s position', async () => {
+    setup();
+    await flush();
+    act(() => store.set({ isPlaying: true }));
+    tick('a', 23);
+    act(() => store.set({ isPlaying: false }));
+    act(() => store.set({ currentSongIndex: 2 })); // skip while paused: loads on play
+    act(() => store.set({ isPlaying: true }));
+    tick('c', 0);
+    const plays = native.calls.filter((c) => c.name === 'play').map((c) => (c.arg as { id: string }).id);
+    expect(plays).toEqual(['a', 'c']);
+    expect(names()).not.toContain('seek');
+    expect(store.get().currentTime).toBe(0);
+  });
+
+  it('still resumes the saved position when the first song is played after a paused start', async () => {
+    store.set({ currentTime: 42 });
+    setup();
+    await flush();
+    act(() => store.set({ isPlaying: true }));
+    tick('a', 0);
+    act(() => store.set({ isPlaying: false }));
+    act(() => store.set({ currentSongIndex: 1 }));
+    act(() => store.set({ isPlaying: true }));
+    tick('b', 0);
+    const seeks = native.calls.filter((c) => c.name === 'seek').map((c) => c.arg);
+    expect(seeks).toEqual([{ positionSec: 42 }]); // only the first song resumed
+  });
+
   it('mirrors position into the store and scrobbles at the threshold once', async () => {
     const { opts } = setup();
     await flush();
