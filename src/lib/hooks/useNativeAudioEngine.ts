@@ -255,13 +255,16 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const s = useAudioStore.getState();
       const current = s.playlist[s.currentSongIndex] as Song | undefined;
       const tracks = upcomingForNative(s.playlist as Song[], s.currentSongIndex, s.repeatMode).map(nativeTrack);
+      // Repeat-all of a one-song playlist is that song on repeat: native gets no
+      // upcoming tracks for it, so without 'one' a locked session would stop at its end.
+      const repeatMode = s.repeatMode === 'all' && s.playlist.length === 1 ? 'one' : s.repeatMode;
       const previous = previousForNative(s.playlist as Song[], s.currentSongIndex).map(nativeTrack);
       // Native skips only from the song the store plays: after a song is picked
       // while paused, native still holds the old one until play is pressed.
       const nativeHasCurrent = !!current && loadedIdRef.current === current.id;
       const remoteSkips = optsRef.current.remoteSkipsNative !== false && nativeHasCurrent ? 'native' : 'js';
       const key = JSON.stringify([
-        current?.id ?? null, s.crossfadeDuration, s.repeatMode, remoteSkips,
+        current?.id ?? null, s.crossfadeDuration, repeatMode, remoteSkips,
         tracks.map((t) => [t.id, t.liked]), previous.map((t) => [t.id, t.liked]),
       ]);
       topUpAIDJ();
@@ -273,10 +276,10 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         previous,
         currentSongId: current?.id ?? null,
         crossfadeSec: s.crossfadeDuration,
-        repeatMode: s.repeatMode,
+        repeatMode,
         remoteSkips,
       })
-        .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: s.repeatMode, remoteSkips }))
+        .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: repeatMode, remoteSkips }))
         .catch((e) => nativeProblem('setQueue failed', { current: current?.id }, e));
     };
     pushQueueRef.current = () => pushQueue();
