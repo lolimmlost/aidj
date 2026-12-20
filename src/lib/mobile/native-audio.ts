@@ -37,6 +37,18 @@ export interface NativeTrack {
   artworkUrl?: string;
   /** Seconds, for MPNowPlayingInfo position state (optional). */
   durationSec?: number;
+  /** Starred in the library, so the lock-screen Like shows it (#617). Omitted when unknown. */
+  liked?: boolean;
+}
+
+/** A Like / Unlike tapped on the lock screen, for the song that was playing then (#617). */
+export interface NativeRemoteLike {
+  /** Increases with every tap; ack with ackRemoteLikes({ seqs }) once saved. */
+  seq: number;
+  songId: string;
+  liked: boolean;
+  title: string;
+  artist: string;
 }
 
 export interface NativePlaybackState {
@@ -92,12 +104,27 @@ export interface NativeAudioPlugin {
    */
   setQueue(options: {
     tracks: NativeTrack[];
+    /** The songs before the current one, nearest first: where a native Back goes. */
+    previous?: NativeTrack[];
     currentSongId: string | null;
     crossfadeSec: number;
     repeatMode: 'off' | 'all' | 'one';
+    /**
+     * 'native': lock-screen Next/Back move through the queue natively (reported
+     * as trackChanged 'skip' / 'previous'). 'js': send them to JS as remoteCommand
+     * (a house speaker or another device is playing). Default 'js'.
+     */
+    remoteSkips?: 'native' | 'js';
   }): Promise<void>;
 
-  getState(): Promise<NativePlaybackState>;
+  /** Includes the lock-screen likes not acked yet (a reloaded page applies them). */
+  getState(): Promise<NativePlaybackState & { pendingLikes?: NativeRemoteLike[] }>;
+
+  /** Tell native whether a song is starred (the playing one, or when its star changes). */
+  setNowPlayingLiked(options: { songId: string; liked: boolean }): Promise<void>;
+
+  /** The web app saved these lock-screen likes (or dropped them for a newer tap); native forgets them. */
+  ackRemoteLikes(options: { seqs: number[] }): Promise<void>;
 
   /** Position ticks (~1Hz) for the scrubber + MPNowPlayingInfo. */
   addListener(
@@ -105,7 +132,7 @@ export interface NativeAudioPlugin {
     cb: (s: NativePlaybackState) => void,
   ): Promise<PluginListenerHandle>;
 
-  /** Native moved to another track by itself (auto crossfade, end of track, repeat-one). */
+  /** Native moved to another track by itself (auto crossfade, end of track, repeat-one, lock-screen Next/Back). */
   addListener(
     eventName: 'trackChanged',
     cb: (e: {
@@ -113,8 +140,11 @@ export interface NativeAudioPlugin {
       previousSongId: string;
       previousPositionSec: number;
       previousDurationSec: number;
-      /** 'error' = the previous track couldn't be played and was skipped. */
-      reason: 'crossfade' | 'ended' | 'repeat' | 'error';
+      /**
+       * 'error' = the previous track couldn't be played and was skipped.
+       * 'skip' / 'previous' = lock-screen Next / Back (the user's choice).
+       */
+      reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous';
     }) => void,
   ): Promise<PluginListenerHandle>;
 
@@ -128,6 +158,12 @@ export interface NativeAudioPlugin {
   addListener(
     eventName: 'remoteCommand',
     cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek'; positionSec?: number }) => void,
+  ): Promise<PluginListenerHandle>;
+
+  /** Like / Unlike on the lock screen or in Control Center (#617). Ack it once applied. */
+  addListener(
+    eventName: 'remoteLike',
+    cb: (l: NativeRemoteLike) => void,
   ): Promise<PluginListenerHandle>;
 
   /** Transitions only (interruption, pause/play, buffering, ended, failed, track change). */
@@ -171,6 +207,8 @@ const webShim: NativeAudioPlugin = {
   async seek() {},
   async crossfadeTo() {},
   async setQueue() {},
+  async setNowPlayingLiked() {},
+  async ackRemoteLikes() {},
   async getState() {
     return {
       songId: null, isPlaying: false, isAudible: false, playerState: 'idle',

@@ -19,7 +19,9 @@ const native = vi.hoisted(() => {
       seek: rec('seek'),
       crossfadeTo: rec('crossfadeTo'),
       setQueue: rec('setQueue'),
-      getState: () => Promise.resolve({}),
+      setNowPlayingLiked: rec('setNowPlayingLiked'),
+      ackRemoteLikes: rec('ackRemoteLikes'),
+      getState: vi.fn(() => Promise.resolve({})),
       addListener: (event: string, cb: Cb) => {
         (listeners[event] ??= []).push(cb);
         return Promise.resolve({ remove: async () => { listeners[event] = (listeners[event] ?? []).filter((c) => c !== cb); } });
@@ -39,7 +41,8 @@ const store = vi.hoisted(() => {
     playlist: Song[]; currentSongIndex: number; isPlaying: boolean; currentTime: number; duration: number;
     crossfadeDuration: number; repeatMode: 'off' | 'all' | 'one';
     setCurrentTime: (t: number) => void; setDuration: (d: number) => void; setIsPlaying: (p: boolean) => void;
-    markUserPause: () => void; nextSong: (userSkip?: boolean) => void; syncIndexToActiveSong: (id?: string | null) => void;
+    markUserPause: () => void; nextSong: (userSkip?: boolean) => void; previousSong: () => void;
+    syncIndexToActiveSong: (id?: string | null) => void;
     aiDJEnabled: boolean; aiDJIsLoading: boolean; monitorQueueForAIDJ: (opts?: { minAhead?: number }) => Promise<void>;
   };
   let state = {} as S;
@@ -57,12 +60,16 @@ const store = vi.hoisted(() => {
       setDuration: (d) => set({ duration: d }),
       setIsPlaying: (p) => set({ isPlaying: p }),
       markUserPause: vi.fn(),
-      nextSong: () => {
+      nextSong: vi.fn(() => {
         const next = state.currentSongIndex + 1;
         if (next < state.playlist.length) set({ currentSongIndex: next });
-        else if (state.repeatMode === 'all') set({ currentSongIndex: 0 });
+        else if (state.repeatMode === 'all') set({ currentSongIndex: 0, isPlaying: true }); // like the real store
         else set({ isPlaying: false });
-      },
+      }),
+      previousSong: vi.fn(() => {
+        const n = state.playlist.length;
+        set({ currentSongIndex: (state.currentSongIndex - 1 + n) % n });
+      }),
       syncIndexToActiveSong: vi.fn(),
       aiDJEnabled: false, aiDJIsLoading: false,
       monitorQueueForAIDJ: vi.fn(() => Promise.resolve()),
@@ -89,13 +96,16 @@ const navidrome = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/services/navidrome', () => navidrome);
 
-import { useNativeAudioEngine, upcomingForNative, watchWebAudio, NATIVE_QUEUE_LENGTH, NATIVE_AI_DJ_MIN_AHEAD } from '../useNativeAudioEngine';
+import {
+  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio,
+  NATIVE_QUEUE_LENGTH, NATIVE_AI_DJ_MIN_AHEAD, NATIVE_PREVIOUS_LENGTH,
+} from '../useNativeAudioEngine';
 
 const song = (id: string, duration = 200) => ({ id, url: `/api/navidrome/stream/${id}`, title: `T${id}`, artist: 'A', duration });
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-function setup(enabled = true) {
-  const opts = {
+function setup(enabled = true, extra: Record<string, unknown> = {}) {
+  const opts: Record<string, any> = { // eslint-disable-line @typescript-eslint/no-explicit-any
     enabled,
     currentSongIdRef: { current: null as string | null },
     playbackSnapshotRef: { current: { currentTime: 0, duration: 0, songId: null as string | null } },
@@ -106,22 +116,46 @@ function setup(enabled = true) {
     recordListeningHistory: vi.fn(),
     onRemoteNext: vi.fn(),
     onRemotePrevious: vi.fn(),
+    onRemoteLike: vi.fn(),
+    ...extra,
   };
-  const hook = renderHook(() => useNativeAudioEngine(opts));
+  const hook = renderHook((p: typeof opts) => useNativeAudioEngine(p as never), { initialProps: opts });
   return { opts, hook };
 }
+type QueueArg = {
+  tracks: Array<{ id: string; liked?: boolean }>; previous: Array<{ id: string; liked?: boolean }>;
+  currentSongId: string; remoteSkips: string;
+};
+const lastQueue = () => native.calls.filter((c) => c.name === 'setQueue').at(-1)?.arg as QueueArg;
 const names = () => native.calls.map((c) => c.name);
 const tick = (songId: string, positionSec: number, durationSec = 200, isPlaying = true) =>
   act(() => native.emit('positionChange', { songId, positionSec, durationSec, isPlaying, playerState: 'playing' }));
 
 beforeEach(() => {
+  // Starred-state lookups stay pending unless a test answers them.
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+  native.plugin.getState.mockImplementation(() => Promise.resolve({}));
   native.calls.length = 0;
   for (const k of Object.keys(native.listeners)) delete native.listeners[k];
   navidrome.scrobbleSong.mockClear();
   navidrome.scrobbleAtThreshold.mockClear();
   store.reset({ playlist: [song('a'), song('b'), song('c')], currentSongIndex: 0 });
 });
-afterEach(() => vi.clearAllMocks());
+afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+describe('previousForNative', () => {
+  const list = ['a', 'b', 'c'].map((id) => song(id));
+  it('lists the songs before the current one, nearest first, wrapping like previousSong', () => {
+    expect(previousForNative(list as never, 1, 4).map((x: { id: string }) => x.id)).toEqual(['a', 'c', 'b', 'a']);
+  });
+  it('is empty for a single song or no current song', () => {
+    expect(previousForNative([song('a')] as never, 0)).toEqual([]);
+    expect(previousForNative(list as never, -1)).toEqual([]);
+  });
+  it('caps at NATIVE_PREVIOUS_LENGTH', () => {
+    expect(previousForNative(list as never, 0)).toHaveLength(NATIVE_PREVIOUS_LENGTH);
+  });
+});
 
 describe('useNativeAudioEngine', () => {
   it('does nothing when disabled (web player)', async () => {
@@ -203,9 +237,12 @@ describe('useNativeAudioEngine', () => {
   it('does not push an unchanged queue twice', async () => {
     setup();
     await flush();
+    act(() => store.set({ isPlaying: true })); // re-pushed once: native now handles skips
+    const pushes = native.calls.filter((c) => c.name === 'setQueue').length;
     act(() => store.set({ currentTime: 5 }));
+    act(() => store.set({ isPlaying: false }));
     act(() => store.set({ isPlaying: true }));
-    expect(native.calls.filter((c) => c.name === 'setQueue')).toHaveLength(1);
+    expect(native.calls.filter((c) => c.name === 'setQueue')).toHaveLength(pushes);
   });
 
   it('catches the store up after a native crossfade without restarting the song', async () => {
@@ -339,6 +376,264 @@ describe('useNativeAudioEngine', () => {
     act(() => native.emit('remoteCommand', { command: 'previous' }));
     expect(opts.onRemoteNext).toHaveBeenCalledTimes(1);
     expect(opts.onRemotePrevious).toHaveBeenCalledTimes(1);
+  });
+
+  describe('lock-screen Next / Back (#577)', () => {
+    it('sends native the songs before the current one and lets it handle skips once it plays', async () => {
+      store.set({ currentSongIndex: 2 });
+      setup();
+      await flush();
+      const q = lastQueue();
+      expect(q.previous.map((t) => t.id)).toEqual(previousForNative(store.get().playlist as never, 2).map((x: { id: string }) => x.id));
+      expect(q.previous.slice(0, 3).map((t) => t.id)).toEqual(['b', 'a', 'c']);
+      expect(q.remoteSkips).toBe('js'); // nothing loaded in native yet
+      act(() => store.set({ isPlaying: true }));
+      expect(lastQueue().remoteSkips).toBe('native');
+    });
+
+    it('hands skips back to JS while a speaker or another device plays', async () => {
+      const { opts, hook } = setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      hook.rerender({ ...opts, remoteSkipsNative: false });
+      expect(lastQueue().remoteSkips).toBe('js');
+      hook.rerender({ ...opts, remoteSkipsNative: true });
+      expect(lastQueue().remoteSkips).toBe('native');
+    });
+
+    it('hands skips to JS after a song is picked while paused, until it plays (native still holds the old song)', async () => {
+      store.set({ playlist: [song('a'), song('b'), song('c'), song('d')] });
+      setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      act(() => store.set({ isPlaying: false }));
+      expect(lastQueue().remoteSkips).toBe('native');
+      act(() => store.set({ currentSongIndex: 3 })); // tap d while paused
+      expect(lastQueue()).toMatchObject({ currentSongId: 'd', remoteSkips: 'js' });
+      act(() => store.set({ isPlaying: true }));
+      expect(native.calls.filter((c) => c.name === 'play').at(-1)?.arg).toMatchObject({ id: 'd' });
+      expect(lastQueue()).toMatchObject({ currentSongId: 'd', remoteSkips: 'native' });
+    });
+
+    it('records a native skip like the Next button (skip signal, no scrobble before the threshold)', async () => {
+      const { opts } = setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      tick('a', 20);
+      act(() => native.emit('trackChanged', { songId: 'b', previousSongId: 'a', previousPositionSec: 20, previousDurationSec: 200, reason: 'skip' }));
+      expect(store.get().currentSongIndex).toBe(1);
+      expect(store.get().nextSong).toHaveBeenCalledWith(true);
+      expect(opts.recordListeningHistory).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }), 'a', 20, 200, true);
+      expect(navidrome.scrobbleSong).not.toHaveBeenCalled();
+      expect(native.calls.filter((c) => c.name === 'play')).toHaveLength(1); // native already plays b
+    });
+
+    it('scrobbles a skipped song that got past the threshold while JS was suspended', async () => {
+      setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      act(() => native.emit('trackChanged', { songId: 'b', previousSongId: 'a', previousPositionSec: 150, previousDurationSec: 200, reason: 'skip' }));
+      expect(navidrome.scrobbleSong).toHaveBeenCalledWith('a', true);
+    });
+
+    it('does not resume native after a skip made while paused', async () => {
+      setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      act(() => store.set({ isPlaying: false }));
+      native.calls.length = 0;
+      act(() => native.emit('trackChanged', { songId: 'b', previousSongId: 'a', previousPositionSec: 10, previousDurationSec: 200, reason: 'skip' }));
+      expect(store.get().currentSongIndex).toBe(1);
+      expect(names()).not.toContain('resume');
+      expect(names()).not.toContain('play');
+    });
+
+    it('stays paused when a paused skip wraps a repeat-all playlist (nextSong would start playback)', async () => {
+      store.set({ currentSongIndex: 2, repeatMode: 'all' });
+      setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      act(() => store.set({ isPlaying: false }));
+      native.calls.length = 0;
+      act(() => native.emit('trackChanged', { songId: 'a', previousSongId: 'c', previousPositionSec: 10, previousDurationSec: 200, reason: 'skip' }));
+      expect(store.get().currentSongIndex).toBe(0);
+      expect(store.get().isPlaying).toBe(false);
+      expect(names()).not.toContain('resume');
+      expect(names()).not.toContain('play');
+    });
+
+    it('goes back a song after a native Back, recording nothing', async () => {
+      store.set({ currentSongIndex: 1 });
+      const { opts } = setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      act(() => native.emit('trackChanged', { songId: 'a', previousSongId: 'b', previousPositionSec: 2, previousDurationSec: 200, reason: 'previous' }));
+      expect(store.get().previousSong).toHaveBeenCalled();
+      expect(store.get().currentSongIndex).toBe(0);
+      expect(opts.recordListeningHistory).not.toHaveBeenCalled();
+      expect(navidrome.scrobbleSong).not.toHaveBeenCalled();
+      expect(native.calls.filter((c) => c.name === 'play')).toHaveLength(1);
+    });
+  });
+
+  describe('lock-screen Like (#617)', () => {
+    const like = (seq: number, songId: string, liked = true) => ({ seq, songId, liked, title: `T${songId}`, artist: 'A' });
+    const acked = () => native.calls.filter((c) => c.name === 'ackRemoteLikes').flatMap((c) => (c.arg as { seqs: number[] }).seqs);
+    const deferred = () => {
+      let resolve!: () => void;
+      let reject!: (e: Error) => void;
+      const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+      return { promise, resolve, reject };
+    };
+
+    it('stars the song the Like was tapped for, once, and acks it after it is saved', async () => {
+      const save = deferred();
+      const { opts } = setup(true, { onRemoteLike: vi.fn(() => save.promise) });
+      await flush();
+      act(() => store.set({ isPlaying: true, currentSongIndex: 2 }));
+      act(() => native.emit('remoteLike', like(1, 'b')));
+      act(() => native.emit('remoteLike', like(1, 'b'))); // delivered twice
+      await flush();
+      expect(opts.onRemoteLike).toHaveBeenCalledTimes(1);
+      expect(opts.onRemoteLike).toHaveBeenCalledWith({ id: 'b', title: 'Tb', artist: 'A' }, true);
+      expect(acked()).toEqual([]); // not saved yet
+      save.resolve();
+      await flush();
+      expect(acked()).toEqual([1]);
+    });
+
+    it('keeps a like that could not be saved, restores the starred state and retries when back online', async () => {
+      const onRemoteLike = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+      setup(true, { onRemoteLike });
+      await flush();
+      act(() => native.emit('remoteLike', like(1, 'b')));
+      expect(lastQueue().tracks.find((t) => t.id === 'b')?.liked).toBe(true);
+      await flush();
+      await flush();
+      expect(acked()).toEqual([]);
+      expect(lastQueue().tracks.find((t) => t.id === 'b')?.liked).toBeUndefined();
+      // Native still holds the tap; coming back online applies it again.
+      native.plugin.getState.mockImplementation(() => Promise.resolve({ pendingLikes: [like(1, 'b')] }));
+      act(() => { window.dispatchEvent(new Event('online')); });
+      await flush();
+      await flush();
+      await flush();
+      expect(onRemoteLike).toHaveBeenCalledTimes(2);
+      expect(acked()).toEqual([1]);
+    });
+
+    it('uses the title native sent for a song no longer in the queue', async () => {
+      const { opts } = setup();
+      await flush();
+      act(() => native.emit('remoteLike', { seq: 1, songId: 'gone', liked: false, title: 'Old', artist: 'Someone' }));
+      await flush();
+      expect(opts.onRemoteLike).toHaveBeenCalledWith({ id: 'gone', title: 'Old', artist: 'Someone' }, false);
+    });
+
+    it('applies likes native still holds when the page starts (web view reloaded)', async () => {
+      native.plugin.getState.mockImplementation(() => Promise.resolve({ pendingLikes: [like(4, 'c'), like(3, 'a', false)] }));
+      const { opts } = setup();
+      await flush();
+      await flush();
+      await flush();
+      expect(opts.onRemoteLike.mock.calls.map((c: unknown[]) => (c[0] as { id: string }).id)).toEqual(['a', 'c']);
+      expect(acked().sort()).toEqual([3, 4]);
+    });
+
+    it('still applies older pending likes when a newer live one arrives first', async () => {
+      let answer!: (v: unknown) => void;
+      native.plugin.getState.mockImplementation(() => new Promise((res) => { answer = res as (v: unknown) => void; }));
+      const { opts } = setup();
+      await flush();
+      act(() => native.emit('remoteLike', like(5, 'c')));
+      await flush();
+      expect(acked()).toEqual([5]);
+      answer({ pendingLikes: [like(3, 'a'), like(4, 'b'), like(5, 'c')] });
+      await flush();
+      await flush();
+      expect(opts.onRemoteLike.mock.calls.map((c: unknown[]) => (c[0] as { id: string }).id)).toEqual(['c', 'a', 'b']);
+      expect(acked().sort()).toEqual([3, 4, 5]);
+    });
+
+    it('sends only the final state for a like then unlike of one song', async () => {
+      const { opts } = setup();
+      await flush();
+      act(() => {
+        native.emit('remoteLike', like(1, 'b', true));
+        native.emit('remoteLike', like(2, 'b', false));
+      });
+      await flush();
+      await flush();
+      expect(opts.onRemoteLike).toHaveBeenCalledTimes(1);
+      expect(opts.onRemoteLike).toHaveBeenCalledWith(expect.objectContaining({ id: 'b' }), false);
+      expect(acked().sort()).toEqual([1, 2]);
+    });
+
+    it('saves taps for one song one after another', async () => {
+      const first = deferred();
+      const onRemoteLike = vi.fn().mockImplementationOnce(() => first.promise).mockResolvedValue(undefined);
+      setup(true, { onRemoteLike });
+      await flush();
+      act(() => native.emit('remoteLike', like(1, 'b', true)));
+      await flush();
+      act(() => native.emit('remoteLike', like(2, 'b', false)));
+      await flush();
+      expect(onRemoteLike).toHaveBeenCalledTimes(1); // the unlike waits for the like
+      first.resolve();
+      await flush();
+      await flush();
+      expect(onRemoteLike).toHaveBeenCalledTimes(2);
+      expect(onRemoteLike.mock.calls[1][1]).toBe(false);
+    });
+
+    it('tells native the playing song is starred', async () => {
+      const { opts, hook } = setup();
+      await flush();
+      hook.rerender({ ...opts, currentLike: { songId: 'a', liked: true } });
+      expect(native.calls.filter((c) => c.name === 'setNowPlayingLiked').at(-1)?.arg).toEqual({ songId: 'a', liked: true });
+      hook.rerender({ ...opts, currentLike: { songId: 'a', liked: false } });
+      expect(native.calls.filter((c) => c.name === 'setNowPlayingLiked').at(-1)?.arg).toEqual({ songId: 'a', liked: false });
+    });
+
+    it('looks up which queued songs are starred and sends it with the queue', async () => {
+      const fetchMock = vi.fn((_url: string) => Promise.resolve({ ok: true, json: () => Promise.resolve({ liked: ['c'] }) }));
+      vi.stubGlobal('fetch', fetchMock);
+      store.set({ currentSongIndex: 0 });
+      setup();
+      await flush();
+      await flush();
+      await flush();
+      expect(decodeURIComponent(fetchMock.mock.calls[0][0])).toContain('songIds=b,c');
+      const q = lastQueue();
+      expect(q.tracks.map((t) => [t.id, t.liked])).toEqual([['b', false], ['c', true]]);
+    });
+
+    it('drops a starred-state answer that a newer like change made stale', async () => {
+      const answers: Array<(liked: string[]) => void> = [];
+      vi.stubGlobal('fetch', vi.fn(() => new Promise((res) => {
+        answers.push((liked) => res({ ok: true, json: () => Promise.resolve({ liked }) }));
+      })));
+      setup();
+      await flush();
+      expect(answers).toHaveLength(1);
+      act(() => { window.dispatchEvent(new Event('playback-feedback-update')); });
+      expect(answers).toHaveLength(2); // looked up again right away
+      answers[0](['c']); // the old answer: c starred
+      await flush();
+      await flush();
+      expect(lastQueue().tracks.find((t) => t.id === 'c')?.liked).toBeUndefined();
+      answers[1]([]); // the new answer: c no longer starred
+      await flush();
+      await flush();
+      expect(lastQueue().tracks.find((t) => t.id === 'c')?.liked).toBe(false);
+    });
+
+    it('marks a lock-screen like on the queued song right away', async () => {
+      setup();
+      await flush();
+      act(() => native.emit('remoteLike', like(1, 'b')));
+      expect(lastQueue().tracks.find((t) => t.id === 'b')?.liked).toBe(true);
+    });
   });
 
   it('loads a song picked while paused only when play is pressed', async () => {

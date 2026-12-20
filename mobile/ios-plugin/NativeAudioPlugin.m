@@ -13,4 +13,6 @@ CAP_PLUGIN(NativeAudioPlugin, "NativeAudio",
     CAP_PLUGIN_METHOD(crossfadeTo, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(setQueue, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(getState, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(setNowPlayingLiked, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(ackRemoteLikes, CAPPluginReturnPromise);
 )

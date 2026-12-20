@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Added
 
+- **Like from the iPhone lock screen:** the lock screen and Control Center now have a Like for the playing song, filled in when the song is already starred. A Like tapped while the phone is locked stars the song it was tapped for once the app runs again, even if another song is playing by then, the same as the heart in the player (#617).
 - **Sentry error monitoring:** errors in the browser and on the server, with readable stack traces, slow-page traces and a replay of the session that hit an error, go to Sentry's `appahouse/aidj` project. It's off unless `SENTRY_DSN` (server, runtime) and `VITE_SENTRY_DSN` (browser, build time) are set; `SENTRY_AUTH_TOKEN` at build time uploads the source maps and removes them from the build. No cookies, sign-in headers, request bodies or user details are sent, secret query-string values (tokens, keys, codes, passwords, Navidrome's stream credentials) are redacted, and redirects, not-found pages and 4xx answers aren't reported (#607).
 - **Version and GitHub link:** the glass Settings page and the desktop sidebar now show the app version, the build's short commit and a link to the GitHub repo, which opens in a new tab. The sidebar shows just the icon when collapsed, with the version in its tooltip (#433).
 - **Keyboard shortcuts list:** press `?` to see the player's shortcuts (Space, ←/→, M, L, S). The player buttons name their key in their tooltip, e.g. "Like (L)", and the glass Settings page has a Keyboard shortcuts row on tablets and computers. Shortcuts now also stay out of the way while you type in a rich-text field (#285).
@@ -18,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Fixed
 
+- **iPhone Next and Back did nothing while locked:** lock-screen, Control Center and headphone Next and Back went to the web app, which iOS pauses while the phone is locked. The native player now moves through its own queue for them (Back past the first 3 seconds restarts the song), and the app catches up when it runs again (#577).
 - **iPhone repeat-all stopped after one pass while locked:** the native player was only given one lap of a repeat-all playlist, so with the phone locked a playlist of fewer than 50 songs stopped at the end of its first pass. The queue sent to native now keeps cycling up to 50 songs.
 
 - **YouTube fallback skipped studio tracks when the library only had a live version:** a request for "Cold Light" against a library copy of "Cold Light (Live on KEXP)" was skipped as already in the library. A live, acoustic, remix, demo, instrumental, edit, version, mix, unplugged, session, cover or karaoke qualifier on only one side now flags the skip for review (#264).

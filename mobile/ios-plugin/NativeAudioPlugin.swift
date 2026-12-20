@@ -51,6 +51,21 @@ import Network
  * and emits `trackChanged` so the web store/scrobbles/history catch up when
  * JS next runs. Repeat-one restarts natively. `trackEnded` now only fires when
  * the queue ran out.
+ *
+ * Rev 5 (lock screen, #617 and #577):
+ *  - Next and Back on the lock screen / Control Center / headphones are handled
+ *    natively (JS is suspended while locked), reported as trackChanged reason
+ *    "skip" / "previous". Back past the first 3 s restarts the song. setQueue
+ *    also carries the songs before the current one (`previous`) and whether
+ *    native owns skips (`remoteSkips`: "js" while a speaker or another device
+ *    plays). With nothing to move to, the command goes to JS as before.
+ *  - Like: MPRemoteCommandCenter.likeCommand, kept active for starred songs
+ *    (`liked` on queued tracks, setNowPlayingLiked). A tap is queued with the
+ *    song id it was meant for and sent as `remoteLike`; JS acks it with
+ *    ackRemoteLikes once the server saved it, and getState returns what is
+ *    still unacked, so a like made while locked is applied to the right song
+ *    when JS runs again (and retried if saving failed).
+ *  - Native skips only while it plays the song JS's queue follows.
  */
 @objc(NativeAudioPlugin)
 public class NativeAudioPlugin: CAPPlugin {
@@ -113,9 +128,53 @@ public class NativeAudioPlugin: CAPPlugin {
         let artist: String
         let album: String?
         let durationSec: Double?
+        /// Starred in the library, when JS knows (#617).
+        let liked: Bool?
+
+        init(id: String, url: URL, title: String, artist: String, album: String?, durationSec: Double?, liked: Bool?) {
+            self.id = id
+            self.url = url
+            self.title = title
+            self.artist = artist
+            self.album = album
+            self.durationSec = durationSec
+            self.liked = liked
+        }
+
+        init?(_ o: JSObject) {
+            guard let id = o["id"] as? String, !id.isEmpty,
+                  let url = (o["url"] as? String).flatMap(URL.init(string:)) else { return nil }
+            self.init(id: id, url: url, title: o["title"] as? String ?? "", artist: o["artist"] as? String ?? "",
+                      album: o["album"] as? String, durationSec: o["durationSec"] as? Double, liked: o["liked"] as? Bool)
+        }
     }
     /// Tracks after the current one, in play order.
     private var upcoming: [Track] = []
+    /// Tracks before the current one, nearest first, for a native Back (rev 5).
+    private var behind: [Track] = []
+    private let maxBehind = 100
+    /// The playing track as native knows it, so Back can put it in front of `upcoming`.
+    private var currentTrack: Track?
+    /// Lock-screen Next/Back are handled natively (JS sends "js" when a speaker or another device plays).
+    private var skipsNatively = false
+    /// Back later than this restarts the song (keep in step with src/lib/player/previous.ts).
+    private let restartThresholdSec: Double = 3
+
+    // MARK: Like (#617)
+
+    /// Starred state per song id, from JS (queue, setNowPlayingLiked) and lock-screen taps.
+    private var likedById: [String: Bool] = [:]
+    private struct PendingLike {
+        let seq: Int
+        let songId: String
+        let liked: Bool
+        let title: String
+        let artist: String
+        var dict: [String: Any] { ["seq": seq, "songId": songId, "liked": liked, "title": title, "artist": artist] }
+    }
+    /// Lock-screen likes JS hasn't acknowledged yet, oldest first.
+    private var pendingLikes: [PendingLike] = []
+    private var likeSeq = 0
     private var crossfadeSec: Double = 0
     private var repeatOne = false
     /// Song id whose automatic transition already started (once per song).
@@ -197,12 +256,17 @@ public class NativeAudioPlugin: CAPPlugin {
         let id = call.getString("id")
         let meta = (call.getString("title") ?? "", call.getString("artist") ?? "",
                     call.getString("album"), call.getDouble("durationSec"))
+        let liked = call.getBool("liked")
+        let track = id.flatMap { $0.isEmpty ? nil : Track(id: $0, url: url, title: meta.0, artist: meta.1,
+                                                          album: meta.2, durationSec: meta.3, liked: liked) }
         DispatchQueue.main.async {
             self.cancelFade(promoteIncoming: false)
             self.inactiveDeck.pause()
             self.inactiveDeck.replaceCurrentItem(with: nil)
             self.currentSongId = id
+            self.currentTrack = track
             self.currentMeta = meta
+            if let id, let liked { self.setLikedFromJS(id, liked) }
             self.retriesLeft = self.retryBudget
             self.lastPlayingPosition = 0
             self.autoAdvancedFrom = nil
@@ -227,36 +291,69 @@ public class NativeAudioPlugin: CAPPlugin {
     }
 
     @objc func setQueue(_ call: CAPPluginCall) {
-        let raw = call.getArray("tracks", JSObject.self) ?? []
-        let tracks: [Track] = raw.compactMap { o in
-            guard let id = o["id"] as? String,
-                  let url = (o["url"] as? String).flatMap(URL.init(string:)) else { return nil }
-            return Track(id: id, url: url, title: o["title"] as? String ?? "", artist: o["artist"] as? String ?? "",
-                         album: o["album"] as? String, durationSec: o["durationSec"] as? Double)
-        }
+        let tracks = (call.getArray("tracks", JSObject.self) ?? []).compactMap { Track($0) }
+        let previous = (call.getArray("previous", JSObject.self) ?? []).compactMap { Track($0) }
         let forSong = call.getString("currentSongId")
         let xfade = max(0, call.getDouble("crossfadeSec") ?? 0)
         let repeatMode = call.getString("repeatMode") ?? "off"
+        let remoteSkips = call.getString("remoteSkips") ?? "js"
         DispatchQueue.main.async {
             self.crossfadeSec = xfade
             self.repeatOne = repeatMode == "one"
-            if let forSong, forSong != self.currentSongId, let mine = self.currentSongId {
-                // Sent before JS heard about a native transition: drop what native already played.
-                if let i = tracks.firstIndex(where: { $0.id == mine }) {
+            // Native skips only when native plays the song this queue follows: after a
+            // song is picked while paused, native still holds the old one (JS loads the
+            // pick on play), and a Next from there would skip from the wrong song.
+            let matches = forSong == nil || forSong == self.currentSongId
+            self.skipsNatively = remoteSkips == "native" && matches
+            for t in tracks + previous { if let l = t.liked { self.setLikedFromJS(t.id, l) } }
+            if let forSong, !matches, let mine = self.currentSongId {
+                // Sent before JS heard about a native transition. Native's song can be
+                // ahead of forSong (crossfade, end, Next) or behind it (Back). On
+                // repeat-all it is in both lists, so go by the nearer match.
+                let ahead = tracks.firstIndex(where: { $0.id == mine })
+                let behindAt = previous.firstIndex(where: { $0.id == mine })
+                if let i = ahead, behindAt.map({ i <= $0 }) ?? true {
+                    // Ahead: drop what native already played. `behind` stays native's
+                    // own: it already holds the songs native moved past.
                     self.upcoming = Array(tracks[(i + 1)...])
                 } else {
+                    // Behind (a native Back already put forSong back in front of
+                    // `upcoming`), or not in the queue at all: keep native's queue.
                     self.diag("setQueue for \(forSong) while playing \(mine): kept previous queue")
                     return call.resolve()
                 }
             } else {
                 self.upcoming = tracks
+                self.behind = Array(previous.prefix(self.maxBehind))
             }
+            self.trimLiked()
             call.resolve()
         }
     }
 
     @objc func getState(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { call.resolve(self.stateDict()) }
+        DispatchQueue.main.async {
+            var s = self.stateDict()
+            s["pendingLikes"] = self.pendingLikes.map(\.dict)
+            call.resolve(s)
+        }
+    }
+
+    /// The web app's starred state for a song (the playing one, or its star changed).
+    @objc func setNowPlayingLiked(_ call: CAPPluginCall) {
+        guard let id = call.getString("songId"), let liked = call.getBool("liked") else {
+            return call.reject("missing songId/liked")
+        }
+        DispatchQueue.main.async { self.setLikedFromJS(id, liked); call.resolve() }
+    }
+
+    /// JS saved (or dropped as superseded) these lock-screen likes.
+    @objc func ackRemoteLikes(_ call: CAPPluginCall) {
+        let seqs = Set((call.getArray("seqs") ?? []).compactMap { ($0 as? NSNumber)?.intValue })
+        DispatchQueue.main.async {
+            self.pendingLikes.removeAll { seqs.contains($0.seq) }
+            call.resolve()
+        }
     }
 
     // MARK: - Transport core
@@ -503,14 +600,15 @@ public class NativeAudioPlugin: CAPPlugin {
         let nextId = track?["id"] as? String
         let meta = (track?["title"] as? String ?? "", track?["artist"] as? String ?? "",
                     track?["album"] as? String, track?["durationSec"] as? Double)
+        let nextTrack = track.flatMap { Track($0) }
 
         DispatchQueue.main.async {
-            self.startCrossfade(url: url, id: nextId, meta: meta, durationMs: durationMs)
+            self.startCrossfade(url: url, id: nextId, track: nextTrack, meta: meta, durationMs: durationMs)
             call.resolve()
         }
     }
 
-    private func startCrossfade(url: URL, id nextId: String?,
+    private func startCrossfade(url: URL, id nextId: String?, track nextTrack: Track?,
                                 meta: (title: String, artist: String, album: String?, durationSec: Double?),
                                 durationMs: Double) {
         do {
@@ -526,7 +624,9 @@ public class NativeAudioPlugin: CAPPlugin {
             self.activeDeck = incoming
             self.inactiveDeck = outgoing
             self.reachedEnd = false
+            self.pushBehind(self.currentTrack)
             self.currentSongId = nextId
+            self.currentTrack = nextTrack
             self.currentMeta = meta
             self.retriesLeft = self.retryBudget
             self.lastPlayingPosition = 0
@@ -572,7 +672,7 @@ public class NativeAudioPlugin: CAPPlugin {
         autoAdvancedFrom = current
         upcoming.removeFirst()
         diag(String(format: "auto crossfade %.1fs → %@", remaining, next.id))
-        startCrossfade(url: next.url, id: next.id,
+        startCrossfade(url: next.url, id: next.id, track: next,
                        meta: (next.title, next.artist, next.album, next.durationSec),
                        durationMs: remaining * 1000)
         emitTrackChanged(to: next.id, from: current, position: pos, duration: duration, reason: "crossfade")
@@ -603,26 +703,112 @@ public class NativeAudioPlugin: CAPPlugin {
         return true
     }
 
-    /// Cut to the next queued track on the active deck.
-    private func advanceToQueued(reason: String, from songId: String?, position: Double, duration: Double) -> Bool {
-        guard wantsToPlay, let next = upcoming.first else { return false }
-        cancelFade(promoteIncoming: true)
-        retryWork?.cancel()
+    /// Cut to the next queued track on the active deck. Automatic moves only
+    /// happen while playing; a user skip also moves while paused (and stays paused).
+    private func advanceToQueued(reason: String, from songId: String?, position: Double, duration: Double,
+                                 userSkip: Bool = false) -> Bool {
+        guard wantsToPlay || userSkip, let next = upcoming.first else { return false }
         upcoming.removeFirst()
         diag("\(reason) → \(next.id)")
-        currentSongId = next.id
-        currentMeta = (next.title, next.artist, next.album, next.durationSec)
+        pushBehind(currentTrack)
+        cut(to: next)
+        emitTrackChanged(to: next.id, from: songId ?? "", position: position, duration: duration, reason: reason)
+        return true
+    }
+
+    /// Load `t` on the active deck as the current track; plays if the user wants playback.
+    private func cut(to t: Track) {
+        cancelFade(promoteIncoming: true)
+        retryWork?.cancel()
+        currentSongId = t.id
+        currentTrack = t
+        currentMeta = (t.title, t.artist, t.album, t.durationSec)
         retriesLeft = retryBudget
         lastPlayingPosition = 0
         autoAdvancedFrom = nil
-        load(url: next.url, on: activeDeck, songId: next.id, at: nil)
+        load(url: t.url, on: activeDeck, songId: t.id, at: nil)
         activeDeck.volume = 1.0
-        activeDeck.play()
-        armStuckTimer()
+        if wantsToPlay && !isInterrupted {
+            activeDeck.play()
+            armStuckTimer()
+        } else {
+            activeDeck.pause()
+            pausedAt = Date()
+        }
         refreshNowPlaying()
         emitStateIfChanged(force: true)
-        emitTrackChanged(to: next.id, from: songId ?? "", position: position, duration: duration, reason: reason)
+    }
+
+    private func pushBehind(_ t: Track?) {
+        guard let t else { return }
+        behind.insert(t, at: 0)
+        if behind.count > maxBehind { behind.removeLast(behind.count - maxBehind) }
+    }
+
+    // MARK: - Native Next / Back (rev 5, #577)
+
+    /// Lock-screen Next: move to the next queued track. False = nothing queued here.
+    private func skipNext() -> Bool {
+        guard activeDeck.currentItem != nil else { return false }
+        let pos = currentPosition()
+        let dur = currentDuration() ?? currentMeta.durationSec ?? 0
+        return advanceToQueued(reason: "skip", from: currentSongId, position: pos, duration: dur, userSkip: true)
+    }
+
+    /// Lock-screen Back: restart the song past its first seconds, else go back a song.
+    private func skipBack() -> Bool {
+        guard activeDeck.currentItem != nil else { return false }
+        if currentPosition() > restartThresholdSec {
+            diag("remote previous: restart")
+            autoAdvancedFrom = nil
+            seek(to: 0)
+            notifyListeners("remoteCommand", data: ["command": "seek", "positionSec": 0])
+            return true
+        }
+        guard let prev = behind.first, let cur = currentTrack else { return false }
+        let pos = currentPosition()
+        let dur = currentDuration() ?? currentMeta.durationSec ?? 0
+        behind.removeFirst()
+        upcoming.insert(cur, at: 0)
+        diag("previous → \(prev.id)")
+        cut(to: prev)
+        emitTrackChanged(to: prev.id, from: cur.id, position: pos, duration: dur, reason: "previous")
         return true
+    }
+
+    // MARK: - Like (#617)
+
+    private func setLikedFromJS(_ id: String, _ liked: Bool) {
+        // A lock-screen tap JS hasn't applied yet wins over what JS last knew.
+        guard !pendingLikes.contains(where: { $0.songId == id }) else { return }
+        likedById[id] = liked
+        if id == currentSongId { refreshLikeCommand() }
+    }
+
+    private func onRemoteLike() -> MPRemoteCommandHandlerStatus {
+        guard let id = currentSongId, !id.isEmpty else { return .noActionableNowPlayingItem }
+        let liked = !(likedById[id] ?? false)
+        likeSeq += 1
+        let p = PendingLike(seq: likeSeq, songId: id, liked: liked, title: currentMeta.title, artist: currentMeta.artist)
+        pendingLikes.append(p)
+        if pendingLikes.count > 50 { pendingLikes.removeFirst(pendingLikes.count - 50) }
+        likedById[id] = liked
+        refreshLikeCommand()
+        diag("remote \(liked ? "like" : "unlike") \(id) (#\(p.seq))")
+        notifyListeners("remoteLike", data: p.dict)
+        return .success
+    }
+
+    private func refreshLikeCommand() {
+        MPRemoteCommandCenter.shared().likeCommand.isActive = currentSongId.flatMap { likedById[$0] } ?? false
+    }
+
+    /// Keep the liked map to songs native can still reach.
+    private func trimLiked() {
+        guard likedById.count > 500 else { return }
+        var keep = Set(upcoming.map(\.id) + behind.map(\.id) + pendingLikes.map(\.songId))
+        if let id = currentSongId { keep.insert(id) }
+        likedById = likedById.filter { keep.contains($0.key) }
     }
 
     /// AVPlayer's last access-error entry (HTTP status, host), for diagnostics.
@@ -752,10 +938,24 @@ public class NativeAudioPlugin: CAPPlugin {
             }
             return .success
         }
+        // Next/Back run natively (JS is suspended while locked) and are reported as
+        // trackChanged; JS gets the plain command when native has nowhere to go.
         c.nextTrackCommand.isEnabled = true
-        c.nextTrackCommand.addTarget { [weak self] _ in self?.emitRemote("next"); return .success }
+        c.nextTrackCommand.addTarget { [weak self] _ in
+            guard let self else { return .commandFailed }
+            if !(self.skipsNatively && self.skipNext()) { self.emitRemote("next") }
+            return .success
+        }
         c.previousTrackCommand.isEnabled = true
-        c.previousTrackCommand.addTarget { [weak self] _ in self?.emitRemote("previous"); return .success }
+        c.previousTrackCommand.addTarget { [weak self] _ in
+            guard let self else { return .commandFailed }
+            if !(self.skipsNatively && self.skipBack()) { self.emitRemote("previous") }
+            return .success
+        }
+        c.likeCommand.isEnabled = true
+        c.likeCommand.localizedTitle = "Like"
+        c.likeCommand.localizedShortTitle = "Like"
+        c.likeCommand.addTarget { [weak self] _ in self?.onRemoteLike() ?? .commandFailed }
         c.changePlaybackPositionCommand.isEnabled = true
         c.changePlaybackPositionCommand.addTarget { [weak self] e in
             guard let self, let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
@@ -780,6 +980,7 @@ public class NativeAudioPlugin: CAPPlugin {
         if let d = currentDuration() ?? currentMeta.durationSec { info[MPMediaItemPropertyPlaybackDuration] = d }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = wantsToPlay && !isInterrupted ? .playing : .paused
+        refreshLikeCommand()
         // TODO: async-load artworkUrl → MPMediaItemArtwork.
     }
 

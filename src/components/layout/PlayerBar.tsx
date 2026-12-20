@@ -761,18 +761,17 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     return feedbackData?.liked?.includes(currentSong.id) ?? false;
   }, [feedbackData?.liked, currentSong?.id]);
 
-  // Like/unlike mutation with optimistic cache update
-  const { mutate: likeMutate, isPending: isLikePending } = useMutation({
-    mutationFn: async (liked: boolean) => {
-      if (!currentSong) {
-        throw new Error('No song selected');
-      }
-
+  // Like/unlike mutation with optimistic cache update. Takes the song so a
+  // lock-screen Like (#617) can star the song it was tapped for, which may no
+  // longer be the current one.
+  type LikeTarget = { id: string; artist?: string; title?: string; name?: string };
+  const { mutate: likeMutate, mutateAsync: likeMutateAsync, isPending: isLikePending } = useMutation({
+    mutationFn: async ({ song, liked }: { song: LikeTarget; liked: boolean }) => {
       setAIUserActionInProgress(true);
 
       const payload = {
-        songId: currentSong.id,
-        songArtistTitle: formatArtistTitle(currentSong.artist, currentSong.title || currentSong.name),
+        songId: song.id,
+        songArtistTitle: formatArtistTitle(song.artist ?? '', song.title || song.name || ''),
         feedbackType: liked ? 'thumbs_up' : 'thumbs_down',
         source: 'library',
       };
@@ -790,16 +789,15 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
       return liked;
     },
-    onMutate: async (liked) => {
-      if (!currentSong) return;
+    onMutate: async ({ song, liked }) => {
       // Optimistically update the feedback cache so the heart icon fills immediately
-      const feedbackQueryKey = queryKeys.feedback.songs([currentSong.id]);
+      const feedbackQueryKey = queryKeys.feedback.songs([song.id]);
       await queryClient.cancelQueries({ queryKey: feedbackQueryKey });
       const previous = queryClient.getQueryData(feedbackQueryKey);
       // Optimistically update the `liked` (star) set so the heart fills immediately.
       queryClient.setQueryData(feedbackQueryKey, (old: { feedback?: Record<string, string>; liked?: string[] } | undefined) => ({
         feedback: old?.feedback ?? {},
-        liked: liked ? [currentSong.id] : [],
+        liked: liked ? [song.id] : [],
       }));
       return { previous, feedbackQueryKey };
     },
@@ -809,7 +807,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       // Cross-device propagation is server-authoritative now: the like endpoint
       // (setSongLiked) broadcasts feedback_update to all devices. No client emit.
     },
-    onError: (error: Error, _liked, context) => {
+    onError: (error: Error, _vars, context) => {
       // Revert optimistic update on error
       if (context?.feedbackQueryKey) {
         queryClient.setQueryData(context.feedbackQueryKey, context.previous);
@@ -834,8 +832,18 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     const kind = isLiked ? 'unlike' : 'like';
     haptic(kind === 'like' ? 'success' : 'light');
     setLikeEffectState((prev) => ({ kind, key: (prev?.key ?? 0) + 1, songId: currentSong.id }));
-    likeMutate(!isLiked);
+    likeMutate({ song: currentSong, liked: !isLiked });
   }, [currentSong, isLikePending, isLiked, likeMutate]);
+
+  // Like / Unlike from the iPhone lock screen (#617): same path as the heart,
+  // for the song it was tapped for (possibly minutes ago, while JS was paused).
+  // Resolves once saved, so native keeps the tap (and it is retried) until then.
+  const handleRemoteLike = useCallback((song: { id: string; title: string; artist: string }, liked: boolean) => {
+    if (song.id === currentSong?.id) {
+      setLikeEffectState((prev) => ({ kind: liked ? 'like' : 'unlike', key: (prev?.key ?? 0) + 1, songId: song.id }));
+    }
+    return likeMutateAsync({ song, liked });
+  }, [currentSong?.id, likeMutateAsync]);
 
   // Listen for cross-device feedback updates (likes from other devices)
   useEffect(() => {
@@ -1071,6 +1079,9 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     setIsLoading, queryClient, recordListeningHistory,
     onRemoteNext: remoteAwareNext,
     onRemotePrevious: remoteAwarePrevious,
+    remoteSkipsNative: !speakerMode && !isRemoteControlMode,
+    currentLike: currentSong && feedbackData ? { songId: currentSong.id, liked: isLiked } : undefined,
+    onRemoteLike: handleRemoteLike,
   });
 
   const remoteAwareTogglePlayPause = useCallback(() => {
