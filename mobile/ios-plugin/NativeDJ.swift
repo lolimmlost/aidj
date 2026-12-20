@@ -21,96 +21,11 @@ import WebKit
  * Swift owns everything here, so it keeps mixing with the phone locked.
  */
 
-// MARK: - Data
-
-struct DJTrack: Identifiable, Hashable {
-    let id: String
-    let title: String
-    let artist: String
-    let album: String?
-    let albumId: String?
-    let duration: Double
-    let suffix: String
-    let bpmTag: Double?
-}
-
-struct DJPlaylist: Identifiable, Hashable {
-    let id: String
-    let name: String
-    let count: Int
-    static let liked = DJPlaylist(id: "__starred", name: "Liked songs", count: 0)
-}
-
-/// The Lab's beat grid for a song (see /api/dj/grids).
-struct DJGrid {
-    let bpm: Double
-    let bar0: Double
-    let barLen: Double
-    let nBars: Int
-    let first: Int?
-    let last: Int?
-    let drop: Int?
-    /// Mean full-band level in dB, a rough energy figure.
-    let energy: Double?
-
-    var beatLen: Double { barLen / 4 }
-    func barTime(_ n: Int) -> Double { bar0 + Double(n) * barLen }
-
-    /// Suggested cues: first downbeat, the drop, and 16 bars before the last bar.
-    var autoCues: [(label: String, sec: Double)] {
-        var out: [(String, Double)] = [("Start", barTime(first ?? 0))]
-        if let d = drop, d > (first ?? 0) { out.append(("Drop", barTime(d))) }
-        let lastBar = last ?? (nBars - 1)
-        let mixOut = max((first ?? 0) + 8, lastBar - 16)
-        if mixOut < lastBar { out.append(("Mix out", barTime(mixOut))) }
-        return out
-    }
-
-    func snapToBeat(_ t: Double) -> Double {
-        guard beatLen > 0 else { return t }
-        return max(0, bar0 + ((t - bar0) / beatLen).rounded() * beatLen)
-    }
-
-    /// The first bar start at or after `t`.
-    func nextBar(after t: Double) -> Double {
-        guard barLen > 0 else { return t }
-        return bar0 + ((t - bar0) / barLen).rounded(.up) * barLen
-    }
-
-    init?(_ a: [String: Any]) {
-        guard let bpm = a["bpm"] as? Double, let bar0 = a["bar0"] as? Double,
-              let barLen = a["barLen"] as? Double, bpm > 0, barLen > 0 else { return nil }
-        self.bpm = bpm
-        self.bar0 = bar0
-        self.barLen = barLen
-        nBars = (a["nBars"] as? Int) ?? 0
-        first = a["first"] as? Int
-        last = a["last"] as? Int
-        drop = a["drop"] as? Int
-        if let ef = a["ef"] as? [Double], !ef.isEmpty {
-            energy = ef.reduce(0, +) / Double(ef.count)
-        } else {
-            energy = nil
-        }
-    }
-}
-
-// MARK: - Server
+// MARK: - Library (models, server client and mix math live in AIDJKit)
 
 @available(iOS 15.0, *)
-final class DJServer {
-    let origin: URL
-    private var cookieHeader: String?
-    private let session: URLSession = {
-        let c = URLSessionConfiguration.default
-        c.httpShouldSetCookies = false // we send the web view's cookies ourselves
-        c.timeoutIntervalForRequest = 30
-        return URLSession(configuration: c)
-    }()
-
-    init(origin: URL) { self.origin = origin }
-
-    /// Copy the signed-in session from the web view's cookie store.
+extension AIDJClient {
+    /// Take the signed-in session from the web view's cookie store.
     @MainActor
     func loadCookies(from webView: WKWebView?) async {
         guard let store = webView?.configuration.websiteDataStore.httpCookieStore else { return }
@@ -125,112 +40,23 @@ final class DJServer {
         cookieHeader = HTTPCookie.requestHeaderFields(with: mine)["Cookie"]
     }
 
-    private func request(_ path: String) -> URLRequest {
-        var r = URLRequest(url: URL(string: path, relativeTo: origin)!.absoluteURL)
-        if let c = cookieHeader { r.setValue(c, forHTTPHeaderField: "Cookie") }
-        return r
-    }
-
-    private func json(_ path: String) async throws -> [String: Any] {
-        let (data, resp) = try await session.data(for: request(path))
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else { throw DJError.http(code, path) }
-        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw DJError.badData(path) }
-        return o
-    }
-
-    private func subsonic(_ method: String) async throws -> [String: Any] {
-        let o = try await json("/api/navidrome/rest/\(method)")
-        guard let r = o["subsonic-response"] as? [String: Any] else { throw DJError.badData(method) }
-        if (r["status"] as? String) == "failed" {
-            let msg = (r["error"] as? [String: Any])?["message"] as? String ?? "failed"
-            throw DJError.server(msg)
-        }
-        return r
-    }
-
-    func playlists() async throws -> [DJPlaylist] {
-        let r = try await subsonic("getPlaylists")
-        let list = ((r["playlists"] as? [String: Any])?["playlist"] as? [[String: Any]]) ?? []
-        return list.compactMap { p in
-            guard let id = p["id"] as? String else { return nil }
-            return DJPlaylist(id: id, name: p["name"] as? String ?? "Playlist", count: p["songCount"] as? Int ?? 0)
-        }
-    }
-
-    func tracks(of playlist: DJPlaylist) async throws -> [DJTrack] {
-        let songs: [[String: Any]]
-        if playlist.id == DJPlaylist.liked.id {
-            let r = try await subsonic("getStarred2")
-            songs = ((r["starred2"] as? [String: Any])?["song"] as? [[String: Any]]) ?? []
-        } else {
-            let id = playlist.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? playlist.id
-            let r = try await subsonic("getPlaylist?id=\(id)")
-            songs = ((r["playlist"] as? [String: Any])?["entry"] as? [[String: Any]]) ?? []
-        }
-        return songs.compactMap { s in
-            guard let id = s["id"] as? String else { return nil }
-            let bpm = (s["bpm"] as? Double) ?? (s["bpm"] as? Int).map(Double.init)
-            return DJTrack(id: id, title: s["title"] as? String ?? "Unknown", artist: s["artist"] as? String ?? "",
-                           album: s["album"] as? String, albumId: s["albumId"] as? String,
-                           duration: (s["duration"] as? Double) ?? Double(s["duration"] as? Int ?? 0),
-                           suffix: (s["suffix"] as? String) ?? "mp3", bpmTag: (bpm ?? 0) > 0 ? bpm : nil)
-        }
-    }
-
-    func grid(_ id: String) async -> DJGrid? {
-        let q = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? id
-        guard let o = try? await json("/api/dj/grids?id=\(q)"),
-              let d = o["data"] as? [String: Any], let a = d["analysis"] as? [String: Any] else { return nil }
-        return DJGrid(a)
-    }
-
-    func artwork(_ albumId: String) async -> UIImage? {
-        let q = albumId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? albumId
-        guard let (data, resp) = try? await session.data(for: request("/api/navidrome/rest/getCoverArt?id=\(q)&size=300")),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return UIImage(data: data)
-    }
-
-    /// The whole file in Caches (reused next time). Keeps the 24 newest.
-    func download(_ t: DJTrack) async throws -> URL {
+    /// The whole file in Caches/aidj-dj (reused next time; the 24 newest kept).
+    func cachedFile(_ t: AIDJSong) async throws -> URL {
         let fm = FileManager.default
         let dir = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("aidj-dj", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let safe = t.id.replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
-        let dest = dir.appendingPathComponent("\(safe).\(t.suffix.lowercased())")
+        let dest = dir.appendingPathComponent("\(safe).\(t.suffix)")
         if fm.fileExists(atPath: dest.path) {
             try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: dest.path)
             return dest
         }
-        let id = t.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? t.id
-        var r = request("/api/navidrome/stream/\(id)")
-        r.timeoutInterval = 120
-        let (tmp, resp) = try await session.download(for: r)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200 else { throw DJError.http(code, "stream") }
-        try? fm.removeItem(at: dest)
-        try fm.moveItem(at: tmp, to: dest)
-        prune(dir, keep: 24)
-        return dest
-    }
-
-    private func prune(_ dir: URL, keep: Int) {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-        let dated = files.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
-        for (url, _) in dated.sorted(by: { $0.1 > $1.1 }).dropFirst(keep) { try? fm.removeItem(at: url) }
-    }
-}
-
-enum DJError: LocalizedError {
-    case http(Int, String), badData(String), server(String)
-    var errorDescription: String? {
-        switch self {
-        case let .http(c, p): return c == 401 ? "Signed out? (401 on \(p))" : "HTTP \(c) on \(p)"
-        case let .badData(p): return "Unexpected reply from \(p)"
-        case let .server(m): return m
+        try await download(t.id, to: dest)
+        if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let dated = files.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+            for (url, _) in dated.sorted(by: { $0.1 > $1.1 }).dropFirst(24) { try? fm.removeItem(at: url) }
         }
+        return dest
     }
 }
 
@@ -247,8 +73,8 @@ final class DJDeck: ObservableObject, Identifiable {
     let eq = AVAudioUnitEQ(numberOfBands: 4)
     let out = AVAudioMixerNode()
 
-    @Published var track: DJTrack?
-    @Published var grid: DJGrid?
+    @Published var track: AIDJSong?
+    @Published var grid: BeatGrid?
     @Published var art: UIImage?
     @Published var loading: String?
     @Published var error: String?
@@ -316,7 +142,7 @@ final class DJDeck: ObservableObject, Identifiable {
         engine.connect(out, to: engine.mainMixerNode, format: nil)
     }
 
-    func load(_ f: AVAudioFile, track t: DJTrack, grid g: DJGrid?, engine: AVAudioEngine) {
+    func load(_ f: AVAudioFile, track t: AIDJSong, grid g: BeatGrid?, engine: AVAudioEngine) {
         generation += 1
         player.stop()
         engine.disconnectNodeOutput(player)
@@ -429,15 +255,15 @@ final class DJDeck: ObservableObject, Identifiable {
 @available(iOS 15.0, *)
 @MainActor
 final class DJModel: ObservableObject {
-    let server: DJServer
+    let server: AIDJClient
     weak var webView: WKWebView?
     let engine = AVAudioEngine()
     let decks = [DJDeck(id: 0), DJDeck(id: 1)]
 
-    @Published var playlists: [DJPlaylist] = [DJPlaylist.liked]
-    @Published var playlist: DJPlaylist?
-    @Published var tracks: [DJTrack] = []
-    @Published var grids: [String: DJGrid] = [:]
+    @Published var playlists: [AIDJPlaylist] = [AIDJPlaylist.liked]
+    @Published var playlist: AIDJPlaylist?
+    @Published var tracks: [AIDJSong] = []
+    @Published var grids: [String: BeatGrid] = [:]
     @Published var gridsDone = 0
     @Published var status: String?
     @Published var played = Set<String>()
@@ -455,7 +281,7 @@ final class DJModel: ObservableObject {
     var onClose: (() -> Void)?
 
     init(origin: URL, webView: WKWebView?) {
-        server = DJServer(origin: origin)
+        server = AIDJClient(origin: origin)
         self.webView = webView
         for d in decks {
             d.attach(to: engine)
@@ -497,19 +323,19 @@ final class DJModel: ObservableObject {
     func start() async {
         await server.loadCookies(from: webView)
         do {
-            playlists = [DJPlaylist.liked] + (try await server.playlists())
+            playlists = [AIDJPlaylist.liked] + (try await server.playlists())
         } catch {
             status = error.localizedDescription
         }
-        if playlist == nil { await choose(DJPlaylist.liked) }
+        if playlist == nil { await choose(AIDJPlaylist.liked) }
     }
 
-    func choose(_ p: DJPlaylist) async {
+    func choose(_ p: AIDJPlaylist) async {
         playlist = p
         tracks = []
         status = "Loading \(p.name)…"
         do {
-            tracks = try await server.tracks(of: p)
+            tracks = try await server.songs(of: p)
             status = tracks.isEmpty ? "\(p.name) is empty" : nil
         } catch {
             status = error.localizedDescription
@@ -530,9 +356,9 @@ final class DJModel: ObservableObject {
                 if Task.isCancelled { return }
                 let batch = Array(ids[i..<min(ids.count, i + 6)])
                 i += batch.count
-                let found: [(String, DJGrid?)] = await withTaskGroup(of: (String, DJGrid?).self) { group in
-                    for id in batch { group.addTask { (id, await server.grid(id)) } }
-                    var out: [(String, DJGrid?)] = []
+                let found: [(String, BeatGrid?)] = await withTaskGroup(of: (String, BeatGrid?).self) { group in
+                    for id in batch { group.addTask { (id, await server.beatGrid(id)) } }
+                    var out: [(String, BeatGrid?)] = []
                     for await r in group { out.append(r) }
                     return out
                 }
@@ -543,7 +369,7 @@ final class DJModel: ObservableObject {
         }
     }
 
-    func load(_ t: DJTrack, on deck: DJDeck) {
+    func load(_ t: AIDJSong, on deck: DJDeck) {
         if deck.isPlaying && master === deck && other(deck).isPlaying == false {
             status = "Deck \(deck.name) is live: load the other deck"
             return
@@ -554,11 +380,11 @@ final class DJModel: ObservableObject {
             do {
                 let server = server
                 let cached = grids[t.id]
-                let gridFetch = Task { () -> DJGrid? in
+                let gridFetch = Task { () -> BeatGrid? in
                     if let cached { return cached }
-                    return await server.grid(t.id)
+                    return await server.beatGrid(t.id)
                 }
-                let url = try await server.download(t)
+                let url = try await server.cachedFile(t)
                 deck.loading = "Opening…"
                 let f = try AVAudioFile(forReading: url)
                 let g = await gridFetch.value
@@ -566,7 +392,7 @@ final class DJModel: ObservableObject {
                 deck.load(f, track: t, grid: g, engine: engine)
                 deck.loading = nil
                 deck.art = nil
-                if let a = t.albumId { deck.art = await server.artwork(a) }
+                if let a = t.albumId { deck.art = await server.coverArt(a).flatMap(UIImage.init(data:)) }
                 updateNowPlaying()
             } catch {
                 deck.loading = nil
@@ -585,9 +411,9 @@ final class DJModel: ObservableObject {
     }
 
     private func applyCrossfader() {
-        let x = Double(crossfader)
-        decks[0].xfGain = Float(cos(x * .pi / 2))
-        decks[1].xfGain = Float(sin(x * .pi / 2))
+        let g = MixMath.crossfaderGains(Double(crossfader))
+        decks[0].xfGain = Float(g.a)
+        decks[1].xfGain = Float(g.b)
     }
 
     func play(_ d: DJDeck) {
@@ -605,18 +431,12 @@ final class DJModel: ObservableObject {
             status = "Sync needs BPM on both decks"
             return false
         }
-        guard let r = DJModel.syncRatio(from: mine, to: target) else {
+        guard let r = MixMath.syncRatio(from: mine, to: target) else {
             status = String(format: "%.0f → %.0f BPM is too far to sync", mine, target)
             return false
         }
         d.rate = Float(r)
         return true
-    }
-
-    nonisolated static func syncRatio(from bpm: Double, to target: Double) -> Double? {
-        let options = [target / bpm, target * 2 / bpm, target / 2 / bpm]
-        guard let best = options.min(by: { abs($0 - 1) < abs($1 - 1) }), abs(best - 1) <= 0.12 else { return nil }
-        return best
     }
 
     // MARK: Auto mix
@@ -671,15 +491,11 @@ final class DJModel: ObservableObject {
         let from = decks[m.from], to = decks[m.to]
         let p = min(1, max(0, (CACurrentMediaTime() - mixStart) / max(0.1, mixLength)))
         mixing = (m.from, m.to, p)
-        // Crossfader: smoothstep across the mix.
-        let s = p * p * (3 - 2 * p)
-        crossfader = Float(m.to == 1 ? s : 1 - s)
-        // Bass swap over a short window around the middle.
-        let swap = min(1, max(0, (p - 0.45) / 0.1))
-        to.low = DJDeck.killDb * Float(1 - swap)
-        from.low = DJDeck.killDb * Float(swap)
-        // High-pass the old track out over the second half.
-        from.filter = Float(max(0, (p - 0.5) / 0.5) * 0.75)
+        let f = MixMath.mixFrame(p)
+        crossfader = Float(m.to == 1 ? f.travel : 1 - f.travel)
+        to.low = DJDeck.killDb * Float(f.incomingLowKill)
+        from.low = DJDeck.killDb * Float(f.outgoingLowKill)
+        from.filter = Float(f.outgoingFilter)
         if p >= 1 {
             mixing = nil
             from.stop()
@@ -700,54 +516,17 @@ final class DJModel: ObservableObject {
     /// Auto pilot: load the best pick into the idle deck and mix at its mix-out cue.
     private func autoLoadNext(into deck: DJDeck) {
         guard let pick = suggestions(limit: 1).first else { return }
-        load(pick.track, on: deck)
+        load(pick.song, on: deck)
     }
 
     // MARK: Smart picks
 
-    struct Pick: Identifiable {
-        let track: DJTrack
-        let score: Double
-        let why: String
-        var id: String { track.id }
-    }
-
-    /// Songs that mix well out of the live deck: close tempo (half/double too),
-    /// similar or a bit more energy, not played yet, not the same artist.
-    func suggestions(limit: Int = 100) -> [Pick] {
+    /// Best next songs out of the live deck (see MixMath.rankNext).
+    func suggestions(limit: Int = 100) -> [MixMath.Pick] {
         let ref = master
-        let refTrack = ref.track
-        let refBpm = ref.effectiveBpm
-        let refEnergy = ref.grid?.energy
-        var out: [Pick] = []
-        for t in tracks {
-            if t.id == refTrack?.id || t.id == other(ref).track?.id { continue }
-            let g = grids[t.id]
-            let bpm = g?.bpm ?? t.bpmTag
-            var score = 0.0
-            var why: [String] = []
-            if let bpm, let refBpm {
-                let r = DJModel.syncRatio(from: bpm, to: refBpm) ?? (refBpm / bpm)
-                let off = abs(r - 1)
-                let s = max(0, 1 - off / 0.08)
-                score += 0.55 * s
-                if off < 0.03 { why.append("tempo match") } else if s > 0 { why.append(String(format: "%+.0f%%", (r - 1) * 100)) }
-            } else if bpm != nil {
-                score += 0.3
-            }
-            if let e = g?.energy, let re = refEnergy {
-                let lift = e - re // a small lift keeps the set building
-                score += 0.3 * max(0, 1 - abs(lift - 1) / 6)
-                if lift > 1.5 { why.append("energy up") } else if lift < -2 { why.append("calmer") }
-            } else {
-                score += 0.1
-            }
-            if g != nil { score += 0.15 } else { why.append("no grid") }
-            if played.contains(t.id) { score -= 1; why.append("played") }
-            if let ra = refTrack?.artist, !ra.isEmpty, ra == t.artist { score -= 0.25; why.append("same artist") }
-            out.append(Pick(track: t, score: score, why: why.joined(separator: " · ")))
-        }
-        return Array(out.sorted { $0.score > $1.score }.prefix(limit))
+        let exclude = Set([ref.track?.id, other(ref).track?.id].compactMap { $0 })
+        return MixMath.rankNext(tracks, ref: .init(song: ref.track, bpm: ref.effectiveBpm, energy: ref.grid?.energy),
+                                grids: grids, played: played, exclude: exclude, limit: limit)
     }
 
     // MARK: Loop
@@ -758,7 +537,7 @@ final class DJModel: ObservableObject {
         if autoPilot, mixing == nil {
             let m = master, o = other(m)
             if m.isPlaying, o.file != nil, !o.isPlaying, o.loading == nil,
-               let out = m.grid?.autoCues.first(where: { $0.label == "Mix out" })?.sec ?? (m.duration > 40 ? m.duration - 30 : nil),
+               let out = m.grid?.mixOutCue ?? (m.duration > 40 ? m.duration - 30 : nil),
                m.position >= out {
                 mix()
             }
@@ -1056,7 +835,7 @@ struct TrackListView: View {
 
     var body: some View {
         let picks = model.suggestions(limit: 300).filter {
-            filter.isEmpty || $0.track.title.localizedCaseInsensitiveContains(filter) || $0.track.artist.localizedCaseInsensitiveContains(filter)
+            filter.isEmpty || $0.song.title.localizedCaseInsensitiveContains(filter) || $0.song.artist.localizedCaseInsensitiveContains(filter)
         }
         VStack(spacing: 4) {
             HStack {
@@ -1069,16 +848,16 @@ struct TrackListView: View {
             List(picks) { p in
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(p.track.title).font(.footnote).lineLimit(1)
-                            .foregroundColor(model.played.contains(p.track.id) ? .secondary : .primary)
-                        Text([p.track.artist, p.why].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text(p.song.title).font(.footnote).lineLimit(1)
+                            .foregroundColor(model.played.contains(p.song.id) ? .secondary : .primary)
+                        Text([p.song.artist, p.why].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption2).foregroundColor(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Text((model.grids[p.track.id]?.bpm ?? p.track.bpmTag).map { String(format: "%.0f", $0) } ?? "")
+                    Text((model.grids[p.song.id]?.bpm ?? p.song.bpmTag).map { String(format: "%.0f", $0) } ?? "")
                         .font(.caption2.monospacedDigit()).foregroundColor(.secondary)
-                    Button("A") { model.load(p.track, on: model.decks[0]) }.buttonStyle(.bordered).tint(.cyan).font(.caption.bold())
-                    Button("B") { model.load(p.track, on: model.decks[1]) }.buttonStyle(.bordered).tint(.pink).font(.caption.bold())
+                    Button("A") { model.load(p.song, on: model.decks[0]) }.buttonStyle(.bordered).tint(.cyan).font(.caption.bold())
+                    Button("B") { model.load(p.song, on: model.decks[1]) }.buttonStyle(.bordered).tint(.pink).font(.caption.bold())
                 }
                 .listRowBackground(Color.white.opacity(0.04))
             }
