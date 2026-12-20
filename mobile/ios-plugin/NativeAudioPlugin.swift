@@ -69,6 +69,11 @@ import Network
  *
  * Rev 6: lock-screen / Control Center cover art (#621), fetched off the main
  * thread from each track's `artworkUrl`, cached (20), next song prefetched.
+ *
+ * Rev 7: sound for the web visualizers (NativeVisualizer.swift). While JS has
+ * setVisualizer({ enabled: true }), each newly ready item gets a pass-through
+ * tap and `audioFrame` events carry a mono window of the mix (~60/s, only
+ * while the app is in front and playing).
  */
 @objc(NativeAudioPlugin)
 public class NativeAudioPlugin: CAPPlugin {
@@ -187,6 +192,17 @@ public class NativeAudioPlugin: CAPPlugin {
     private var repeatOne = false
     /// Song id whose automatic transition already started (once per song).
     private var autoAdvancedFrom: String?
+
+    // MARK: Visualizer (rev 7)
+
+    private let vizRingA = VizRing()
+    private let vizRingB = VizRing()
+    private var vizEnabled = false
+    private var vizTimer: Timer?
+    /// Extra delay on top of the output latency iOS reports (JS can tune it).
+    private var vizOffsetSec: Double = 0
+    private var vizWindow = [Float](repeating: 0, count: 2048)
+    private var vizFramesSent = 0
 
     public override init() {
         activeDeck = deckA
@@ -469,6 +485,7 @@ public class NativeAudioPlugin: CAPPlugin {
                 }
             }
             if deck === activeDeck { refreshNowPlaying() }
+            if vizEnabled { attachViz(item, on: deck) }
         case .failed:
             guard deck === activeDeck, item === activeDeck.currentItem,
                   failedItems.insert(ObjectIdentifier(item)).inserted else { return }
@@ -1009,6 +1026,59 @@ public class NativeAudioPlugin: CAPPlugin {
         refreshLikeCommand()
         // The next song's cover too, so a locked crossfade shows it straight away.
         loadArtwork(upcoming.first?.id)
+    }
+
+    // MARK: - Visualizer (rev 7)
+
+    @objc func setVisualizer(_ call: CAPPluginCall) {
+        let enabled = call.getBool("enabled") ?? false
+        let fps = min(max(call.getDouble("fps") ?? 60, 10), 60)
+        let offsetMs = call.getDouble("offsetMs")
+        DispatchQueue.main.async {
+            if let offsetMs { self.vizOffsetSec = max(-0.5, min(1, offsetMs / 1000)) }
+            self.vizTimer?.invalidate()
+            self.vizTimer = nil
+            self.vizEnabled = enabled
+            if enabled {
+                // A tap stays on its item until the item is replaced; new items get one only while enabled.
+                for deck in [self.deckA, self.deckB] {
+                    if let item = deck.currentItem, item.status == .readyToPlay { self.attachViz(item, on: deck) }
+                }
+                let t = Timer(timeInterval: 1 / fps, repeats: true) { [weak self] _ in self?.emitVizFrame() }
+                RunLoop.main.add(t, forMode: .common)
+                self.vizTimer = t
+            }
+            self.diag("visualizer \(enabled ? "on" : "off") fps=\(Int(fps)) offset=\(Int(self.vizOffsetSec * 1000))ms " +
+                      "latency=\(Int(AVAudioSession.sharedInstance().outputLatency * 1000))ms frames=\(self.vizFramesSent)")
+            call.resolve()
+        }
+    }
+
+    private func attachViz(_ item: AVPlayerItem, on deck: AVPlayer) {
+        guard item.audioMix == nil else { return }
+        guard let mix = VizTap.audioMix(for: item, ring: deck === deckA ? vizRingA : vizRingB) else {
+            diag("visualizer: no audio track to tap")
+            return
+        }
+        item.audioMix = mix
+    }
+
+    private func emitVizFrame() {
+        // hasListeners: a reloaded page has no listener until its visualizer opens again.
+        guard vizEnabled, wantsToPlay, hasListeners("audioFrame"),
+              UIApplication.shared.applicationState == .active else { return }
+        let session = AVAudioSession.sharedInstance()
+        let delay = session.outputLatency + session.ioBufferDuration + vizOffsetSec
+        for i in 0..<vizWindow.count { vizWindow[i] = 0 }
+        var sampleRate = 0.0
+        for (deck, ring) in [(deckA, vizRingA), (deckB, vizRingB)] where deck.timeControlStatus == .playing {
+            if ring.mix(into: &vizWindow, gain: deck.volume, delaySec: delay) {
+                sampleRate = max(sampleRate, ring.sampleRate)
+            }
+        }
+        guard sampleRate > 0 else { return }
+        vizFramesSent += 1
+        notifyListeners("audioFrame", data: ["sr": sampleRate, "pcm": VizTap.encode(vizWindow)])
     }
 
     // MARK: - Native DJ (proof of concept)

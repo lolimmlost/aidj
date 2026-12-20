@@ -128,6 +128,13 @@ export interface NativeAudioPlugin {
    */
   openDJ(options: { origin: string }): Promise<void>;
 
+  /**
+   * Visualizer sound (rev 7): while enabled, native taps the playing audio and
+   * sends `audioFrame` events (~`fps`/s, app in front and playing). `offsetMs`
+   * delays the frames further, on top of the output latency iOS reports.
+   */
+  setVisualizer(options: { enabled: boolean; fps?: number; offsetMs?: number }): Promise<void>;
+
   /** The web app saved these lock-screen likes (or dropped them for a newer tap); native forgets them. */
   ackRemoteLikes(options: { seqs: number[] }): Promise<void>;
 
@@ -183,6 +190,12 @@ export interface NativeAudioPlugin {
     cb: (d: { message: string; positionSec: number; songId?: string }) => void,
   ): Promise<PluginListenerHandle>;
 
+  /** A mono window of what is playing (both decks mixed): Int16 LE samples, base64. */
+  addListener(
+    eventName: 'audioFrame',
+    cb: (f: { sr: number; pcm: string }) => void,
+  ): Promise<PluginListenerHandle>;
+
   /** Native rebuilt the stream to recover (long pause, stall, failure, network back). */
   addListener(
     eventName: 'recovery',
@@ -215,6 +228,7 @@ const webShim: NativeAudioPlugin = {
   async setNowPlayingLiked() {},
   async ackRemoteLikes() {},
   async openDJ() {},
+  async setVisualizer() {},
   async getState() {
     return {
       songId: null, isPlaying: false, isAudible: false, playerState: 'idle',
