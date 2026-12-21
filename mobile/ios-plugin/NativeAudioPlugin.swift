@@ -196,6 +196,12 @@ public class NativeAudioPlugin: CAPPlugin {
     /// yet): shown paused on the native screens and the lock screen, and Play starts it
     /// where the web app left it (#620).
     private var cued: (track: Track, at: Double)?
+    private var hasCuedSong: Bool { activeDeck.currentItem == nil && cued != nil }
+    /// Runs if the web app doesn't answer a play it was asked to start (see `askWebToPlay`).
+    private var webPlayFallback: DispatchWorkItem?
+    /// The song native started itself because the web app didn't answer. The web app's late
+    /// answer (it was suspended) must not start it over.
+    private var playedWithoutWeb: String?
     /// Songs played since the last drip pick (native's count, for a locked phone).
     private var playedSinceDrip = 0
     private var lastDripAsk: Date?
@@ -312,6 +318,7 @@ public class NativeAudioPlugin: CAPPlugin {
                 return call.reject("AVAudioSession setup failed: \(error.localizedDescription)")
             }
             self.setUpOnce()
+            self.playedWithoutWeb = nil // a new page: no late answer is coming
             call.resolve()
         }
     }
@@ -428,6 +435,12 @@ public class NativeAudioPlugin: CAPPlugin {
                                                           album: meta.2, durationSec: meta.3, liked: liked,
                                                           artworkUrl: artworkUrl) }
         DispatchQueue.main.async {
+            let started = self.playedWithoutWeb
+            self.playedWithoutWeb = nil
+            if let started, started == id, self.wantsToPlay, self.activeDeck.currentItem != nil {
+                self.diag("play(): \(started) already started here while the web app slept, not starting it over")
+                return call.resolve(["alreadyPlaying": true])
+            }
             self.cancelFade(promoteIncoming: false)
             self.inactiveDeck.pause()
             self.inactiveDeck.replaceCurrentItem(with: nil)
@@ -594,7 +607,10 @@ public class NativeAudioPlugin: CAPPlugin {
 
     /// The one way playback starts: user play/resume, lock-screen play/toggle,
     /// and (via `resumeAfterInterruption`) a system resume.
-    private func userPlay(_ why: String) {
+    /// `viaWeb`: a song that is only shown (cued) is started by the web app when it listens.
+    private func userPlay(_ why: String, viaWeb: Bool = true) {
+        webPlayFallback?.cancel()
+        webPlayFallback = nil
         wantsToPlay = true
         isInterrupted = false   // an explicit play ends an interruption the system never closed
         retryWork?.cancel()
@@ -608,13 +624,13 @@ public class NativeAudioPlugin: CAPPlugin {
             reachedEnd = false
             activeDeck.seek(to: .zero)
         } else if item == nil, let c = cued {
-            cued = nil
-            if hasListeners("remoteCommand") {
+            if viaWeb, hasListeners("remoteCommand") {
                 // The web app starts it (where it left off) and keeps the store in step.
                 diag("\(why): starting the cued song \(c.track.id) through the web app")
-                notifyListeners("remoteCommand", data: ["command": "play", "cued": true])
+                askWebToPlay(["command": "play", "cued": true], why: why)
                 return
             }
+            cued = nil
             diag(String(format: "%@: starting the cued song %@ at %.0fs", why, c.track.id, c.at))
             retriesLeft = retryBudget
             load(url: c.track.url, on: activeDeck, songId: c.track.id, at: c.at > 0.5 ? c.at : nil)
@@ -636,7 +652,36 @@ public class NativeAudioPlugin: CAPPlugin {
         emitStateIfChanged(force: true)
     }
 
+    /// Ask the web app to start playback. It may be suspended (locked phone): the event then
+    /// waits until it wakes, so if nothing has started shortly, native plays its own song.
+    private func askWebToPlay(_ command: [String: Any], why: String) {
+        webPlayFallback?.cancel()
+        activateSession(why)
+        var task = UIBackgroundTaskIdentifier.invalid
+        let endTask = {
+            guard task != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        task = UIApplication.shared.beginBackgroundTask(withName: "aidj-play") { endTask() }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.diag("\(why): the web app didn't answer, playing \(self.currentSongId ?? "-") here")
+            self.playedWithoutWeb = self.currentSongId
+            self.userPlay(why, viaWeb: false)
+        }
+        webPlayFallback = work
+        notifyListeners("remoteCommand", data: command)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if !work.isCancelled { work.perform() }
+            endTask()
+        }
+    }
+
     private func userPause(_ why: String) {
+        webPlayFallback?.cancel()
+        webPlayFallback = nil
+        playedWithoutWeb = nil
         wantsToPlay = false
         retryWork?.cancel()
         stuckTimer?.invalidate()
@@ -649,6 +694,7 @@ public class NativeAudioPlugin: CAPPlugin {
     }
 
     private func seek(to sec: Double) {
+        if hasCuedSong, let c = cued { cued = (c.track, sec); refreshNowPlaying(); return }
         let target = CMTime(seconds: sec, preferredTimescale: 1000)
         activeDeck.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             DispatchQueue.main.async { self?.refreshNowPlaying() }
@@ -1163,6 +1209,9 @@ public class NativeAudioPlugin: CAPPlugin {
             "previousPositionSec": position,
             "previousDurationSec": duration,
             "reason": reason,
+            // Native counts this song for the AI DJ's drip: the web app, catching up later,
+            // must not count it again and drip a second pick.
+            "nativeDrips": !webAppActive,
         ])
     }
 
@@ -1263,7 +1312,9 @@ public class NativeAudioPlugin: CAPPlugin {
             if let self, self.djRemote("play") { return .success }
             guard let self else { return .commandFailed }
             if self.takeOver() { return .success }
-            self.emitRemote("play"); self.userPlay("remote play"); return .success
+            // A cued song is started by its own command: a plain play first would load it twice.
+            if !self.hasCuedSong { self.emitRemote("play") }
+            self.userPlay("remote play"); return .success
         }
         c.pauseCommand.isEnabled = true
         c.pauseCommand.addTarget { [weak self] _ in
@@ -1277,7 +1328,8 @@ public class NativeAudioPlugin: CAPPlugin {
             if self.wantsToPlay {
                 self.emitRemote("pause"); self.userPause("remote toggle")
             } else if !self.takeOver() {
-                self.emitRemote("play"); self.userPlay("remote toggle")
+                if !self.hasCuedSong { self.emitRemote("play") }
+                self.userPlay("remote toggle")
             }
             return .success
         }
@@ -1811,6 +1863,12 @@ extension NativeAudioPlugin: OfflinePlayer {
         let tracks = songs.compactMap(track(for:))
         guard tracks.count == songs.count else { return diag("native play: no server address for streamed songs") }
         for s in songs { if let l = s.liked { setLikedFromJS(s.id, l) } }
+        webPlayFallback?.cancel()
+        webPlayFallback = nil
+        playedWithoutWeb = nil
+        cued = nil
+        remoteDevice = nil // picked here: this phone is the player now
+        remoteSong = nil
         cancelFade(promoteIncoming: false)
         inactiveDeck.pause()
         inactiveDeck.replaceCurrentItem(with: nil)
@@ -1890,7 +1948,7 @@ extension NativeAudioPlugin: OfflinePlayer {
     /// The AI DJ's drip while the web app can't run it (locked phone): one pick every few
     /// songs, placed after your Play next songs, like the app does.
     func dripIfNeeded() {
-        let webCanRefill = hasListeners("trackChanged") && UIApplication.shared.applicationState == .active
+        let webCanRefill = webAppActive
         if webCanRefill { playedSinceDrip = 0; return } // the web app drips (its own count)
         guard Radio.shouldDrip(enabled: keepPlaying && repeatMode == "off", played: playedSinceDrip, every: dripEvery,
                                online: networkKind != .offline, webCanRefill: webCanRefill,
@@ -1922,7 +1980,13 @@ extension NativeAudioPlugin: OfflinePlayer {
         }
     }
 
+    /// The web app runs (listening, app in front), so it tends the queue itself.
+    private var webAppActive: Bool {
+        hasListeners("trackChanged") && UIApplication.shared.applicationState == .active
+    }
+
     private func insertDrip(_ songs: [NativeSong]) {
+        guard keepPlaying else { return diag("ai dj: switched off, drip dropped") }
         guard let t = songs.compactMap(track(for:)).first.map({ (x: Track) -> Track in var y = x; y.source = "drip"; return y }),
               !upcoming.contains(where: { $0.id == t.id }) else { return diag("ai dj: drip found nothing") }
         let at = Radio.dripIndex(sources: upcoming.map(\.source))
@@ -1943,7 +2007,7 @@ extension NativeAudioPlugin: OfflinePlayer {
     /// web app, or it's paused in the background (a locked phone) and the queue is
     /// about to run out.
     func refillIfNeeded() {
-        let webCanRefill = hasListeners("trackChanged") && UIApplication.shared.applicationState == .active
+        let webCanRefill = webAppActive
         // Repeat plays the list again instead.
         guard Radio.shouldRefill(enabled: keepPlaying && repeatMode == "off", upcoming: upcoming.count, at: refillAt,
                                  online: networkKind != .offline,
@@ -2264,13 +2328,19 @@ extension NativeAudioPlugin: OfflinePlayer {
         diag("play here: taking over from \(device)")
         remoteDevice = nil // until the web app says otherwise: a second tap plays ours
         remoteSong = nil
-        notifyListeners("remoteCommand", data: ["command": "takeover"])
+        askWebToPlay(["command": "takeover"], why: "play here")
         return true
     }
 
-    func offlineNext() { _ = skipNext() }
+    /// Next/Back belong to the web app while native has nothing loaded (relaunched) or while
+    /// another device plays: it moves the queue, or that device, and native shows the result.
+    private var webSkips: Bool {
+        hasListeners("remoteCommand") && !wantsToPlay && (activeDeck.currentItem == nil || remoteDevice != nil)
+    }
 
-    func offlinePrevious() { _ = skipBack() }
+    func offlineNext() { if webSkips { emitRemote("next") } else { _ = skipNext() } }
+
+    func offlinePrevious() { if webSkips { emitRemote("previous") } else { _ = skipBack() } }
 
     func offlineSeek(_ sec: Double) {
         seek(to: sec)

@@ -23,6 +23,7 @@ describe('audio store — seeding the queue', () => {
     useAudioStore.setState({
       playlist: Array.from({ length: 400 }, (_, i) => song(`s${i}`)),
       currentSongIndex: 0,
+      aiDJEnabled: true,
       aiDJIsLoading: false,
       aiDJSeeding: false,
       aiQueuedSongIds: new Set(),
@@ -53,6 +54,28 @@ describe('audio store — seeding the queue', () => {
     expect(ids[ids.indexOf('s1') + 1]).toBe('ai-s1'); // right after its seed song
     expect(useAudioStore.getState().aiDJSeeding).toBe(false);
     expect(useAudioStore.getState().aiDJLastQueueTime).toBe(0); // no cooldown for the top-up
+  });
+
+  it('adds nothing when the AI DJ is switched off while it waited', async () => {
+    let answer: (() => void) | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise((resolve) => {
+      answer = () => resolve(new Response(JSON.stringify({ recommendations: [song('ai-x')] })));
+    }));
+    useAudioStore.setState({ playlist: [song('a'), song('b'), song('c'), song('d')], currentSongIndex: 0 });
+    const done = useAudioStore.getState().seedQueueWithRecommendations();
+    await Promise.resolve();
+    useAudioStore.setState({ aiDJEnabled: false });
+    answer?.();
+    await done;
+    expect(useAudioStore.getState().playlist).toHaveLength(4);
+    expect(useAudioStore.getState().aiDJSeeding).toBe(false);
+  });
+
+  it('Seed now works with the AI DJ off', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ recommendations: [song('ai-x')] })));
+    useAudioStore.setState({ playlist: [song('a'), song('b'), song('c'), song('d')], currentSongIndex: 0, aiDJEnabled: false });
+    await useAudioStore.getState().seedQueueWithRecommendations();
+    expect(useAudioStore.getState().playlist.map((s) => s.id)).toContain('ai-x');
   });
 
   it('keeps songs added while it waited', async () => {

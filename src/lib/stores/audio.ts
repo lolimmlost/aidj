@@ -1544,7 +1544,7 @@ export const useAudioStore = create<AudioState>()(
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            signal: AbortSignal.timeout(15000),
+            signal: AbortSignal.timeout?.(15000), // missing before iOS 16: no limit there
             body: JSON.stringify({
               currentSong: seedPoint.song,
               batchSize: 1, // One recommendation per seed
@@ -1583,6 +1583,11 @@ export const useAudioStore = create<AudioState>()(
         // Insert into the queue as it is now (it may have changed while we waited): each
         // pick right after its seed song, if that song is still ahead of the current one.
         const live = get();
+        if (state.aiDJEnabled && !live.aiDJEnabled) { // switched off while we waited (Seed now works with it off)
+          aiDJLog('info', 'seeded', { added: 0, reason: 'switched off', ms: Date.now() - startedAt });
+          set({ aiDJSeeding: false });
+          return;
+        }
         const newPlaylist = [...live.playlist];
         const newQueuedIds = new Set(live.aiQueuedSongIds);
         const now = Date.now();

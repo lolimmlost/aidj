@@ -121,7 +121,8 @@ export interface NativeAudioPlugin {
   prepare(options?: NativePrepareOptions): Promise<void>;
 
   /** Load + begin playing a track on the primary player. */
-  play(track: NativeTrack): Promise<void>;
+  /** `alreadyPlaying`: native had started this song itself while JS was suspended. */
+  play(track: NativeTrack): Promise<{ alreadyPlaying?: boolean } | void>;
 
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -222,6 +223,8 @@ export interface NativeAudioPlugin {
        * 'sleep' = the sleep timer stopped at the end of the song: native moved to the next one, paused.
        */
       reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous' | 'sleep';
+      /** Native counted this song toward its own AI DJ drip (app not in front). */
+      nativeDrips?: boolean;
     }) => void,
   ): Promise<PluginListenerHandle>;
 

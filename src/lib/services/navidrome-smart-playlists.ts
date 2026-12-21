@@ -13,6 +13,7 @@ import { getAuthToken, getPlaylist, type Song } from './navidrome';
 import { getConfig } from '../config/config';
 import { ServiceError } from '../utils';
 import type { NavidromeOwner } from './navidrome-users';
+import { PREVIEW_PLAYLIST_PREFIX } from './playlist-deleted-marker';
 
 /** The admin token, or the owner's: smart playlists run as their owner (see NavidromeOwner). */
 const tokenFor = async (owner?: NavidromeOwner) => owner?.token ?? getAuthToken();
@@ -281,7 +282,7 @@ export async function previewSmartPlaylistRules(
   limit: number = 50,
   owner?: NavidromeOwner,
 ): Promise<Song[]> {
-  const tempName = `__aidj_preview_${Date.now()}`;
+  const tempName = `${PREVIEW_PLAYLIST_PREFIX}${Date.now()}`;
 
   let tempPlaylist: NavidromePlaylistResponse | null = null;
   try {
