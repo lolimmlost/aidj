@@ -8,6 +8,8 @@ import {
   initSentry,
   isExpectedError,
   scrubBreadcrumb,
+  scrubRecordingEvent,
+  scrubReplayEvent,
   scrubSpan,
   scrubString,
   serverSentryOptions,
@@ -166,5 +168,34 @@ describe('breadcrumbs and spans', () => {
   it('scrubs span names and URL attributes', () => {
     const span = scrubSpan({ name: 'GET /x?token=a', attributes: { 'url.full': 'https://h/x?password=b' } });
     expect(span).toEqual({ name: `GET /x?token=${FILTERED}`, attributes: { 'url.full': `https://h/x?password=${FILTERED}` } });
+  });
+});
+
+describe('Session Replay scrubbing', () => {
+  it("scrubs URLs in Replay's own navigation and meta entries", () => {
+    const nav = scrubRecordingEvent({
+      type: 5,
+      data: { tag: 'performanceSpan', payload: { description: '/share?token=t1', data: { previous: '/cb?code=c1' } } },
+    });
+    expect(nav.data).toEqual({
+      tag: 'performanceSpan',
+      payload: { description: `/share?token=${FILTERED}`, data: { previous: `/cb?code=${FILTERED}` } },
+    });
+    const meta = scrubRecordingEvent({ type: 4, data: { href: 'https://a.test/x?token=t1', width: 1 } });
+    expect(meta.data).toEqual({ href: `https://a.test/x?token=${FILTERED}`, width: 1 });
+  });
+
+  it("leaves DOM snapshots to Replay's own masking", () => {
+    const snapshot = { type: 2, data: { node: { textContent: '/x?token=t1' } } };
+    expect(scrubRecordingEvent(snapshot)).toBe(snapshot);
+    expect(snapshot.data.node.textContent).toBe('/x?token=t1');
+  });
+
+  it("scrubs a replay event's page URLs and ignores other events", () => {
+    const replay = scrubReplayEvent({ type: 'replay_event', urls: ['https://a.test/x?token=t1', '/ok'] });
+    expect(replay.urls).toEqual([`https://a.test/x?token=${FILTERED}`, '/ok']);
+    const error: { type?: string; message: string } = { message: '/x?token=t1' };
+    expect(scrubReplayEvent(error)).toBe(error);
+    expect(error.message).toBe('/x?token=t1');
   });
 });

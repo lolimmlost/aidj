@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Security
 - `SENTRY_AUTH_TOKEN` reaches the Docker build as a BuildKit secret instead of a build arg, so it no longer lands in the build stage's history. On Coolify this needs "Use Docker Build Secrets"; rotate any token used before this change.
+- Session Replay URLs are scrubbed too. Replay recorded page and request URLs (and the list of pages a replay visited) without going through `beforeSend`, so a secret query value or an email in a URL could reach a recording.
 
 ### Added
 
