@@ -1,3 +1,4 @@
+import { RESTART_CURRENT_EVENT } from '@/lib/player/previous';
 import { create } from 'zustand';
 import { NUDGE_DEFAULTS, placeNudgePicks } from '@/lib/utils/nudge-placement';
 import { persist, createJSONStorage } from 'zustand/middleware';
@@ -597,6 +598,12 @@ export const useAudioStore = create<AudioState>()(
     previousSong: () => {
       const state = get();
       if (state.playlist.length === 0) return;
+      if (state.currentSongIndex <= 0 && state.repeatMode !== 'all') {
+        // First song, no repeat-all: nothing before it. Restart it rather than jump to the
+        // last song (which leaves Up next empty). PlayerBar seeks on this event.
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event(RESTART_CURRENT_EVENT));
+        return;
+      }
       const newIndex = (state.currentSongIndex - 1 + state.playlist.length) % state.playlist.length;
       set({ currentSongIndex: newIndex });
     },

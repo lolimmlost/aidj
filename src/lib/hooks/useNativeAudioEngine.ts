@@ -393,6 +393,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         crossfadeSec: s.crossfadeDuration,
         repeatMode,
         shuffle: s.isShuffled,
+        aiDJ: s.aiDJEnabled,
         remoteSkips,
       })
         .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: repeatMode, remoteSkips }))
@@ -657,7 +658,8 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           // Back (within a song's first seconds) records nothing, like the Back button.
           recordPlay(e.previousSongId, e.previousPositionSec, e.previousDurationSec);
         }
-        const userMove = e.reason === 'skip' || e.reason === 'previous';
+        // Sleep timer: native moved to the next song and paused there; it must stay paused.
+        const userMove = e.reason === 'skip' || e.reason === 'previous' || e.reason === 'sleep';
         if (e.reason === 'repeat') {
           const song = s.playlist[s.currentSongIndex] as Song | undefined;
           if (song) resetPerSong(song);
@@ -681,6 +683,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
             else st.nextSong(e.reason === 'skip'); // a skip bypasses repeat-one, like the Next button
             // nextSong starts playback when repeat-all wraps; a native skip made while paused stays paused.
             if (userMove && useAudioStore.getState().isPlaying !== wasPlaying) useAudioStore.getState().setIsPlaying(wasPlaying);
+            if (e.reason === 'sleep') { wantsRef.current = false; useAudioStore.getState().setIsPlaying(false); }
             useAudioStore.getState().syncIndexToActiveSong(e.songId);
           } finally {
             catchingUp = false;
@@ -760,6 +763,9 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         try {
           const st = useAudioStore.getState();
           st.playSong(first.id, songs);
+          // Native plays it in the order sent: shuffle is off until native says otherwise
+          // (a shuffled play is followed by a `shuffle` command with the original order).
+          useAudioStore.setState({ isShuffled: false, originalQueue: [] });
           const now = useAudioStore.getState();
           now.syncIndexToActiveSong(first.id);
           if (!now.isPlaying) now.setIsPlaying(true);

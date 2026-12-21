@@ -488,7 +488,7 @@ describe('useNativeAudioEngine', () => {
     const playSong = vi.fn((id: string, list: never[]) => {
       store.set({ playlist: list, currentSongIndex: (list as { id: string }[]).findIndex((x) => x.id === id), isPlaying: true });
     });
-    store.set({ playSong } as never);
+    store.set({ playSong, isShuffled: true, originalQueue: [{ id: 'old' }] } as never);
     setup();
     await flush();
     native.calls.length = 0;
@@ -501,6 +501,28 @@ describe('useNativeAudioEngine', () => {
     expect(store.get().currentSongIndex).toBe(1);
     expect(store.get().isPlaying).toBe(true);
     expect(native.calls.filter((c) => c.name === 'play' || c.name === 'crossfadeTo')).toEqual([]);
+    // Native plays the list in the order it sent: shuffle off, the old order forgotten.
+    expect(store.get()).toMatchObject({ isShuffled: false, originalQueue: [] });
+  });
+
+  it('stays paused on the next song when the sleep timer stops at the end of a song', async () => {
+    setup();
+    await flush();
+    act(() => store.set({ isPlaying: true }));
+    native.calls.length = 0;
+    act(() => native.emit('remoteCommand', { command: 'pause' }));
+    act(() => native.emit('trackChanged', { songId: 'b', previousSongId: 'a', previousPositionSec: 200, previousDurationSec: 200, reason: 'sleep' }));
+    await flush();
+    expect(store.get().currentSongIndex).toBe(1);
+    expect(store.get().isPlaying).toBe(false);
+    expect(native.calls.filter((c) => c.name === 'play' || c.name === 'resume')).toEqual([]);
+  });
+
+  it('tells native whether the AI DJ is on', async () => {
+    store.set({ aiDJEnabled: true, currentSongIndex: 0 });
+    setup();
+    await flush();
+    expect(lastQueue()).toMatchObject({ aiDJ: true });
   });
 
   describe('queue edits from native screens', () => {

@@ -397,6 +397,7 @@ public class NativeAudioPlugin: CAPPlugin {
             UserDefaults.standard.set(xfade, forKey: "aidj.crossfadeSec") // offline mode has no JS to ask
             self.repeatMode = repeatMode
             if let sh = call.getBool("shuffle") { self.shuffleOn = sh }
+            if let on = call.getBool("aiDJ") { UserDefaults.standard.set(on, forKey: "aidj.webAIDJ") }
             // Native skips only when native plays the song this queue follows: after a
             // song is picked while paused, native still holds the old one (JS loads the
             // pick on play), and a Next from there would skip from the wrong song.
@@ -807,12 +808,12 @@ public class NativeAudioPlugin: CAPPlugin {
             sleepTimer = nil
             diag("sleep timer: stopped at the end of the song")
             wantsToPlay = false
+            emitRemote("pause") // before trackChanged, so the web app doesn't start the next song
             if !advanceToQueued(reason: "sleep", from: songId, position: dur, duration: dur, userSkip: true) {
                 pausedAt = Date()
                 refreshNowPlaying()
                 emitStateIfChanged(force: true)
             }
-            emitRemote("pause")
             return true
         }
         if repeatOne, wantsToPlay {
@@ -842,16 +843,23 @@ public class NativeAudioPlugin: CAPPlugin {
     private func advanceToQueued(reason: String, from songId: String?, position: Double, duration: Double,
                                  userSkip: Bool = false) -> Bool {
         skipUnstoredWhileOffline()
+        guard wantsToPlay || userSkip else { return false }
+        var wrapped = false
         if upcoming.isEmpty, repeatMode == "all", let cur = currentTrack, !behind.isEmpty {
-            // Repeat all with no web app to send the next lap: start over from the oldest song.
-            upcoming = Array(behind.reversed()) + [cur]
+            // Repeat all with no web app to send the next lap: start over from the top.
+            // Each song once, in order (a web app's repeat-all `previous` repeats the list).
+            var seen: Set<String> = [cur.id], lap: [Track] = []
+            for t in behind where seen.insert(t.id).inserted { lap.append(t) }
+            upcoming = Array(lap.reversed()) + [cur]
             behind = []
+            wrapped = true
             diag("repeat-all: from the top (\(upcoming.count) songs)")
         }
-        guard wantsToPlay || userSkip, let next = upcoming.first else { return false }
+        guard let next = upcoming.first else { return false }
         upcoming.removeFirst()
         diag("\(reason) → \(next.id)")
-        pushBehind(currentTrack)
+        // The lap's last song is already at its end: not behind the first one too.
+        if !wrapped { pushBehind(currentTrack) }
         cut(to: next)
         emitTrackChanged(to: next.id, from: songId ?? "", position: position, duration: duration, reason: reason)
         return true
@@ -1688,7 +1696,9 @@ extension NativeAudioPlugin: OfflinePlayer {
     /// about to run out.
     func refillIfNeeded() {
         let webCanRefill = hasListeners("trackChanged") && UIApplication.shared.applicationState == .active
-        guard Radio.shouldRefill(enabled: keepPlaying, upcoming: upcoming.count, online: networkKind != .offline,
+        // Repeat plays the list again instead; AI DJ off in the app means off here too.
+        let webAIDJ = UserDefaults.standard.object(forKey: "aidj.webAIDJ") as? Bool ?? true
+        guard Radio.shouldRefill(enabled: keepPlaying && webAIDJ && repeatMode == "off", upcoming: upcoming.count, online: networkKind != .offline,
                                  webCanRefill: webCanRefill,
                                  lastAskedAgo: lastRefillAsk.map { Date().timeIntervalSince($0) }),
               let cur = currentTrack else { return }

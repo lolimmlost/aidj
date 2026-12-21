@@ -147,6 +147,8 @@ export interface NativeAudioPlugin {
     repeatMode: 'off' | 'all' | 'one';
     /** Shuffle on (native's Now Playing shows it). */
     shuffle?: boolean;
+    /** The AI DJ is on: native tops up a locked phone's queue only then. */
+    aiDJ?: boolean;
     /**
      * 'native': lock-screen Next/Back move through the queue natively (reported
      * as trackChanged 'skip' / 'previous'). 'js': send them to JS as remoteCommand
@@ -198,8 +200,9 @@ export interface NativeAudioPlugin {
       /**
        * 'error' = the previous track couldn't be played and was skipped.
        * 'skip' / 'previous' = lock-screen Next / Back (the user's choice).
+       * 'sleep' = the sleep timer stopped at the end of the song: native moved to the next one, paused.
        */
-      reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous';
+      reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous' | 'sleep';
     }) => void,
   ): Promise<PluginListenerHandle>;
 
