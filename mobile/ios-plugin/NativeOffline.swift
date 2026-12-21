@@ -34,6 +34,9 @@ struct NowInfo {
     var quality: String?
     /// "Liked songs", "Blue Train", "Coltrane radio"…: what the screen that started it named.
     var playingFrom: String?
+    /// Another device is playing: its name, and its song as "Title · Artist".
+    var playingOn: String?
+    var playingOnSong: String?
 }
 
 /// A page a native screen opens over whatever is showing (set up by the tab bar).
@@ -103,7 +106,9 @@ struct NativeSong {
 
     init(_ s: LibrarySong) {
         id = s.id; title = s.title; artist = s.artist; album = s.album; albumId = s.albumId
-        durationSec = s.durationSec; file = nil; art = nil; liked = s.starred
+        // Not s.starred: album and search results are read with the shared admin account,
+        // so their flag is the admin's like. The player asks the user's own Liked songs.
+        durationSec = s.durationSec; file = nil; art = nil; liked = nil
     }
 }
 
@@ -113,6 +118,8 @@ protocol OfflinePlayer: AnyObject {
     var playingFrom: String? { get set }
     /// Like or unlike. Sent through the web app, or saved to send later.
     func setLike(_ songId: String, liked: Bool, title: String, artist: String)
+    /// The signed-in user's liked song ids (their Liked songs list, fresh from the server).
+    func knownLikes(_ ids: [String])
     /// GET the app's Subsonic proxy: /api/navidrome/rest/<endpoint>?f=json&…
     func libraryGet(_ endpoint: String, _ params: [String: String]) async throws -> Data
     /// GET one of the app's own routes, e.g. "api/lyrics".
@@ -536,10 +543,14 @@ struct NowBar: View {
                         HStack {
                             NowArt(url: now.now.art, image: now.now.image, size: 40)
                             VStack(alignment: .leading) {
+                                // The whole bar opens Now Playing; the song and artist links live there.
                                 Text(now.now.title).font(.subheadline.bold()).lineLimit(1)
-                                // Tap the artist for their page; the rest opens Now Playing.
-                                Text(now.now.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
-                                    .highPriorityGesture(TapGesture().onEnded { now.openArtist() })
+                                if let device = now.now.playingOn {
+                                    Label("Playing on \(device)", systemImage: "hifispeaker.fill")
+                                        .font(.caption).foregroundColor(.green).lineLimit(1)
+                                } else {
+                                    Text(now.now.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                                }
                             }
                             Spacer()
                         }

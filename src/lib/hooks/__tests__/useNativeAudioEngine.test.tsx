@@ -525,6 +525,35 @@ describe('useNativeAudioEngine', () => {
     expect(lastQueue()).toMatchObject({ aiDJ: true });
   });
 
+  it("sends the AI DJ's top-up point and batch size, the app's defaults when unset", async () => {
+    store.set({ aiDJEnabled: true, currentSongIndex: 0 });
+    setup();
+    await flush();
+    expect(lastQueue()).toMatchObject({ aiDJTopUpAt: 2, aiDJBatch: 3 });
+  });
+
+  it('tells native which device plays elsewhere, and clears it when that device stops', async () => {
+    setup();
+    await flush();
+    act(() => store.set({ remoteDevice: { deviceId: 'd2', deviceName: 'Kitchen Mac', isPlaying: true, songName: 'So What', artist: 'Miles Davis' } } as never));
+    expect(lastQueue()).toMatchObject({ remoteDevice: 'Kitchen Mac', remoteSong: 'So What · Miles Davis' });
+    act(() => store.set({ remoteDevice: { deviceId: 'd2', deviceName: 'Kitchen Mac', isPlaying: false } } as never));
+    expect(lastQueue()).toMatchObject({ remoteDevice: null, remoteSong: null });
+  });
+
+  it("Play here on a native screen plays the other device's song where it was", async () => {
+    setup();
+    await flush();
+    // The other device was playing c: the store already follows it (queue and position).
+    act(() => store.set({ currentSongIndex: 2, currentTime: 61, remoteDevice: { deviceId: 'd2', deviceName: 'Mac', isPlaying: true } } as never));
+    act(() => native.emit('remoteCommand', { command: 'takeover' }));
+    expect(store.get().isPlaying).toBe(true);
+    tick('c', 0);
+    const plays = native.calls.filter((c) => c.name === 'play').map((c) => (c.arg as { id: string }).id);
+    expect(plays).toEqual(['c']);
+    expect(native.calls.filter((c) => c.name === 'seek').map((c) => c.arg)).toEqual([{ positionSec: 61 }]);
+  });
+
   describe('queue edits from native screens', () => {
     const songs = (...ids: string[]) => ids.map((id) => ({ id, url: '', title: id, artist: '', duration: 0 }));
     const withQueue = () => {

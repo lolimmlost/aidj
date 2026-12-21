@@ -382,8 +382,15 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       // while paused, native still holds the old one until play is pressed.
       const nativeHasCurrent = !!current && loadedIdRef.current === current.id;
       const remoteSkips = optsRef.current.remoteSkipsNative !== false && nativeHasCurrent ? 'native' : 'js';
+      // Another device is the player: native screens say so and offer Play here.
+      const rd = s.remoteDevice?.isPlaying ? s.remoteDevice : null;
+      const remoteDevice = rd ? rd.deviceName || 'another device' : null;
+      const remoteSong = rd?.songName ? [rd.songName, rd.artist].filter(Boolean).join(' · ') : null;
+      const rec = usePreferencesStore.getState().preferences?.recommendationSettings;
+      const aiDJTopUpAt = rec?.aiDJQueueThreshold ?? 2;
+      const aiDJBatch = rec?.aiDJBatchSize ?? 3;
       const key = JSON.stringify([
-        current?.id ?? null, s.crossfadeDuration, repeatMode, remoteSkips, s.isShuffled,
+        current?.id ?? null, s.crossfadeDuration, repeatMode, remoteSkips, s.isShuffled, s.aiDJEnabled, aiDJTopUpAt, aiDJBatch, remoteDevice, remoteSong,
         tracks.map((t) => [t.id, t.liked, t.source]), previous.map((t) => [t.id, t.liked]),
       ]);
       topUpAIDJ();
@@ -398,6 +405,10 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         repeatMode,
         shuffle: s.isShuffled,
         aiDJ: s.aiDJEnabled,
+        aiDJTopUpAt,
+        aiDJBatch,
+        remoteDevice,
+        remoteSong,
         remoteSkips,
       })
         .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: repeatMode, remoteSkips, aiDJ: s.aiDJEnabled, ai: tracks.filter((t) => t.source === 'ai' || t.source === 'drip').length }))
@@ -602,7 +613,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       if (songChanged || s.isPlaying !== prev.isPlaying) sync();
       if (songChanged || s.playlist !== prev.playlist || s.currentSongIndex !== prev.currentSongIndex
           || s.crossfadeDuration !== prev.crossfadeDuration || s.repeatMode !== prev.repeatMode
-          || s.isShuffled !== prev.isShuffled) {
+          || s.isShuffled !== prev.isShuffled || s.remoteDevice !== prev.remoteDevice) {
         pushQueue();
       }
     });
@@ -749,6 +760,18 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           case 'seek':
             if (c.positionSec != null) s.setCurrentTime(c.positionSec);
             break;
+          case 'takeover': {
+            // Play here on a native screen while another device plays: the same takeover
+            // as the web play button (the newer play wins and the other device pauses),
+            // starting the other device's song where it was.
+            const song = s.playlist[s.currentSongIndex] as Song | undefined;
+            nativeLog('info', 'take over playback', { from: s.remoteDevice?.deviceName ?? undefined, songId: song?.id, atSec: Math.round(s.currentTime) });
+            if (!song) break;
+            loadedIdRef.current = null;
+            resumableId = song.id;
+            if (!s.isPlaying) s.setIsPlaying(true); // as the web play button does with native audio
+            break;
+          }
         }
       }),
 

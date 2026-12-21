@@ -150,6 +150,17 @@ export interface NativeAudioPlugin {
     shuffle?: boolean;
     /** The AI DJ is on: native tops up a locked phone's queue only then. */
     aiDJ?: boolean;
+    /** The AI DJ's queue threshold: native tops up a locked phone once this many songs or fewer are left. */
+    aiDJTopUpAt?: number;
+    /** The AI DJ's batch size: how many songs native adds each time. */
+    aiDJBatch?: number;
+    /**
+     * Another device is playing (Spotify Connect-style): its name, and what it plays as
+     * "Title · Artist". Native shows "Playing on …" with Play here; null when this
+     * phone is the player.
+     */
+    remoteDevice?: string | null;
+    remoteSong?: string | null;
     /**
      * 'native': lock-screen Next/Back move through the queue natively (reported
      * as trackChanged 'skip' / 'previous'). 'js': send them to JS as remoteCommand
@@ -216,7 +227,8 @@ export interface NativeAudioPlugin {
   /** Lock-screen / headset command → store reacts (Media Session equivalent). */
   addListener(
     eventName: 'remoteCommand',
-    cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek'; positionSec?: number }) => void,
+    /** 'takeover': Play here on a native screen while another device plays: take playback over. */
+    cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover'; positionSec?: number }) => void,
   ): Promise<PluginListenerHandle>;
 
   /** Like / Unlike on the lock screen or in Control Center (#617). Ack it once applied. */
