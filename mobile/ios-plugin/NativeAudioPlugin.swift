@@ -203,6 +203,10 @@ public class NativeAudioPlugin: CAPPlugin {
 
     /// Starred state per song id, from JS (queue, setNowPlayingLiked) and lock-screen taps.
     private var likedById: [String: Bool] = [:]
+    /// The signed-in user's liked songs, from their own Liked songs list (nil until the
+    /// library loads). Not the `starred` flag on album/search results: those are read
+    /// with the shared admin account, so they carry the admin's likes.
+    private var userLiked: Set<String>?
     private struct PendingLike {
         let seq: Int
         let songId: String
@@ -240,6 +244,9 @@ public class NativeAudioPlugin: CAPPlugin {
     var playingFrom: String?
     /// The songs of the list playingFrom names.
     var playingFromIds: Set<String> = []
+    /// Another device is playing (from setQueue): its name and "Title · Artist".
+    var remoteDevice: String?
+    var remoteSong: String?
 
     /// The playing file's quality line, worked out once per file.
     private var qualityCache: (file: URL, text: String)?
@@ -258,6 +265,11 @@ public class NativeAudioPlugin: CAPPlugin {
     private let vizRingA = VizRing()
     private let vizRingB = VizRing()
     private var vizEnabled = false
+    /// The web visualizer wants frames (setVisualizer).
+    private var vizWeb = false
+    private var vizFps = 60.0
+    /// The native visualizer screen wants frames: a mono window and its sample rate.
+    var vizNative: (([Float], Double) -> Void)? { didSet { applyViz() } }
     private var vizTimer: Timer?
     /// Extra delay on top of the output latency iOS reports (JS can tune it).
     private var vizOffsetSec: Double = 0
@@ -461,6 +473,15 @@ public class NativeAudioPlugin: CAPPlugin {
             self.repeatMode = repeatMode
             if let sh = call.getBool("shuffle") { self.shuffleOn = sh }
             if let on = call.getBool("aiDJ") { UserDefaults.standard.set(on, forKey: "aidj.webAIDJ") }
+            // The AI DJ's own top-up settings, so a locked phone tops up as the app would.
+            if let at = call.getInt("aiDJTopUpAt") { UserDefaults.standard.set(at, forKey: "aidj.refillAt") }
+            if let n = call.getInt("aiDJBatch") { UserDefaults.standard.set(n, forKey: "aidj.refillBatch") }
+            let device = call.getString("remoteDevice")
+            if device != self.remoteDevice {
+                self.diag(device.map { "playing on \($0)" } ?? "playing here")
+            }
+            self.remoteDevice = device
+            self.remoteSong = device == nil ? nil : call.getString("remoteSong")
             // Native skips only when native plays the song this queue follows: after a
             // song is picked while paused, native still holds the old one (JS loads the
             // pick on play), and a Next from there would skip from the wrong song.
@@ -1009,7 +1030,7 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private func onRemoteLike() -> MPRemoteCommandHandlerStatus {
         guard let id = currentSongId, !id.isEmpty else { return .noActionableNowPlayingItem }
-        setLike(id, liked: !(likedById[id] ?? false), title: currentMeta.title, artist: currentMeta.artist)
+        setLike(id, liked: !(isLiked(id) ?? false), title: currentMeta.title, artist: currentMeta.artist)
         return .success
     }
 
@@ -1035,7 +1056,17 @@ public class NativeAudioPlugin: CAPPlugin {
     }
 
     private func refreshLikeCommand() {
-        MPRemoteCommandCenter.shared().likeCommand.isActive = currentSongId.flatMap { likedById[$0] } ?? false
+        MPRemoteCommandCenter.shared().likeCommand.isActive = currentSongId.flatMap { isLiked($0) } ?? false
+    }
+
+    /// What the web app or a tap said last, else the user's Liked songs list.
+    private func isLiked(_ id: String) -> Bool? {
+        likedById[id] ?? userLiked.map { $0.contains(id) }
+    }
+
+    func knownLikes(_ ids: [String]) {
+        userLiked = Set(ids)
+        refreshLikeCommand()
     }
 
     /// Keep the liked map to songs native can still reach.
@@ -1173,7 +1204,9 @@ public class NativeAudioPlugin: CAPPlugin {
         c.playCommand.isEnabled = true
         c.playCommand.addTarget { [weak self] _ in
             if let self, self.djRemote("play") { return .success }
-            self?.emitRemote("play"); self?.userPlay("remote play"); return .success
+            guard let self else { return .commandFailed }
+            if self.takeOver() { return .success }
+            self.emitRemote("play"); self.userPlay("remote play"); return .success
         }
         c.pauseCommand.isEnabled = true
         c.pauseCommand.addTarget { [weak self] _ in
@@ -1186,7 +1219,7 @@ public class NativeAudioPlugin: CAPPlugin {
             guard let self else { return .commandFailed }
             if self.wantsToPlay {
                 self.emitRemote("pause"); self.userPause("remote toggle")
-            } else {
+            } else if !self.takeOver() {
                 self.emitRemote("play"); self.userPlay("remote toggle")
             }
             return .success
@@ -1408,22 +1441,28 @@ public class NativeAudioPlugin: CAPPlugin {
         let offsetMs = call.getDouble("offsetMs")
         DispatchQueue.main.async {
             if let offsetMs { self.vizOffsetSec = max(-0.5, min(1, offsetMs / 1000)) }
-            self.vizTimer?.invalidate()
-            self.vizTimer = nil
-            self.vizEnabled = enabled
-            if enabled {
-                // A tap stays on its item until the item is replaced; new items get one only while enabled.
-                for deck in [self.deckA, self.deckB] {
-                    if let item = deck.currentItem, item.status == .readyToPlay { self.attachViz(item, on: deck) }
-                }
-                let t = Timer(timeInterval: 1 / fps, repeats: true) { [weak self] _ in self?.emitVizFrame() }
-                RunLoop.main.add(t, forMode: .common)
-                self.vizTimer = t
-            }
+            self.vizWeb = enabled
+            self.vizFps = fps
+            self.applyViz()
             self.diag("visualizer \(enabled ? "on" : "off") fps=\(Int(fps)) offset=\(Int(self.vizOffsetSec * 1000))ms " +
                       "latency=\(Int(AVAudioSession.sharedInstance().outputLatency * 1000))ms frames=\(self.vizFramesSent)")
             call.resolve()
         }
+    }
+
+    /// Runs the tap and the frame timer while the web or the native visualizer wants it.
+    private func applyViz() {
+        vizTimer?.invalidate()
+        vizTimer = nil
+        vizEnabled = vizWeb || vizNative != nil
+        guard vizEnabled else { return }
+        // A tap stays on its item until the item is replaced; new items get one only while enabled.
+        for deck in [deckA, deckB] {
+            if let item = deck.currentItem, item.status == .readyToPlay { attachViz(item, on: deck) }
+        }
+        let t = Timer(timeInterval: 1 / (vizNative != nil ? 60 : vizFps), repeats: true) { [weak self] _ in self?.emitVizFrame() }
+        RunLoop.main.add(t, forMode: .common)
+        vizTimer = t
     }
 
     private func attachViz(_ item: AVPlayerItem, on deck: AVPlayer) {
@@ -1437,8 +1476,11 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private func emitVizFrame() {
         // hasListeners: a reloaded page has no listener until its visualizer opens again.
-        guard vizEnabled, wantsToPlay, hasListeners("audioFrame"),
+        let toWeb = vizWeb && hasListeners("audioFrame")
+        guard vizEnabled, toWeb || vizNative != nil,
               UIApplication.shared.applicationState == .active else { return }
+        // Paused: the native screen still gets silence, so its shapes settle.
+        guard wantsToPlay else { vizNative?([], 0); return }
         let session = AVAudioSession.sharedInstance()
         let delay = session.outputLatency + session.ioBufferDuration + vizOffsetSec
         for i in 0..<vizWindow.count { vizWindow[i] = 0 }
@@ -1448,7 +1490,8 @@ public class NativeAudioPlugin: CAPPlugin {
                 sampleRate = max(sampleRate, ring.sampleRate)
             }
         }
-        guard sampleRate > 0 else { return }
+        vizNative?(sampleRate > 0 ? vizWindow : [], sampleRate)
+        guard sampleRate > 0, toWeb else { return }
         vizFramesSent += 1
         notifyListeners("audioFrame", data: ["sr": sampleRate, "pcm": VizTap.encode(vizWindow)])
     }
@@ -1458,6 +1501,16 @@ public class NativeAudioPlugin: CAPPlugin {
     /// The DJ screen while it's open; lock-screen commands go to it, not the AVPlayer.
     private var djController: UIViewController?
     private var djHandler: ((String) -> Void)?
+
+    /// While the DJ is open the lock screen shows only what works there: play/pause
+    /// and Next (mix to the other deck). Like, Back and seeking come back on close.
+    private func showDJCommands(_ open: Bool) {
+        let c = MPRemoteCommandCenter.shared()
+        c.likeCommand.isEnabled = !open
+        c.previousTrackCommand.isEnabled = !open
+        c.changePlaybackPositionCommand.isEnabled = !open
+        diag(open ? "lock screen: DJ controls (play, pause, mix)" : "lock screen: player controls")
+    }
 
     /// Hands a lock-screen command to the DJ screen. True when the DJ took it.
     private func djRemote(_ command: String) -> Bool {
@@ -1486,12 +1539,14 @@ public class NativeAudioPlugin: CAPPlugin {
                 self.djHandler = nil
                 self.djController = nil
                 self.diag("dj closed")
+                self.showDJCommands(false)
                 self.refreshNowPlaying()
             }
             self.djHandler = { [weak model] cmd in
                 Task { @MainActor in _ = model?.remote(cmd) }
             }
             self.djController = vc
+            self.showDJCommands(true)
             host.present(vc, animated: true)
             self.diag("dj opened")
             call.resolve()
@@ -1779,7 +1834,8 @@ extension NativeAudioPlugin: OfflinePlayer {
     func refillIfNeeded() {
         let webCanRefill = hasListeners("trackChanged") && UIApplication.shared.applicationState == .active
         // Repeat plays the list again instead.
-        guard Radio.shouldRefill(enabled: keepPlaying && repeatMode == "off", upcoming: upcoming.count, online: networkKind != .offline,
+        guard Radio.shouldRefill(enabled: keepPlaying && repeatMode == "off", upcoming: upcoming.count, at: refillAt,
+                                 online: networkKind != .offline,
                                  webCanRefill: webCanRefill,
                                  lastAskedAgo: lastRefillAsk.map { Date().timeIntervalSince($0) }),
               let cur = currentTrack else { return }
@@ -1795,7 +1851,7 @@ extension NativeAudioPlugin: OfflinePlayer {
             "useFeedbackForPersonalization": true,
             "skipAutoRefresh": true,
         ]
-        diag("ai dj: asking for songs after \(cur.id) (\(upcoming.count) left)")
+        diag("ai dj: asking for \(refillBatch) songs after \(cur.id) (\(upcoming.count) left, tops up at \(refillAt))")
         Task {
             do {
                 let data = try await apiPost("api/ai-dj/recommendations", body)
@@ -1826,10 +1882,17 @@ extension NativeAudioPlugin: OfflinePlayer {
         set { UserDefaults.standard.set(newValue, forKey: "aidj.radioVariety") }
     }
 
-    /// Songs the AI DJ adds each time Up next runs low.
+    /// Songs the AI DJ adds each time Up next runs low: the app's AI DJ batch size,
+    /// sent with each queue (aiDJBatch).
     var refillBatch: Int {
         get { (UserDefaults.standard.object(forKey: "aidj.refillBatch") as? Int).map { max(1, min(10, $0)) } ?? 3 }
         set { UserDefaults.standard.set(newValue, forKey: "aidj.refillBatch") }
+    }
+
+    /// Top up once this many songs or fewer are left: the app's AI DJ queue
+    /// threshold, sent with each queue (aiDJTopUpAt).
+    var refillAt: Int {
+        (UserDefaults.standard.object(forKey: "aidj.refillAt") as? Int).map { max(0, min(10, $0)) } ?? 2
     }
 
     // MARK: Shuffle, repeat, sleep, feedback, downloads (rev24)
@@ -2077,7 +2140,21 @@ extension NativeAudioPlugin: OfflinePlayer {
     }
 
     func offlineToggle() {
-        if wantsToPlay { userPause("offline pause") } else { userPlay("offline play") }
+        if wantsToPlay { return userPause("offline pause") }
+        if takeOver() { return }
+        userPlay("offline play")
+    }
+
+    /// Play while another device plays: take over instead of resuming ours. The web app
+    /// plays that device's song where it was, and that device pauses. False when this
+    /// phone is the player, or the web app isn't listening (then play ours as before).
+    func takeOver() -> Bool {
+        guard let device = remoteDevice, hasListeners("remoteCommand") else { return false }
+        diag("play here: taking over from \(device)")
+        remoteDevice = nil // until the web app says otherwise: a second tap plays ours
+        remoteSong = nil
+        notifyListeners("remoteCommand", data: ["command": "takeover"])
+        return true
     }
 
     func offlineNext() { _ = skipNext() }
@@ -2105,7 +2182,9 @@ extension NativeAudioPlugin: OfflinePlayer {
         n.sleep = sleepTimer
         n.quality = storedQuality()
         n.playingFrom = playingFrom
-        n.liked = currentSongId.flatMap { likedById[$0] }
+        n.playingOn = remoteDevice
+        n.playingOnSong = remoteSong
+        n.liked = currentSongId.flatMap { isLiked($0) }
         n.position = currentPosition()
         n.duration = currentDuration() ?? currentMeta.durationSec ?? 0
         return n

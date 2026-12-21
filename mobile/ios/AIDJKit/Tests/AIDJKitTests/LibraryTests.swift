@@ -182,6 +182,10 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: false, webCanRefill: false, lastAskedAgo: nil))
         XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: true, webCanRefill: true, lastAskedAgo: nil))
         XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: true, webCanRefill: false, lastAskedAgo: 5))
+        // The AI DJ's own threshold: top up with 2 left, not with 3.
+        XCTAssertTrue(Radio.shouldRefill(enabled: true, upcoming: 2, at: 2, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 3, at: 2, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertTrue(Radio.shouldRefill(enabled: true, upcoming: 0, at: 0, online: true, webCanRefill: false, lastAskedAgo: nil))
     }
 
     func testBrowseLists() throws {

@@ -429,9 +429,10 @@ public enum Radio {
     /// Whether native should top up the queue itself: keep playing is on, the queue
     /// is down to its last song, and the web app can't do it (absent, or paused in
     /// the background).
-    public static func shouldRefill(enabled: Bool, upcoming: Int, online: Bool, webCanRefill: Bool,
+    /// `at`: top up once this many songs or fewer are left (the AI DJ's queue threshold).
+    public static func shouldRefill(enabled: Bool, upcoming: Int, at: Int = 1, online: Bool, webCanRefill: Bool,
                                     lastAskedAgo: Double?) -> Bool {
-        guard enabled, online, !webCanRefill, upcoming <= 1 else { return false }
+        guard enabled, online, !webCanRefill, upcoming <= max(0, at) else { return false }
         return (lastAskedAgo ?? .infinity) >= 15
     }
 }
