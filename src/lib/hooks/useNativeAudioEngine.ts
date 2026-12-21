@@ -3,7 +3,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useAudioStore } from '@/lib/stores/audio';
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
-import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef, type NativeQueueCommand } from '@/lib/mobile/native-audio';
+import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef, type NativeQueueCommand, type NativeTrackSource } from '@/lib/mobile/native-audio';
 import { nativeLog, nativeProblem, isProblemDiagnostic, tagNativeSession } from '@/lib/mobile/native-telemetry';
 import type { Song } from './useDualDeckAudio';
 import type { Song as StoreSong } from '@/lib/types/song';
@@ -106,6 +106,27 @@ export function toNativeTrack(song: Song, origin = window.location.origin): Nati
   };
 }
 
+/** Where a queued song came from, as native's Up next shows it. */
+export function trackSource(
+  id: string,
+  st: {
+    userQueuedSongIds?: Record<string, string>;
+    aiQueuedSongIds?: Set<string>;
+    aiDripSongIds?: Set<string>;
+    autoplayQueuedSongIds?: Set<string>;
+    isRadioSession?: boolean;
+  },
+): NativeTrackSource | undefined {
+  const user = st.userQueuedSongIds?.[id];
+  if (user === 'next') return 'next';
+  if (user === 'end') return 'queue';
+  if (st.aiDripSongIds?.has(id)) return 'drip';
+  if (st.aiQueuedSongIds?.has(id)) return 'ai';
+  if (st.autoplayQueuedSongIds?.has(id)) return 'autoplay';
+  if (st.isRadioSession) return 'radio';
+  return undefined;
+}
+
 /** A queue edit from a native screen; positions count from the song after the current one. */
 export function applyQueueCommand(c: NativeQueueCommand) {
   const st = useAudioStore.getState();
@@ -136,6 +157,32 @@ export function applyQueueCommand(c: NativeQueueCommand) {
     }
     case 'clear':
       st.clearQueue();
+      break;
+    case 'ai': {
+      // Native's AI DJ topped up the queue (the web app couldn't: locked phone).
+      const have = new Set(st.playlist.map((x) => x.id));
+      const add = songsFromNative((c.songs ?? []).filter((x) => !have.has(x.id)));
+      if (add.length) {
+        useAudioStore.setState({
+          playlist: [...st.playlist, ...add],
+          aiQueuedSongIds: new Set([...st.aiQueuedSongIds, ...add.map((x) => x.id)]),
+        });
+      }
+      break;
+    }
+    case 'shuffle': {
+      if (c.on && c.original?.length) {
+        // Native played the list already shuffled: keep its order, remember the one to go back to.
+        const byId = new Map(st.playlist.map((x) => [x.id, x]));
+        const original = c.original.map((id) => byId.get(id)).filter((x): x is NonNullable<typeof x> => !!x);
+        useAudioStore.setState({ isShuffled: true, originalQueue: original });
+      } else if (c.on != null && c.on !== st.isShuffled) {
+        st.toggleShuffle();
+      }
+      break;
+    }
+    case 'repeat':
+      if (c.mode === 'off' || c.mode === 'all' || c.mode === 'one') useAudioStore.setState({ repeatMode: c.mode });
       break;
     case 'jump': {
       // The store picks the song; the engine's normal path moves native there.
@@ -185,11 +232,18 @@ export function upcomingForNative(
 
 /**
  * The songs before the current one, nearest first: where Back goes. Wraps
- * around like the store's previousSong does.
+ * around to the end only on repeat-all: with repeat off, Back on the first song
+ * must not land on the last one (whose Up next is empty).
  */
-export function previousForNative(playlist: Song[], currentIndex: number, max = NATIVE_PREVIOUS_LENGTH): Song[] {
+export function previousForNative(
+  playlist: Song[],
+  currentIndex: number,
+  max = NATIVE_PREVIOUS_LENGTH,
+  repeatMode: 'off' | 'all' | 'one' = 'off',
+): Song[] {
   const n = playlist.length;
   if (currentIndex < 0 || currentIndex >= n || n < 2) return [];
+  if (repeatMode !== 'all') return playlist.slice(Math.max(0, currentIndex - max), currentIndex).reverse();
   const out: Song[] = [];
   for (let k = 1; k <= max; k++) out.push(playlist[(((currentIndex - k) % n) + n) % n]);
   return out;
@@ -280,9 +334,12 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
 
     /** toNativeTrack plus the starred state, when known. */
     const nativeTrack = (song: Song): NativeTrack => {
-      const t = toNativeTrack(song);
+      const t: NativeTrack = toNativeTrack(song);
       const liked = likedRef.current.get(song.id);
-      return liked === undefined ? t : { ...t, liked };
+      if (liked !== undefined) t.liked = liked;
+      const source = trackSource(song.id, useAudioStore.getState() as Parameters<typeof trackSource>[1]);
+      if (source) t.source = source;
+      return t;
     };
 
     /**
@@ -316,14 +373,14 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       // Repeat-all of a one-song playlist is that song on repeat: native gets no
       // upcoming tracks for it, so without 'one' a locked session would stop at its end.
       const repeatMode = s.repeatMode === 'all' && s.playlist.length === 1 ? 'one' : s.repeatMode;
-      const previous = previousForNative(s.playlist as Song[], s.currentSongIndex).map(nativeTrack);
+      const previous = previousForNative(s.playlist as Song[], s.currentSongIndex, undefined, s.repeatMode).map(nativeTrack);
       // Native skips only from the song the store plays: after a song is picked
       // while paused, native still holds the old one until play is pressed.
       const nativeHasCurrent = !!current && loadedIdRef.current === current.id;
       const remoteSkips = optsRef.current.remoteSkipsNative !== false && nativeHasCurrent ? 'native' : 'js';
       const key = JSON.stringify([
-        current?.id ?? null, s.crossfadeDuration, repeatMode, remoteSkips,
-        tracks.map((t) => [t.id, t.liked]), previous.map((t) => [t.id, t.liked]),
+        current?.id ?? null, s.crossfadeDuration, repeatMode, remoteSkips, s.isShuffled,
+        tracks.map((t) => [t.id, t.liked, t.source]), previous.map((t) => [t.id, t.liked]),
       ]);
       topUpAIDJ();
       lookUpLiked([...tracks, ...previous].map((t) => t.id));
@@ -335,6 +392,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         currentSongId: current?.id ?? null,
         crossfadeSec: s.crossfadeDuration,
         repeatMode,
+        shuffle: s.isShuffled,
         remoteSkips,
       })
         .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: repeatMode, remoteSkips }))
@@ -538,7 +596,8 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const songChanged = s.playlist[s.currentSongIndex]?.id !== prev.playlist[prev.currentSongIndex]?.id;
       if (songChanged || s.isPlaying !== prev.isPlaying) sync();
       if (songChanged || s.playlist !== prev.playlist || s.currentSongIndex !== prev.currentSongIndex
-          || s.crossfadeDuration !== prev.crossfadeDuration || s.repeatMode !== prev.repeatMode) {
+          || s.crossfadeDuration !== prev.crossfadeDuration || s.repeatMode !== prev.repeatMode
+          || s.isShuffled !== prev.isShuffled) {
         pushQueue();
       }
     });

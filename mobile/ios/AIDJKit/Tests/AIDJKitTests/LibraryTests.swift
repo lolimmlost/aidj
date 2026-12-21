@@ -157,4 +157,86 @@ final class LibraryTests: XCTestCase {
         box.add(.star(songId: "a"))
         XCTAssertEqual(box.items.count, 2) // a play record is never replaced by a like
     }
+
+    func testRadioSongsFromBothRoutes() {
+        let radio = #"{"success":true,"data":{"songs":[{"id":"a","name":"Song A","artist":"X","album":"Al","albumId":"al1","duration":200,"track":1,"url":"/s/a"},{"id":"","name":"bad"}]}}"#
+        let songs = Radio.songs(Data(radio.utf8))
+        XCTAssertEqual(songs.map(\.id), ["a"])
+        XCTAssertEqual(songs[0].title, "Song A")
+        XCTAssertEqual(songs[0].albumId, "al1")
+        XCTAssertEqual(songs[0].durationSec, 200)
+        XCTAssertNil(songs[0].artistId)
+
+        let recs = #"{"recommendations":[{"id":"b","title":"B","name":"ignored","artist":"Y","duration":0,"reason":"x"}],"source":"lastfm"}"#
+        let r = Radio.songs(Data(recs.utf8))
+        XCTAssertEqual(r.map(\.title), ["B"])
+        XCTAssertNil(r[0].durationSec)
+        XCTAssertEqual(Radio.songs(Data("nope".utf8)), [])
+    }
+
+    func testRefillOnlyWhenNativeMust() {
+        XCTAssertTrue(Radio.shouldRefill(enabled: true, upcoming: 1, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertTrue(Radio.shouldRefill(enabled: true, upcoming: 0, online: true, webCanRefill: false, lastAskedAgo: 20))
+        XCTAssertFalse(Radio.shouldRefill(enabled: false, upcoming: 0, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 2, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: false, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: true, webCanRefill: true, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: true, webCanRefill: false, lastAskedAgo: 5))
+    }
+
+    func testBrowseLists() throws {
+        let artists = #"{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"A","artist":[{"id":"1","name":"ABBA","albumCount":3}]},{"name":"B","artist":[{"id":"2","name":"Bjork"},{"name":"no id"}]}]}}}"#
+        XCTAssertEqual(try Subsonic.artistsIndex(data(artists)).map(\.name), ["ABBA", "Bjork"])
+
+        let genres = #"{"subsonic-response":{"status":"ok","genres":{"genre":[{"value":"Jazz","songCount":5,"albumCount":1},{"value":"Rock","songCount":50,"albumCount":4},{"value":"","songCount":9}]}}}"#
+        XCTAssertEqual(try Subsonic.genres(data(genres)).map(\.name), ["Rock", "Jazz"])
+
+        let byGenre = #"{"subsonic-response":{"status":"ok","songsByGenre":{"song":[{"id":"s","title":"T","artistId":"ar"}]}}}"#
+        XCTAssertEqual(try Subsonic.songsByGenre(data(byGenre)).first?.artistId, "ar")
+        let random = #"{"subsonic-response":{"status":"ok","randomSongs":{"song":[{"id":"r","title":"R"}]}}}"#
+        XCTAssertEqual(try Subsonic.randomSongs(data(random)).map(\.id), ["r"])
+
+        let albums = #"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al","name":"N","artist":"X","artistId":"ax"}]}}}"#
+        XCTAssertEqual(try Subsonic.albumList(data(albums)).first?.artistId, "ax")
+        XCTAssertThrowsError(try Subsonic.ok(data(#"{"subsonic-response":{"status":"failed","error":{"message":"nope"}}}"#)))
+    }
+
+    func testAIDJPlaylists() throws {
+        let list = #"{"data":{"playlists":[{"id":"p1","name":"Mine","navidromeId":"n1","songCount":2,"actualSongCount":3,"smartPlaylistCriteria":null,"isLikedSongs":false},{"id":"p2","name":"Liked","isLikedSongs":true},{"id":"p3","name":"Smart","smartPlaylistCriteria":{"a":1},"navidromeId":null}]}}"#
+        let p = try AIDJPlaylists.list(data(list))
+        XCTAssertEqual(p.map(\.id), ["p1", "p2", "p3"])
+        XCTAssertEqual(p.map(\.editable), [true, false, false])
+        XCTAssertEqual(p[0].songCount, 3)
+        XCTAssertEqual(p[0].navidromeId, "n1")
+        XCTAssertNil(p[2].navidromeId)
+
+        let one = #"{"data":{"id":"p1","songs":[{"songId":"a","songArtistTitle":"Daft Punk - One More Time - Live","duration":320,"albumId":"al","artistId":"ar","starred":true},{"songId":"b","songArtistTitle":"Untitled"},{"songArtistTitle":"x - y"}]}}"#
+        let songs = try AIDJPlaylists.songs(data(one))
+        XCTAssertEqual(songs.map(\.id), ["a", "b"])
+        XCTAssertEqual(songs[0].artist, "Daft Punk")
+        XCTAssertEqual(songs[0].title, "One More Time - Live")
+        XCTAssertEqual(songs[0].durationSec, 320)
+        XCTAssertTrue(songs[0].starred)
+        XCTAssertEqual(songs[1].artist, "")
+        XCTAssertEqual(songs[1].title, "Untitled")
+        XCTAssertEqual(AIDJPlaylists.splitArtistTitle("Unknown - Song").artist, "")
+    }
+
+    func testUnshuffleRestoresOrderAndKeepsNewSongsLast() {
+        let original = ["a", "b", "c", "d"]
+        let shuffled = ["c", "x", "a", "d"] // b played, x added while shuffled
+        XCTAssertEqual(QueueOrder.unshuffle(shuffled, id: { $0 }, original: original), ["a", "c", "d", "x"])
+        XCTAssertEqual(QueueOrder.unshuffle(["y", "x"], id: { $0 }, original: []), ["y", "x"])
+    }
+
+    func testSleepTimer() {
+        let now = Date(timeIntervalSince1970: 1000)
+        let t = SleepTimer.at(now.addingTimeInterval(14 * 60 + 10))
+        XCTAssertFalse(t.due(now: now))
+        XCTAssertTrue(t.due(now: now.addingTimeInterval(15 * 60)))
+        XCTAssertEqual(t.label(now: now), "Stops in 15 min")
+        XCTAssertEqual(SleepTimer.at(now.addingTimeInterval(20)).label(now: now), "Stops in 1 min")
+        XCTAssertFalse(SleepTimer.endOfSong("a").due(now: now))
+        XCTAssertEqual(SleepTimer.endOfSong("a").label(now: now), "Stops after this song")
+    }
 }

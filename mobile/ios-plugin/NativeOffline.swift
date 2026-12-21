@@ -27,6 +27,20 @@ struct NowInfo {
     var duration: Double = 0
     /// Starred, when known.
     var liked: Bool?
+    var shuffle = false
+    var repeatMode = "off"
+    var sleep: SleepTimer?
+    /// "FLAC · 1011 kbps · on this iPhone", measured from the stored file; nil while streaming.
+    var quality: String?
+}
+
+/// A page a native screen opens over whatever is showing (set up by the tab bar).
+enum LibraryPage {
+    case artist(LibraryArtist)
+    case album(LibraryAlbum)
+    /// Pick a playlist to add these songs to (or make a new one).
+    case addToPlaylist([LibrarySong])
+    case settings
 }
 
 /// A song in Up next.
@@ -34,6 +48,21 @@ struct QueuedSong: Equatable {
     let id: String
     let title: String
     let artist: String
+    /// next, queue, drip, ai, autoplay, radio; nil = the list you played.
+    var source: String?
+
+    /// How Up next names and colours it.
+    var origin: (label: String, color: Color)? {
+        switch source {
+        case "next": return ("Play next", .orange)
+        case "queue": return ("Queued by you", .blue)
+        case "drip": return ("AI DJ · drip", .pink)
+        case "ai": return ("AI DJ", .purple)
+        case "autoplay": return ("Autoplay", Color(UIColor.systemTeal))
+        case "radio": return ("Radio", .green)
+        default: return nil
+        }
+    }
 }
 
 /// An edit to what plays after the current song (positions count from the next song).
@@ -59,6 +88,8 @@ struct NativeSong {
     /// Stored cover, if any.
     var art: URL?
     var liked: Bool?
+    /// Where it came from (see QueuedSong.source).
+    var source: String?
 
     init(_ s: NativeTrackCache.StoredSong) {
         id = s.id; title = s.title; artist = s.artist; album = s.album; albumId = s.albumId
@@ -88,6 +119,22 @@ protocol OfflinePlayer: AnyObject {
     func offlineNowPlaying() -> NowInfo
     func offlineUpNext() -> [QueuedSong]
     func editQueue(_ edit: QueueEdit)
+    /// POST one of the app's own routes.
+    func apiPost(_ path: String, _ body: [String: Any]) async throws -> Data
+    /// Play a radio the server builds from this song/album/artist/playlist; the song count.
+    func startRadio(kind: String, id: String) async throws -> Int
+    var keepPlaying: Bool { get set }
+    var radioVariety: String { get set }
+    var refillBatch: Int { get set }
+    var sleepTimer: SleepTimer? { get set }
+    /// PUT or DELETE one of the app's own routes.
+    func apiSend(_ method: String, _ path: String, _ body: [String: Any]?) async throws -> Data
+    func setShuffle(_ on: Bool, original: [String]?)
+    func setRepeat(_ mode: String)
+    func dislike(_ songId: String, title: String, artist: String) async throws
+    /// Keep these songs on the phone.
+    func download(_ songs: [NativeSong])
+    func downloadsWaiting() -> Int
     /// Delete these stored songs from the phone.
     func offlineRemove(_ songIds: Set<String>)
     /// Ask the server for title, artist and cover of stored songs that have none; `done` on main.
@@ -211,6 +258,109 @@ final class NowModel: ObservableObject {
     /// Shows Now Playing (set by the tab bar, so one sheet serves every tab). Without it,
     /// the bar presents the sheet itself (offline screen shown on its own).
     var presenter: (() -> Void)?
+    /// Opens a page over whatever is on screen (set by the tab bar).
+    var opener: ((LibraryPage) -> Void)?
+
+    func open(_ page: LibraryPage) { opener?(page) }
+
+    /// Go to the playing song's artist.
+    func openArtist() {
+        guard let id = now.id else { return }
+        goTo(artist: true, song: details?.id == id ? details! : LibrarySong(id: id, title: now.title, artist: now.artist, album: now.album))
+    }
+
+    /// Go to the playing song's album.
+    func openAlbum() {
+        guard let id = now.id else { return }
+        goTo(artist: false, song: details?.id == id ? details! : LibrarySong(id: id, title: now.title, artist: now.artist, album: now.album))
+    }
+
+    /// A song's artist or album page. Songs that came without the ids (history,
+    /// stored songs) are looked up first.
+    func goTo(artist: Bool, song: LibrarySong) {
+        let show: (LibrarySong) -> Void = { [weak self] s in
+            if artist, let id = s.artistId {
+                self?.open(.artist(LibraryArtist(id: id, name: s.artist)))
+            } else if !artist, let id = s.albumId {
+                self?.open(.album(LibraryAlbum(id: id, name: s.album ?? "Album", artist: s.artist, songCount: nil,
+                                               year: s.year, artistId: s.artistId)))
+            } else {
+                self?.flash(artist ? "Artist not known" : "Album not known")
+            }
+        }
+        if (artist ? song.artistId : song.albumId) != nil { show(song); return }
+        Task { @MainActor in
+            if let p = player, let data = try? await p.libraryGet("getSong", ["id": song.id]),
+               let full = try? Subsonic.oneSong(data) {
+                detailsCache[song.id] = full
+                show(full)
+            } else {
+                flash("Can't reach the server")
+            }
+        }
+    }
+
+    /// A short line above the now-playing bar.
+    func flash(_ text: String, seconds: Double = 2) {
+        radioMessage = text
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if radioMessage == text { radioMessage = nil }
+        }
+    }
+
+    /// The playing song as a library song (for menus).
+    var nowSong: LibrarySong? {
+        guard let id = now.id else { return nil }
+        if let d = details, d.id == id { return d }
+        return LibrarySong(id: id, title: now.title, artist: now.artist, album: now.album)
+    }
+
+    // MARK: Shuffle, repeat, sleep, feedback, downloads
+
+    func toggleShuffle() {
+        player?.setShuffle(!now.shuffle, original: nil)
+        tick()
+        upNext = player?.offlineUpNext() ?? []
+    }
+
+    func cycleRepeat() {
+        let next = ["off": "all", "all": "one", "one": "off"][now.repeatMode] ?? "off"
+        player?.setRepeat(next)
+        tick()
+    }
+
+    /// Minutes, or 0 for the end of this song; nil turns it off.
+    func setSleep(minutes: Int?) {
+        guard let p = player else { return }
+        switch minutes {
+        case nil: p.sleepTimer = nil; flash("Sleep timer off")
+        case 0?: if let id = now.id { p.sleepTimer = .endOfSong(id); flash("Stops after this song") }
+        case let m?: p.sleepTimer = .at(Date().addingTimeInterval(Double(m) * 60)); flash("Stops in \(m) min")
+        }
+        tick()
+    }
+
+    func dislike(_ song: LibrarySong) {
+        guard let p = player else { return }
+        Task { @MainActor in
+            do {
+                try await p.dislike(song.id, title: song.title, artist: song.artist)
+                flash("Got it: the AI DJ won't pick \(song.title) again")
+                tick()
+                upNext = p.offlineUpNext()
+            } catch {
+                flash("Couldn't save that: \(error.localizedDescription)", seconds: 3)
+            }
+        }
+    }
+
+    func download(_ songs: [LibrarySong]) {
+        guard let p = player, !songs.isEmpty else { return }
+        let todo = songs.filter { !p.isStored($0.id) }
+        p.download(songs.map(NativeSong.init))
+        flash(todo.isEmpty ? "Already on this iPhone (kept)" : "Downloading \(todo.count) song\(todo.count == 1 ? "" : "s")", seconds: 3)
+    }
     private var timer: Timer?
 
     init(player: OfflinePlayer?) {
@@ -239,7 +389,7 @@ final class NowModel: ObservableObject {
     @Published var lyricsState: LyricsState = .none
     enum LyricsState { case none, loading, loaded, missing, offline }
 
-    private var detailsCache: [String: LibrarySong] = [:]
+    var detailsCache: [String: LibrarySong] = [:]
     private var lyricsTask: Task<Void, Never>?
 
     private func songChanged(_ id: String) {
@@ -292,6 +442,32 @@ final class NowModel: ObservableObject {
         presenter?()
     }
 
+    /// Top up Up next from the AI DJ when it runs low (when the web app can't).
+    var keepPlaying: Bool {
+        get { player?.keepPlaying ?? true }
+        set { player?.keepPlaying = newValue; objectWillChange.send() }
+    }
+
+    @Published var radioMessage: String?
+
+    func startRadio(kind: String, id: String, name: String) {
+        guard let p = player else { return }
+        radioMessage = "Starting \(name) radio…"
+        Task { @MainActor in
+            do {
+                let n = try await p.startRadio(kind: kind, id: id)
+                radioMessage = n == 0 ? "No songs found for \(name) radio" : "Playing \(name) radio · \(n) songs"
+                tick()
+            } catch {
+                radioMessage = "Radio failed: \(error.localizedDescription)"
+            }
+            if radioMessage != nil {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                radioMessage = nil
+            }
+        }
+    }
+
     /// Edit Up next; the list on screen follows at once.
     func edit(_ e: QueueEdit) {
         guard let p = player else { return }
@@ -339,6 +515,10 @@ struct NowBar: View {
     @ObservedObject var now: NowModel
 
     var body: some View {
+        if let msg = now.radioMessage {
+            Text(msg).font(.footnote).foregroundColor(.secondary)
+                .frame(maxWidth: .infinity).padding(.vertical, 6).background(.bar)
+        }
         if now.now.id != nil {
             VStack(spacing: 6) {
                 ProgressView(value: now.duration > 0 ? min(1, now.position / now.duration) : 0)
@@ -348,7 +528,9 @@ struct NowBar: View {
                             NowArt(url: now.now.art, image: now.now.image, size: 40)
                             VStack(alignment: .leading) {
                                 Text(now.now.title).font(.subheadline.bold()).lineLimit(1)
+                                // Tap the artist for their page; the rest opens Now Playing.
                                 Text(now.now.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                                    .highPriorityGesture(TapGesture().onEnded { now.openArtist() })
                             }
                             Spacer()
                         }
@@ -433,6 +615,12 @@ struct OfflineView: View {
                                     }
                                     Button { now.edit(.addToQueue([NativeSong(song)])) } label: {
                                         Label("Add to queue", systemImage: "text.append")
+                                    }
+                                    if model.online {
+                                        let ls = LibrarySong(id: song.id, title: song.title, artist: song.artist,
+                                                             album: song.album, albumId: song.albumId)
+                                        Button { now.goTo(artist: false, song: ls) } label: { Label("Go to album", systemImage: "square.stack") }
+                                        Button { now.goTo(artist: true, song: ls) } label: { Label("Go to artist", systemImage: "music.mic") }
                                     }
                                     Button(role: .destructive) { model.remove([song.id]) } label: {
                                         Label("Remove from iPhone", systemImage: "trash")

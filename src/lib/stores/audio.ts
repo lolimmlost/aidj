@@ -82,6 +82,8 @@ interface AudioState {
   aiDJEnabled: boolean;
   aiDJLastQueueTime: number;
   aiQueuedSongIds: Set<string>;
+  /** The AI DJ picks dripped in right after the current song (a subset of aiQueuedSongIds; not persisted). */
+  aiDripSongIds: Set<string>;
   aiDJIsLoading: boolean;
   aiDJError: string | null;
   // Track recently recommended songs for diversity
@@ -263,6 +265,7 @@ export const useAudioStore = create<AudioState>()(
     aiDJEnabled: false,
     aiDJLastQueueTime: 0,
     aiQueuedSongIds: new Set<string>(),
+    aiDripSongIds: new Set<string>(),
     aiDJIsLoading: false,
     aiDJError: null,
     aiDJRecentlyRecommended: [],
@@ -1249,6 +1252,9 @@ export const useAudioStore = create<AudioState>()(
           isPlaying: shouldStartPlayback ? true : freshState.isPlaying,
           aiDJLastQueueTime: now,
           aiQueuedSongIds: newQueuedIds,
+          ...(isDripTrigger
+            ? { aiDripSongIds: new Set([...freshState.aiDripSongIds, ...recommendations.map((r: { id: string }) => r.id)]) }
+            : {}),
           aiDJRecentlyRecommended: cleanedRecentlyRecommended,
           aiDJArtistBatchCounts: newArtistBatchCounts, // Phase 1.2: Track artist diversity
           aiDJArtistFatigueCooldowns: newFatigueCooldowns, // Phase 4.1: Track artist fatigue
@@ -2088,6 +2094,7 @@ export const useAudioStore = create<AudioState>()(
         state.radioVariety = 'medium';
         state.radioTargetMinutes = null;
         state.aiQueuedSongIds = new Set<string>();
+        state.aiDripSongIds = new Set<string>();
         state.autoplayIsLoading = false;
         state.autoplayTransitionActive = false;
         state.autoplayQueuedSongIds = new Set<string>();
