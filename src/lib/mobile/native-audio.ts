@@ -39,7 +39,15 @@ export interface NativeTrack {
   durationSec?: number;
   /** Starred in the library, so the lock-screen Like shows it (#617). Omitted when unknown. */
   liked?: boolean;
+  /**
+   * Where it came from, for native's Up next: you (`next` / `queue`), the AI DJ
+   * (`drip` right after the current song, `ai` at the end), `autoplay`, `radio`.
+   * Omitted for the list you played.
+   */
+  source?: NativeTrackSource;
 }
+
+export type NativeTrackSource = 'next' | 'queue' | 'drip' | 'ai' | 'autoplay' | 'radio';
 
 /** A Like / Unlike tapped on the lock screen, for the song that was playing then (#617). */
 export interface NativeRemoteLike {
@@ -63,7 +71,15 @@ export interface NativeSongRef {
 
 /** A queue edit made on a native screen (positions count from the song after the current one). */
 export interface NativeQueueCommand {
-  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump';
+  /**
+   * `ai`: songs native's AI DJ added at the end (kept as AI DJ picks, not yours).
+   * `shuffle`: turn shuffle `on` / off; with `original`, native already played the
+   * list shuffled and only says from which order. `repeat`: set `mode`.
+   */
+  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'shuffle' | 'repeat';
+  on?: boolean;
+  original?: string[];
+  mode?: 'off' | 'all' | 'one';
   songs?: NativeSongRef[];
   songId?: string;
   position?: number;
@@ -129,6 +145,10 @@ export interface NativeAudioPlugin {
     currentSongId: string | null;
     crossfadeSec: number;
     repeatMode: 'off' | 'all' | 'one';
+    /** Shuffle on (native's Now Playing shows it). */
+    shuffle?: boolean;
+    /** The AI DJ is on: native tops up a locked phone's queue only then. */
+    aiDJ?: boolean;
     /**
      * 'native': lock-screen Next/Back move through the queue natively (reported
      * as trackChanged 'skip' / 'previous'). 'js': send them to JS as remoteCommand
@@ -180,8 +200,9 @@ export interface NativeAudioPlugin {
       /**
        * 'error' = the previous track couldn't be played and was skipped.
        * 'skip' / 'previous' = lock-screen Next / Back (the user's choice).
+       * 'sleep' = the sleep timer stopped at the end of the song: native moved to the next one, paused.
        */
-      reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous';
+      reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous' | 'sleep';
     }) => void,
   ): Promise<PluginListenerHandle>;
 

@@ -98,7 +98,7 @@ const navidrome = vi.hoisted(() => ({
 vi.mock('@/lib/services/navidrome', () => navidrome);
 
 import {
-  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio, toNativeTrack, songsFromNative, applyQueueCommand,
+  useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio, toNativeTrack, songsFromNative, applyQueueCommand, trackSource,
   NATIVE_QUEUE_LENGTH, NATIVE_AI_DJ_MIN_AHEAD, NATIVE_PREVIOUS_LENGTH,
 } from '../useNativeAudioEngine';
 
@@ -145,17 +145,40 @@ beforeEach(() => {
 });
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
+describe('trackSource', () => {
+  it('says where a queued song came from, your picks first', () => {
+    const st = {
+      userQueuedSongIds: { n: 'next', e: 'end', now: 'now', both: 'next' },
+      aiQueuedSongIds: new Set(['d', 'a', 'both']),
+      aiDripSongIds: new Set(['d']),
+      autoplayQueuedSongIds: new Set(['p']),
+      isRadioSession: false,
+    };
+    expect(['n', 'e', 'd', 'a', 'p', 'both', 'now', 'x'].map((id) => trackSource(id, st)))
+      .toEqual(['next', 'queue', 'drip', 'ai', 'autoplay', 'next', undefined, undefined]);
+    expect(trackSource('x', { ...st, isRadioSession: true })).toBe('radio');
+    expect(trackSource('a', { ...st, isRadioSession: true })).toBe('ai');
+  });
+});
+
 describe('previousForNative', () => {
   const list = ['a', 'b', 'c'].map((id) => song(id));
-  it('lists the songs before the current one, nearest first, wrapping like previousSong', () => {
-    expect(previousForNative(list as never, 1, 4).map((x: { id: string }) => x.id)).toEqual(['a', 'c', 'b', 'a']);
+  it('lists the songs before the current one, nearest first, wrapping only on repeat-all', () => {
+    const ids = (xs: { id: string }[]) => xs.map((x) => x.id);
+    expect(ids(previousForNative(list as never, 1, 4, 'all'))).toEqual(['a', 'c', 'b', 'a']);
+    expect(ids(previousForNative(list as never, 2, 4))).toEqual(['b', 'a']);
+    // The first song has nothing before it: Back restarts it rather than jumping to the last song.
+    expect(previousForNative(list as never, 0, 4, 'off')).toEqual([]);
+    expect(previousForNative(list as never, 0, 4, 'one')).toEqual([]);
   });
   it('is empty for a single song or no current song', () => {
     expect(previousForNative([song('a')] as never, 0)).toEqual([]);
     expect(previousForNative(list as never, -1)).toEqual([]);
   });
   it('caps at NATIVE_PREVIOUS_LENGTH', () => {
-    expect(previousForNative(list as never, 0)).toHaveLength(NATIVE_PREVIOUS_LENGTH);
+    expect(previousForNative(list as never, 0, undefined, 'all')).toHaveLength(NATIVE_PREVIOUS_LENGTH);
+    const long = Array.from({ length: NATIVE_PREVIOUS_LENGTH + 5 }, (_, i) => song(`s${i}`));
+    expect(previousForNative(long as never, NATIVE_PREVIOUS_LENGTH + 4)).toHaveLength(NATIVE_PREVIOUS_LENGTH);
   });
 });
 
@@ -465,7 +488,7 @@ describe('useNativeAudioEngine', () => {
     const playSong = vi.fn((id: string, list: never[]) => {
       store.set({ playlist: list, currentSongIndex: (list as { id: string }[]).findIndex((x) => x.id === id), isPlaying: true });
     });
-    store.set({ playSong } as never);
+    store.set({ playSong, isShuffled: true, originalQueue: [{ id: 'old' }] } as never);
     setup();
     await flush();
     native.calls.length = 0;
@@ -478,6 +501,28 @@ describe('useNativeAudioEngine', () => {
     expect(store.get().currentSongIndex).toBe(1);
     expect(store.get().isPlaying).toBe(true);
     expect(native.calls.filter((c) => c.name === 'play' || c.name === 'crossfadeTo')).toEqual([]);
+    // Native plays the list in the order it sent: shuffle off, the old order forgotten.
+    expect(store.get()).toMatchObject({ isShuffled: false, originalQueue: [] });
+  });
+
+  it('stays paused on the next song when the sleep timer stops at the end of a song', async () => {
+    setup();
+    await flush();
+    act(() => store.set({ isPlaying: true }));
+    native.calls.length = 0;
+    act(() => native.emit('remoteCommand', { command: 'pause' }));
+    act(() => native.emit('trackChanged', { songId: 'b', previousSongId: 'a', previousPositionSec: 200, previousDurationSec: 200, reason: 'sleep' }));
+    await flush();
+    expect(store.get().currentSongIndex).toBe(1);
+    expect(store.get().isPlaying).toBe(false);
+    expect(native.calls.filter((c) => c.name === 'play' || c.name === 'resume')).toEqual([]);
+  });
+
+  it('tells native whether the AI DJ is on', async () => {
+    store.set({ aiDJEnabled: true, currentSongIndex: 0 });
+    setup();
+    await flush();
+    expect(lastQueue()).toMatchObject({ aiDJ: true });
   });
 
   describe('queue edits from native screens', () => {
@@ -513,6 +558,41 @@ describe('useNativeAudioEngine', () => {
       expect(st.clearQueue).toHaveBeenCalled();
     });
 
+    it('keeps songs from native\'s AI DJ as AI DJ picks, once', () => {
+      const st = withQueue();
+      store.set({ aiQueuedSongIds: new Set<string>(['old']) } as never);
+      applyQueueCommand({ op: 'ai', songs: [{ id: 'd', title: 'D', artist: '' }, { id: 'z', title: 'Z', artist: '' }] });
+      expect(store.get().playlist.map((x: { id: string }) => x.id)).toEqual(['a', 'b', 'c', 'd', 'z']);
+      expect([...((store.get() as unknown as { aiQueuedSongIds: Set<string> }).aiQueuedSongIds)]).toEqual(['old', 'z']);
+      expect(st.addToQueueEnd).not.toHaveBeenCalled();
+    });
+
+    it('follows shuffle and repeat from native Now Playing', () => {
+      withQueue();
+      const toggleShuffle = vi.fn();
+      store.set({ isShuffled: false, toggleShuffle } as never);
+      applyQueueCommand({ op: 'shuffle', on: true });
+      expect(toggleShuffle).toHaveBeenCalledTimes(1);
+      store.set({ isShuffled: true } as never);
+      applyQueueCommand({ op: 'shuffle', on: true }); // already on
+      expect(toggleShuffle).toHaveBeenCalledTimes(1);
+      applyQueueCommand({ op: 'shuffle', on: false });
+      expect(toggleShuffle).toHaveBeenCalledTimes(2);
+
+      // Played already shuffled: keep the order, remember the original one.
+      store.set({ isShuffled: false } as never);
+      applyQueueCommand({ op: 'shuffle', on: true, original: ['d', 'c', 'nope', 'a'] });
+      const s = store.get() as unknown as { isShuffled: boolean; originalQueue: { id: string }[] };
+      expect(s.isShuffled).toBe(true);
+      expect(s.originalQueue.map((x) => x.id)).toEqual(['d', 'c', 'a']);
+      expect(toggleShuffle).toHaveBeenCalledTimes(2);
+
+      applyQueueCommand({ op: 'repeat', mode: 'one' });
+      expect(store.get().repeatMode).toBe('one');
+      applyQueueCommand({ op: 'repeat', mode: 'bogus' as never });
+      expect(store.get().repeatMode).toBe('one');
+    });
+
     it('jumps to a queued song through the store', () => {
       withQueue();
       applyQueueCommand({ op: 'jump', songId: 'd', position: 1 });
@@ -528,7 +608,7 @@ describe('useNativeAudioEngine', () => {
       await flush();
       const q = lastQueue();
       expect(q.previous.map((t) => t.id)).toEqual(previousForNative(store.get().playlist as never, 2).map((x: { id: string }) => x.id));
-      expect(q.previous.slice(0, 3).map((t) => t.id)).toEqual(['b', 'a', 'c']);
+      expect(q.previous.map((t) => t.id)).toEqual(['b', 'a']); // repeat off: no wrap to the end
       expect(q.remoteSkips).toBe('js'); // nothing loaded in native yet
       act(() => store.set({ isPlaying: true }));
       expect(lastQueue().remoteSkips).toBe('native');

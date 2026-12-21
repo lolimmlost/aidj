@@ -18,10 +18,14 @@ public struct LibrarySong: Equatable, Identifiable, Codable {
     /// File type, e.g. "flac", "mp3".
     public var suffix: String?
     public var bitRate: Int?
+    /// For "go to artist".
+    public var artistId: String?
 
     public init(id: String, title: String, artist: String = "", album: String? = nil, albumId: String? = nil,
                 durationSec: Double? = nil, starred: Bool = false, track: Int? = nil, year: Int? = nil,
-                genre: String? = nil, playCount: Int? = nil, suffix: String? = nil, bitRate: Int? = nil) {
+                genre: String? = nil, playCount: Int? = nil, suffix: String? = nil, bitRate: Int? = nil,
+                artistId: String? = nil) {
+        self.artistId = artistId
         self.id = id
         self.title = title
         self.artist = artist
@@ -55,6 +59,16 @@ public struct LibraryAlbum: Equatable, Identifiable {
     public let artist: String
     public let songCount: Int?
     public let year: Int?
+    /// For the album page's link to its artist.
+    public var artistId: String? = nil
+}
+
+/// A genre, from getGenres.
+public struct LibraryGenre: Equatable, Identifiable {
+    public var id: String { name }
+    public let name: String
+    public let songCount: Int
+    public let albumCount: Int
 }
 
 public struct LibraryPlaylist: Equatable, Identifiable {
@@ -68,6 +82,10 @@ public struct LibraryArtist: Equatable, Identifiable {
     public let id: String
     public let name: String
     public let albumCount: Int?
+
+    public init(id: String, name: String, albumCount: Int? = nil) {
+        self.id = id; self.name = name; self.albumCount = albumCount
+    }
 }
 
 public struct SearchResults: Equatable {
@@ -108,7 +126,8 @@ public enum Subsonic {
                            durationSec: num(o["duration"]), starred: o["starred"] != nil,
                            track: num(o["track"]).map { Int($0) }, year: num(o["year"]).map { Int($0) },
                            genre: o["genre"] as? String, playCount: num(o["playCount"]).map { Int($0) },
-                           suffix: o["suffix"] as? String, bitRate: num(o["bitRate"]).map { Int($0) })
+                           suffix: o["suffix"] as? String, bitRate: num(o["bitRate"]).map { Int($0) },
+                           artistId: str(o["artistId"]))
     }
 
     public static func songs(_ any: Any?) -> [LibrarySong] {
@@ -119,7 +138,7 @@ public enum Subsonic {
         guard let id = str(o["id"]) else { return nil }
         return LibraryAlbum(id: id, name: o["name"] as? String ?? o["title"] as? String ?? "Unknown album",
                             artist: o["artist"] as? String ?? "", songCount: num(o["songCount"]).map { Int($0) },
-                            year: num(o["year"]).map { Int($0) })
+                            year: num(o["year"]).map { Int($0) }, artistId: str(o["artistId"]))
     }
 
     static func albums(_ any: Any?) -> [LibraryAlbum] {
@@ -162,6 +181,40 @@ public enum Subsonic {
         albums((try body(data)["artist"] as? [String: Any])?["album"])
     }
 
+    /// getArtists: every artist, A to Z (the server's index, flattened).
+    public static func artistsIndex(_ data: Data) throws -> [LibraryArtist] {
+        let index = (try body(data)["artists"] as? [String: Any])?["index"] as? [[String: Any]] ?? []
+        return index.flatMap { ($0["artist"] as? [[String: Any]] ?? []).compactMap(artist) }
+    }
+
+    /// getGenres, most songs first.
+    public static func genres(_ data: Data) throws -> [LibraryGenre] {
+        let list = (try body(data)["genres"] as? [String: Any])?["genre"] as? [[String: Any]] ?? []
+        return list.compactMap { o -> LibraryGenre? in
+            guard let name = o["value"] as? String, !name.isEmpty else { return nil }
+            return LibraryGenre(name: name, songCount: num(o["songCount"]).map { Int($0) } ?? 0,
+                                albumCount: num(o["albumCount"]).map { Int($0) } ?? 0)
+        }.sorted { ($0.songCount, $1.name) > ($1.songCount, $0.name) }
+    }
+
+    /// getSongsByGenre.
+    public static func songsByGenre(_ data: Data) throws -> [LibrarySong] {
+        songs((try body(data)["songsByGenre"] as? [String: Any])?["song"])
+    }
+
+    /// getRandomSongs.
+    public static func randomSongs(_ data: Data) throws -> [LibrarySong] {
+        songs((try body(data)["randomSongs"] as? [String: Any])?["song"])
+    }
+
+    /// The server's answer to a write (createPlaylist, star, …): throws its error.
+    public static func ok(_ data: Data) throws { _ = try body(data) }
+
+    static func artist(_ o: [String: Any]) -> LibraryArtist? {
+        guard let id = str(o["id"]), let name = o["name"] as? String else { return nil }
+        return LibraryArtist(id: id, name: name, albumCount: num(o["albumCount"]).map { Int($0) })
+    }
+
     /// getSong: one song with everything the server knows.
     public static func oneSong(_ data: Data) throws -> LibrarySong? {
         (try body(data)["song"] as? [String: Any]).flatMap(song)
@@ -170,20 +223,17 @@ public enum Subsonic {
     /// search3.
     public static func search(_ data: Data) throws -> SearchResults {
         let r = try body(data)["searchResult3"] as? [String: Any] ?? [:]
-        let artists = (r["artist"] as? [[String: Any]] ?? []).compactMap { o -> LibraryArtist? in
-            guard let id = str(o["id"]), let name = o["name"] as? String else { return nil }
-            return LibraryArtist(id: id, name: name, albumCount: num(o["albumCount"]).map { Int($0) })
-        }
+        let artists = (r["artist"] as? [[String: Any]] ?? []).compactMap(artist)
         return SearchResults(artists: artists, albums: albums(r["album"]), songs: songs(r["song"]))
     }
 
-    private static func str(_ v: Any?) -> String? {
+    static func str(_ v: Any?) -> String? {
         if let s = v as? String, !s.isEmpty { return s }
         if let n = v as? NSNumber { return n.stringValue }
         return nil
     }
 
-    private static func num(_ v: Any?) -> Double? {
+    static func num(_ v: Any?) -> Double? {
         if let n = v as? NSNumber { return n.doubleValue }
         if let s = v as? String { return Double(s) }
         return nil
@@ -352,5 +402,129 @@ public final class Outbox {
     private func save() {
         guard let file else { return }
         try? JSONEncoder().encode(items).write(to: file, options: .atomic)
+    }
+}
+
+// MARK: - Radio and AI DJ
+
+/// AIDJ's own song lists: /api/radio/seeded answers `{data: {songs: […]}}`,
+/// /api/ai-dj/recommendations answers `{recommendations: […]}`. Songs use the web
+/// app's shape (`name` or `title`, `duration` in seconds).
+public enum Radio {
+    public static func songs(_ data: Data) -> [LibrarySong] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let list = (root["data"] as? [String: Any])?["songs"] as? [[String: Any]]
+            ?? root["recommendations"] as? [[String: Any]] ?? []
+        return list.compactMap { o in
+            guard let id = o["id"] as? String, !id.isEmpty else { return nil }
+            let title = (o["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (o["name"] as? String) ?? ""
+            let dur = (o["duration"] as? NSNumber)?.doubleValue
+            return LibrarySong(id: id, title: title, artist: o["artist"] as? String ?? "",
+                               album: o["album"] as? String, albumId: o["albumId"] as? String,
+                               durationSec: dur.flatMap { $0 > 0 ? $0 : nil },
+                               genre: o["genre"] as? String, artistId: o["artistId"] as? String)
+        }
+    }
+
+    /// Whether native should top up the queue itself: keep playing is on, the queue
+    /// is down to its last song, and the web app can't do it (absent, or paused in
+    /// the background).
+    public static func shouldRefill(enabled: Bool, upcoming: Int, online: Bool, webCanRefill: Bool,
+                                    lastAskedAgo: Double?) -> Bool {
+        guard enabled, online, !webCanRefill, upcoming <= 1 else { return false }
+        return (lastAskedAgo ?? .infinity) >= 15
+    }
+}
+
+// MARK: - AIDJ playlists
+
+/// A playlist as AIDJ keeps it (/api/playlists): AIDJ's own id, and the Navidrome
+/// copy's id once it is mirrored. Edits go through AIDJ, which mirrors them.
+public struct EditablePlaylist: Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let songCount: Int
+    public let navidromeId: String?
+    /// Liked songs and smart playlists are filled by AIDJ itself: not edited by hand.
+    public let editable: Bool
+}
+
+public enum AIDJPlaylists {
+    /// GET /api/playlists: `{data: {playlists: […]}}`.
+    public static func list(_ data: Data) throws -> [EditablePlaylist] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SubsonicError.notJSON }
+        let list = (root["data"] as? [String: Any])?["playlists"] as? [[String: Any]] ?? []
+        return list.compactMap { o in
+            guard let id = Subsonic.str(o["id"]) else { return nil }
+            let smart = o["smartPlaylistCriteria"].map { !($0 is NSNull) } ?? false
+            let liked = (o["isLikedSongs"] as? Bool) ?? ((o["isLikedSongs"] as? NSNumber)?.intValue ?? 0 != 0)
+            let count = Subsonic.num(o["actualSongCount"]) ?? Subsonic.num(o["songCount"]) ?? 0
+            return EditablePlaylist(id: id, name: o["name"] as? String ?? "Playlist", songCount: Int(count),
+                                navidromeId: Subsonic.str(o["navidromeId"]), editable: !smart && !liked)
+        }
+    }
+
+    /// GET /api/playlists/<id>: its songs in AIDJ's order. Titles come from the saved
+    /// "Artist - Title" (split like the web app's parseArtistTitle, at the first " - ").
+    public static func songs(_ data: Data) throws -> [LibrarySong] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SubsonicError.notJSON }
+        let list = (root["data"] as? [String: Any])?["songs"] as? [[String: Any]] ?? []
+        return list.compactMap { o in
+            guard let id = Subsonic.str(o["songId"]) else { return nil }
+            let (artist, title) = splitArtistTitle(o["songArtistTitle"] as? String ?? "")
+            return LibrarySong(id: id, title: title.isEmpty ? "Unknown song" : title, artist: artist,
+                               album: o["album"] as? String, albumId: Subsonic.str(o["albumId"]),
+                               durationSec: Subsonic.num(o["duration"]).flatMap { $0 > 0 ? $0 : nil },
+                               starred: (o["starred"] as? Bool) ?? false, artistId: Subsonic.str(o["artistId"]))
+        }
+    }
+
+    public static func splitArtistTitle(_ s: String) -> (artist: String, title: String) {
+        let raw = s.trimmingCharacters(in: .whitespaces)
+        guard let r = raw.range(of: " - ") else { return ("", raw) }
+        let artist = raw[..<r.lowerBound].trimmingCharacters(in: .whitespaces)
+        let title = raw[r.upperBound...].trimmingCharacters(in: .whitespaces)
+        if artist.lowercased() == "unknown" || artist.lowercased() == "unknown artist" { return ("", title) }
+        return (artist, title)
+    }
+}
+
+// MARK: - Shuffle
+
+public enum QueueOrder {
+    /// Turning shuffle off: what is still to come goes back in the order it had
+    /// (`original`, ids), songs added since keep their place at the end.
+    public static func unshuffle<T>(_ items: [T], id: (T) -> String, original: [String]) -> [T] {
+        var rank: [String: Int] = [:]
+        for (i, o) in original.enumerated() where rank[o] == nil { rank[o] = i }
+        return items.enumerated().sorted { a, b in
+            let ra = rank[id(a.element)] ?? Int.max, rb = rank[id(b.element)] ?? Int.max
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map(\.element)
+    }
+}
+
+// MARK: - Sleep timer
+
+public enum SleepTimer: Equatable {
+    /// Pause at this time.
+    case at(Date)
+    /// Pause when this song ends.
+    case endOfSong(String)
+
+    /// Whether it is time to pause, `now`, playing `songId`.
+    public func due(now: Date) -> Bool {
+        if case .at(let d) = self { return now >= d }
+        return false
+    }
+
+    /// "Stops in 14 min" / "Stops after this song".
+    public func label(now: Date) -> String {
+        switch self {
+        case .at(let d):
+            let m = Int((d.timeIntervalSince(now) / 60).rounded(.up))
+            return m <= 1 ? "Stops in 1 min" : "Stops in \(m) min"
+        case .endOfSong: return "Stops after this song"
+        }
     }
 }

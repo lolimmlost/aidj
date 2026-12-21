@@ -1,5 +1,6 @@
 import UIKit
 import SwiftUI
+import AVKit
 
 /**
  * N1, the native app shell: native tabs, with the web app as one of them, so
@@ -65,6 +66,17 @@ final class RootTabController: UITabBarController {
         viewControllers = [library, device]
         delegate = self
         nowModel.presenter = { [weak self] in self?.presentNowPlaying() }
+        nowModel.opener = { [weak self] in self?.presentPage($0) }
+    }
+
+    /// An artist, album, playlist picker or settings as a sheet over whatever is
+    /// showing (Now Playing included).
+    private func presentPage(_ page: LibraryPage) {
+        var top: UIViewController = self
+        while let p = top.presentedViewController { top = p }
+        let host = UIHostingController(rootView: PageSheet(page: page, model: libraryModel))
+        host.rootView.close = { [weak host] in host?.dismiss(animated: true) }
+        top.present(host, animated: true)
     }
 
     /// One Now Playing sheet for every tab (each tab's bar asks the model, the model asks here).
@@ -159,7 +171,24 @@ struct NowPlayingSheet: View {
                     Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 60))
                 }
                 Button { model.player?.offlineNext() } label: { Image(systemName: "forward.fill").font(.title) }
-                Color.clear.frame(width: 24, height: 24) // balances the heart
+                moreMenu
+            }
+            HStack(spacing: 34) {
+                Button { model.toggleShuffle() } label: {
+                    Image(systemName: "shuffle").foregroundColor(model.now.shuffle ? .accentColor : .secondary)
+                }
+                .accessibilityLabel(model.now.shuffle ? "Shuffle on" : "Shuffle off")
+                Button { model.cycleRepeat() } label: {
+                    Image(systemName: model.now.repeatMode == "one" ? "repeat.1" : "repeat")
+                        .foregroundColor(model.now.repeatMode == "off" ? .secondary : .accentColor)
+                }
+                .accessibilityLabel("Repeat \(model.now.repeatMode)")
+                sleepMenu
+                RoutePicker().frame(width: 28, height: 28)
+            }
+            .font(.title3)
+            if let sleep = model.now.sleep {
+                Text(sleep.label(now: Date())).font(.caption).foregroundColor(.secondary)
             }
             Picker("", selection: $pane) {
                 ForEach(Pane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -174,19 +203,54 @@ struct NowPlayingSheet: View {
         }
     }
 
+    private var sleepMenu: some View {
+        Menu {
+            if model.now.sleep != nil { Button("Turn off") { model.setSleep(minutes: nil) } }
+            Button("End of this song") { model.setSleep(minutes: 0) }
+            ForEach([15, 30, 45, 60, 90], id: \.self) { m in Button("\(m) minutes") { model.setSleep(minutes: m) } }
+        } label: {
+            Image(systemName: "moon.zzz").foregroundColor(model.now.sleep == nil ? .secondary : .accentColor)
+        }
+        .accessibilityLabel("Sleep timer")
+    }
+
+    /// Everything else for the playing song.
+    private var moreMenu: some View {
+        Menu {
+            if let song = model.nowSong {
+                Button { model.open(.addToPlaylist([song])) } label: { Label("Add to playlist…", systemImage: "text.badge.plus") }
+                Button { model.openAlbum() } label: { Label("Go to album", systemImage: "square.stack") }
+                Button { model.openArtist() } label: { Label("Go to artist", systemImage: "music.mic") }
+                Button { model.startRadio(kind: "song", id: song.id, name: song.title) } label: {
+                    Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                }
+                Button { model.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
+                Button(role: .destructive) { model.dislike(song) } label: { Label("Not for me", systemImage: "hand.thumbsdown") }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.title2)
+        }
+        .frame(width: 24, height: 24)
+        .accessibilityLabel("More")
+    }
+
     private func titleBlock(center: Bool) -> some View {
         VStack(alignment: center ? .center : .leading, spacing: 4) {
             Text(model.now.title).font(center ? .title3.bold() : .headline).lineLimit(2)
                 .multilineTextAlignment(center ? .center : .leading)
-            Text(subtitle).foregroundColor(.secondary).lineLimit(1).font(center ? .body : .subheadline)
+            HStack(spacing: 0) {
+                Button { model.openArtist() } label: { Text(model.now.artist).lineLimit(1) }
+                    .buttonStyle(.plain).foregroundColor(.accentColor)
+                if let album = model.now.album, !album.isEmpty {
+                    Text(" · ").foregroundColor(.secondary)
+                    Button { model.openAlbum() } label: { Text(album).lineLimit(1) }
+                        .buttonStyle(.plain).foregroundColor(.secondary)
+                }
+                if let y = model.details?.year { Text(" · \(String(y))").foregroundColor(.secondary).lineLimit(1) }
+            }
+            .font(center ? .body : .subheadline)
         }
         .padding(.horizontal, center ? 16 : 0)
-    }
-
-    /// Artist · Album · Year (year once the server answered).
-    private var subtitle: String {
-        [model.now.artist, model.now.album ?? "", model.details?.year.map(String.init) ?? ""]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private var scrubber: some View {
@@ -205,6 +269,10 @@ struct NowPlayingSheet: View {
                 Text("-" + clock(max(0, model.duration - (scrubbing ?? model.position))))
             }
             .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+            // What is actually playing: the stored file's real rate, or the server's file while streaming.
+            if let q = model.now.quality ?? model.details.flatMap({ d in d.id == model.now.id ? d.format.map { "\($0) · streaming" } : nil }) {
+                Text(q).font(.caption2.monospacedDigit()).foregroundColor(.secondary)
+            }
         }
         .padding(.horizontal, 24)
     }
@@ -218,8 +286,13 @@ struct NowPlayingSheet: View {
                 Text(model.upNext.isEmpty ? "Nothing queued" : "\(model.upNext.count) songs")
                     .font(.caption).foregroundColor(.secondary)
                 Spacer()
+                Toggle(isOn: Binding(get: { model.keepPlaying }, set: { model.keepPlaying = $0 })) {
+                    Image(systemName: "infinity")
+                }
+                .toggleStyle(.button)
+                .accessibilityLabel("Keep playing")
                 if !model.upNext.isEmpty {
-                    Button("Clear", role: .destructive) { model.edit(.clear) }
+                    Button("Clear", role: .destructive) { model.edit(.clear) }.padding(.leading, 12)
                     Button(editingQueue ? "Done" : "Edit") { editingQueue.toggle() }.padding(.leading, 12)
                 }
             }
@@ -228,9 +301,20 @@ struct NowPlayingSheet: View {
             List {
                 ForEach(Array(model.upNext.enumerated()), id: \.offset) { i, t in
                     Button { model.edit(.jump(to: i)) } label: {
-                        VStack(alignment: .leading) {
-                            Text(t.title).lineLimit(1)
-                            Text(t.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        HStack(spacing: 10) {
+                            // Where it came from: a coloured edge, and its name under the title.
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(t.origin?.color ?? Color.secondary.opacity(0.25))
+                                .frame(width: 4)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(t.title).lineLimit(1)
+                                HStack(spacing: 6) {
+                                    if let o = t.origin {
+                                        Text(o.label).font(.caption2.weight(.semibold)).foregroundColor(o.color)
+                                    }
+                                    Text(t.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                                }
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -265,10 +349,17 @@ struct NowPlayingSheet: View {
         ]
         return List {
             ForEach(rows.filter { !($0.1 ?? "").isEmpty }, id: \.0) { row in
+                let link = row.0 == "Artist" || row.0 == "Album"
                 HStack(alignment: .top) {
                     Text(row.0).foregroundColor(.secondary)
                     Spacer()
                     Text(row.1 ?? "").multilineTextAlignment(.trailing)
+                        .foregroundColor(link ? .accentColor : .primary)
+                    if link { Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary) }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if row.0 == "Artist" { model.openArtist() } else if row.0 == "Album" { model.openAlbum() }
                 }
                 .textSelection(.enabled)
             }
@@ -361,4 +452,18 @@ struct NowArt: View {
             loaded = url.flatMap { UIImage(contentsOfFile: $0.path) }
         }
     }
+}
+
+/// The system's AirPlay / Bluetooth output picker.
+@available(iOS 15.0, *)
+struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.prioritizesVideoDevices = false
+        v.tintColor = .secondaryLabel
+        v.activeTintColor = .tintColor
+        return v
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }

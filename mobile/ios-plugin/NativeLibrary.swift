@@ -15,6 +15,8 @@ import UIKit
 final class LibraryModel: ObservableObject {
     @Published var liked: [LibrarySong] = []
     @Published var playlists: [LibraryPlaylist] = []
+    /// AIDJ's own playlists (the ones you can edit), when the server answers.
+    @Published var editable: [EditablePlaylist] = []
     @Published var recent: [LibraryAlbum] = []
     /// Newest plays from AIDJ's listening history.
     @Published var recentPlays: [HistoryEntry] = []
@@ -56,6 +58,7 @@ final class LibraryModel: ObservableObject {
             playlists = try Subsonic.playlists(pld)
             recent = try Subsonic.albumList(rd)
             loadedOnce = true
+            await loadEditable()
             // History is AIDJ's own (not Navidrome): a failure here doesn't hide the rest.
             if let h = try? await historyPage(before: nil, limit: 20) { recentPlays = h.entries }
         } catch {
@@ -83,9 +86,11 @@ final class LibraryModel: ObservableObject {
         nowModel.tick()
     }
 
+    /// Play the list shuffled, with shuffle on (turning it off goes back to the list's order).
     func shuffle(_ list: [LibrarySong]) {
         guard !list.isEmpty else { return }
         player?.nativePlay(list.shuffled().map(NativeSong.init), from: 0)
+        player?.setShuffle(true, original: list.map(\.id))
         nowModel.tick()
     }
 
@@ -133,6 +138,108 @@ final class LibraryModel: ObservableObject {
         return try History.parse(try await p.apiGet("api/listening-history/full", params))
     }
 
+    // MARK: Playlists (AIDJ's API: it mirrors every edit to Navidrome)
+
+    /// One row per playlist: AIDJ's (editable unless liked/smart), then Navidrome-only ones.
+    var playlistEntries: [PlaylistEntry] {
+        guard !editable.isEmpty else {
+            return playlists.map { PlaylistEntry(id: $0.id, name: $0.name, songCount: $0.songCount, navidromeId: $0.id, aidjId: nil, editable: false) }
+        }
+        let mirrored = Set(editable.compactMap(\.navidromeId))
+        return editable.map { PlaylistEntry(id: "a:" + $0.id, name: $0.name, songCount: $0.songCount, navidromeId: $0.navidromeId, aidjId: $0.id, editable: $0.editable) }
+            + playlists.filter { !mirrored.contains($0.id) }
+                .map { PlaylistEntry(id: $0.id, name: $0.name, songCount: $0.songCount, navidromeId: $0.id, aidjId: nil, editable: false) }
+    }
+
+    func loadEditable() async {
+        guard let p = player, let data = try? await p.apiGet("api/playlists", [:]),
+              let list = try? AIDJPlaylists.list(data) else { return }
+        editable = list
+    }
+
+    /// A playlist's songs: AIDJ's order when it has the playlist, else Navidrome's.
+    func playlistSongs(_ e: PlaylistEntry) async throws -> [LibrarySong] {
+        guard let p = player else { return [] }
+        if let a = e.aidjId {
+            let songs = try AIDJPlaylists.songs(try await p.apiGet("api/playlists/\(a)", [:]))
+            if !songs.isEmpty || e.navidromeId == nil { return songs }
+        }
+        guard let n = e.navidromeId else { return [] }
+        return try await self.songs("getPlaylist", id: n, parse: Subsonic.playlistSongs)
+    }
+
+    /// Make a playlist; its AIDJ id.
+    func createPlaylist(_ name: String) async throws -> String {
+        guard let p = player else { throw SubsonicError.failed("no player") }
+        let data = try await p.apiPost("api/playlists", ["name": name])
+        guard let o = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let id = (o["data"] as? [String: Any])?["id"] as? String else { throw SubsonicError.notJSON }
+        return id
+    }
+
+    func addToPlaylist(_ id: String, _ songs: [LibrarySong]) async throws {
+        guard let p = player, !songs.isEmpty else { return }
+        let list = songs.map { ["songId": $0.id, "artistName": $0.artist.isEmpty ? "Unknown" : $0.artist, "songTitle": $0.title] }
+        _ = try await p.apiPost("api/playlists/\(id)/songs", ["songs": list])
+    }
+
+    func removeFromPlaylist(_ id: String, songId: String) async throws {
+        guard let p = player else { return }
+        let sid = songId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? songId
+        _ = try await p.apiSend("DELETE", "api/playlists/\(id)/songs/\(sid)", nil)
+    }
+
+    func reorderPlaylist(_ id: String, songIds: [String]) async throws {
+        guard let p = player else { return }
+        _ = try await p.apiSend("PUT", "api/playlists/\(id)/reorder", ["songIds": songIds])
+    }
+
+    func deletePlaylist(_ id: String) async throws {
+        guard let p = player else { return }
+        _ = try await p.apiSend("DELETE", "api/playlists/\(id)", nil)
+        await load()
+    }
+
+    // MARK: Browse
+
+    private var artistsCache: [LibraryArtist]?
+
+    func allArtists() async throws -> [LibraryArtist] {
+        if let artistsCache { return artistsCache }
+        guard let p = player else { return [] }
+        let a = try Subsonic.artistsIndex(try await p.libraryGet("getArtists", [:]))
+        artistsCache = a
+        return a
+    }
+
+    /// getAlbumList2: `type` newest / frequent / recent / random / alphabeticalByName / byGenre.
+    func albumPage(type: String, genre: String?, offset: Int, size: Int = 50) async throws -> [LibraryAlbum] {
+        guard let p = player else { return [] }
+        var params = ["type": type, "size": String(size), "offset": String(offset)]
+        if let genre { params["genre"] = genre }
+        return try Subsonic.albumList(try await p.libraryGet("getAlbumList2", params))
+    }
+
+    func genres() async throws -> [LibraryGenre] {
+        guard let p = player else { return [] }
+        return try Subsonic.genres(try await p.libraryGet("getGenres", [:]))
+    }
+
+    func shuffleGenre(_ genre: String) async {
+        guard let p = player,
+              let songs = try? Subsonic.songsByGenre(try await p.libraryGet("getSongsByGenre", ["genre": genre, "count": "200"])),
+              !songs.isEmpty else { return nowModel.flash("No songs found for \(genre)") }
+        shuffle(songs)
+    }
+
+    /// A random 100 from the whole library.
+    func shuffleLibrary() async {
+        guard let p = player,
+              let songs = try? Subsonic.randomSongs(try await p.libraryGet("getRandomSongs", ["size": "100"])),
+              !songs.isEmpty else { return nowModel.flash("Couldn't load songs") }
+        play(songs, from: 0)
+    }
+
     func albums(ofArtist id: String) async throws -> [LibraryAlbum] {
         guard let p = player else { return [] }
         return try Subsonic.artistAlbums(try await p.libraryGet("getArtist", ["id": id]))
@@ -161,6 +268,12 @@ struct LibraryView: View {
                 NowBar(now: model.nowModel)
             }
             .navigationTitle("Library")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { model.nowModel.open(.settings) } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Settings")
+                }
+            }
         }
         .navigationViewStyle(.stack)
         .onAppear { model.loadIfNeeded() }
@@ -188,12 +301,31 @@ struct LibraryView: View {
                 NavigationLink { HistoryView(model: model) } label: { Label("All history", systemImage: "clock") }
             }
         }
+        Section("Browse") {
+            NavigationLink { AllArtistsView(model: model) } label: { Label("Artists", systemImage: "music.mic") }
+            NavigationLink { AlbumListView(title: "Albums", type: "alphabeticalByName", model: model) } label: {
+                Label("Albums", systemImage: "square.stack")
+            }
+            NavigationLink { GenresView(model: model) } label: { Label("Genres", systemImage: "guitars") }
+            NavigationLink { AlbumListView(title: "Most played", type: "frequent", model: model) } label: {
+                Label("Most played", systemImage: "chart.bar")
+            }
+            NavigationLink { AlbumListView(title: "Recently played albums", type: "recent", model: model) } label: {
+                Label("Recently played albums", systemImage: "clock.arrow.circlepath")
+            }
+            NavigationLink { AlbumListView(title: "Random albums", type: "random", model: model) } label: {
+                Label("Random albums", systemImage: "dice")
+            }
+            Button { Task { await model.shuffleLibrary() } } label: { Label("Shuffle my library", systemImage: "shuffle") }
+        }
         Section("Playlists") {
-            if model.playlists.isEmpty && !model.loading { Text("No playlists.").foregroundColor(.secondary) }
-            ForEach(model.playlists) { pl in
+            Button { model.nowModel.open(.addToPlaylist([])) } label: { Label("New playlist", systemImage: "plus") }
+            if model.playlists.isEmpty && model.editable.isEmpty && !model.loading { Text("No playlists.").foregroundColor(.secondary) }
+            ForEach(model.playlistEntries) { pl in
                 NavigationLink {
-                    SongListView(title: pl.name, model: model) {
-                        try await model.songs("getPlaylist", id: pl.id, parse: Subsonic.playlistSongs)
+                    SongListView(title: pl.name, model: model, radio: (pl.aidjId ?? pl.navidromeId).map { ("playlist", $0) },
+                                 playlistId: pl.editable ? pl.aidjId : nil) {
+                        try await model.playlistSongs(pl)
                     }
                 } label: {
                     LabeledRow(title: pl.name, detail: pl.songCount.map { "\($0) songs" })
@@ -244,9 +376,7 @@ struct AlbumLink: View {
 
     var body: some View {
         NavigationLink {
-            SongListView(title: album.name, model: model) {
-                try await model.songs("getAlbum", id: album.id, parse: Subsonic.albumSongs)
-            }
+            AlbumPage(album: album, model: model)
         } label: {
             LabeledRow(title: album.name, detail: [album.artist, album.year.map(String.init) ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
         }
@@ -261,14 +391,80 @@ struct ArtistView: View {
     @State private var error: String?
 
     var body: some View {
-        List {
-            if let error { Text(error).foregroundColor(.secondary) }
-            ForEach(albums) { AlbumLink(album: $0, model: model) }
+        VStack(spacing: 0) {
+            List {
+                if let error { Text(error).foregroundColor(.secondary) }
+                ForEach(albums) { AlbumLink(album: $0, model: model) }
+            }
+            NowBar(now: model.nowModel)
         }
         .navigationTitle(artist.name)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { model.nowModel.startRadio(kind: "artist", id: artist.id, name: artist.name) } label: {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                }
+                .accessibilityLabel("Start radio")
+            }
+        }
         .task {
             do { albums = try await model.albums(ofArtist: artist.id) } catch { self.error = "Couldn't load albums: \(error)" }
         }
+    }
+}
+
+/// An album's songs, with a link to its artist.
+@available(iOS 15.0, *)
+struct AlbumPage: View {
+    let album: LibraryAlbum
+    @ObservedObject var model: LibraryModel
+
+    var body: some View {
+        SongListView(title: album.name, model: model, radio: ("album", album.id), showArtist: true) {
+            try await model.songs("getAlbum", id: album.id, parse: Subsonic.albumSongs)
+        }
+    }
+}
+
+/// Closes a sheet the tab bar presented (UIKit presented it, so it closes it).
+private struct CloseSheetKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+extension EnvironmentValues {
+    var closeSheet: (() -> Void)? {
+        get { self[CloseSheetKey.self] }
+        set { self[CloseSheetKey.self] = newValue }
+    }
+}
+
+/// A page opened over whatever is showing (its own navigation, with Done).
+@available(iOS 15.0, *)
+struct PageSheet: View {
+    let page: LibraryPage
+    @ObservedObject var model: LibraryModel
+    var close: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        content.environment(\.closeSheet, close ?? { dismiss() })
+    }
+
+    @ViewBuilder private var content: some View {
+        switch page {
+        case .addToPlaylist(let songs):
+            PlaylistPicker(songs: songs, model: model)
+        case .settings:
+            SettingsView(model: model)
+        case .artist(let a):
+            wrapped(ArtistView(artist: a, model: model))
+        case .album(let a):
+            wrapped(AlbumPage(album: a, model: model))
+        }
+    }
+
+    private func wrapped<V: View>(_ v: V) -> some View {
+        NavigationView {
+            v.toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { (close ?? { dismiss() })() } } }
+        }
+        .navigationViewStyle(.stack)
     }
 }
 
@@ -279,18 +475,44 @@ struct SongListView: View {
     @ObservedObject var model: LibraryModel
     /// Liked songs page: a song unliked here leaves the list.
     var likedOnly = false
+    /// Radio seed for the ⋯ menu ("album"/"playlist" and its id).
+    var radio: (kind: String, id: String)? = nil
+    /// AIDJ id of a playlist you can edit: remove songs, reorder, delete it.
+    var playlistId: String? = nil
+    /// Album pages: a link to the artist (from the songs' artist id).
+    var showArtist = false
     let load: () async throws -> [LibrarySong]
     @State private var songs: [LibrarySong] = []
     @State private var loading = true
     @State private var error: String?
+    @State private var editing = false
+    @State private var confirmDelete = false
+    @Environment(\.dismiss) private var dismiss
 
-    private var shown: [LibrarySong] { likedOnly ? songs.filter { model.isLiked($0) } : songs }
+    @State private var filter = ""
+
+    private var shown: [LibrarySong] {
+        let base = likedOnly ? songs.filter { model.isLiked($0) } : songs
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return base }
+        return base.filter {
+            $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q) || ($0.album ?? "").lowercased().contains(q)
+        }
+    }
+    /// Reordering a filtered list would mean nothing: only the whole list moves.
+    private var filtering: Bool { !filter.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
             List {
                 if loading { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
                 if let error { Text(error).foregroundColor(.secondary) }
+                if filtering && shown.isEmpty && !loading { Text("No matches.").foregroundColor(.secondary) }
+                if showArtist, let first = songs.first, let aid = first.artistId {
+                    NavigationLink { ArtistView(artist: LibraryArtist(id: aid, name: first.artist), model: model) } label: {
+                        Label(first.artist, systemImage: "music.mic")
+                    }
+                }
                 if !shown.isEmpty {
                     Section {
                         HStack(spacing: 12) {
@@ -305,32 +527,64 @@ struct SongListView: View {
                             }
                             .buttonStyle(.bordered)
                             Spacer()
-                            Text("\(shown.count) songs").font(.caption).foregroundColor(.secondary)
+                            Text(shown.count == 1 ? "1 song" : "\(shown.count) songs").font(.caption).foregroundColor(.secondary)
                         }
                     }
                     Section {
                         // By position: a playlist can hold the same song twice.
                         ForEach(Array(shown.enumerated()), id: \.offset) { i, song in
-                            SongRow(song: song, model: model, list: shown, index: i)
+                            SongRow(song: song, model: model, list: shown, index: i,
+                                    onRemove: playlistId == nil ? nil : { remove(at: IndexSet(integer: i)) })
                         }
+                        .onDelete(perform: playlistId == nil ? nil : remove)
+                        .onMove(perform: playlistId == nil || filtering ? nil : move)
                     }
                 }
             }
             .listStyle(.insetGrouped)
+            .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter \(title)")
             .refreshable { await reload() }
+            .environment(\.editMode, .constant(editing ? .active : .inactive))
             NowBar(now: model.nowModel)
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Delete the playlist \(title)?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete playlist", role: .destructive) {
+                guard let id = playlistId else { return }
+                Task {
+                    do { try await model.deletePlaylist(id); dismiss() } catch { self.error = "Couldn't delete: \(error)" }
+                }
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                if !shown.isEmpty {
+                if editing {
+                    Button("Done") { editing = false }
+                } else if !shown.isEmpty || playlistId != nil {
                     Menu {
                         Button { model.nowModel.edit(.playNext(shown.map(NativeSong.init))) } label: {
                             Label("Play all next", systemImage: "text.insert")
                         }
                         Button { model.nowModel.edit(.addToQueue(shown.map(NativeSong.init))) } label: {
                             Label("Add all to queue", systemImage: "text.append")
+                        }
+                        if let radio {
+                            Button { model.nowModel.startRadio(kind: radio.kind, id: radio.id, name: title) } label: {
+                                Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+                            }
+                        }
+                        Button { model.nowModel.download(shown) } label: {
+                            Label("Download all", systemImage: "arrow.down.circle")
+                        }
+                        Button { model.nowModel.open(.addToPlaylist(shown)) } label: {
+                            Label("Add all to playlist…", systemImage: "text.badge.plus")
+                        }
+                        if playlistId != nil {
+                            Button { editing = true } label: { Label("Edit order", systemImage: "arrow.up.arrow.down") }
+                            Button(role: .destructive) { confirmDelete = true } label: {
+                                Label("Delete playlist", systemImage: "trash")
+                            }
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
@@ -344,6 +598,35 @@ struct SongListView: View {
         defer { loading = false }
         do { songs = try await load(); error = nil } catch { self.error = "Couldn't load: \(error)" }
     }
+
+    /// `idx`: positions in the list on screen (it may be filtered).
+    private func remove(at idx: IndexSet) {
+        guard let id = playlistId else { return }
+        let list = shown
+        let gone = idx.map { list[$0] }
+        for g in gone { if let i = songs.firstIndex(where: { $0.id == g.id }) { songs.remove(at: i) } }
+        Task {
+            do {
+                for s in gone { try await model.removeFromPlaylist(id, songId: s.id) }
+                await model.loadEditable()
+            } catch {
+                self.error = "Couldn't remove: \(error)"
+                await reload()
+            }
+        }
+    }
+
+    private func move(from: IndexSet, to: Int) {
+        guard let id = playlistId else { return }
+        songs.move(fromOffsets: from, toOffset: to)
+        let order = songs.map(\.id)
+        Task {
+            do { try await model.reorderPlaylist(id, songIds: order) } catch {
+                self.error = "Couldn't save the order: \(error)"
+                await reload()
+            }
+        }
+    }
 }
 
 @available(iOS 15.0, *)
@@ -354,13 +637,16 @@ struct SongRow: View {
     @ObservedObject private var now: NowModel
     let list: [LibrarySong]
     let index: Int
+    /// On an editable playlist: "Remove from playlist".
+    var onRemove: (() -> Void)?
 
-    init(song: LibrarySong, model: LibraryModel, list: [LibrarySong], index: Int) {
+    init(song: LibrarySong, model: LibraryModel, list: [LibrarySong], index: Int, onRemove: (() -> Void)? = nil) {
         self.song = song
         self.model = model
         self.now = model.nowModel
         self.list = list
         self.index = index
+        self.onRemove = onRemove
     }
 
     var body: some View {
@@ -400,11 +686,24 @@ struct SongRow: View {
                 .tint(.orange)
         }
         .contextMenu {
+            Button { now.startRadio(kind: "song", id: song.id, name: song.title) } label: {
+                Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
+            }
             Button { now.edit(.playNext([NativeSong(song)])) } label: { Label("Play next", systemImage: "text.insert") }
             Button { now.edit(.addToQueue([NativeSong(song)])) } label: { Label("Add to queue", systemImage: "text.append") }
+            Button { now.open(.addToPlaylist([song])) } label: { Label("Add to playlist…", systemImage: "text.badge.plus") }
+            Button { now.goTo(artist: false, song: song) } label: { Label("Go to album", systemImage: "square.stack") }
+            Button { now.goTo(artist: true, song: song) } label: { Label("Go to artist", systemImage: "music.mic") }
             Button { model.toggleLike(song) } label: {
                 Label(liked ? "Unlike" : "Like", systemImage: liked ? "heart.slash" : "heart")
             }
+            if model.player?.isStored(song.id) != true {
+                Button { now.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
+            }
+            if let onRemove {
+                Button(role: .destructive, action: onRemove) { Label("Remove from playlist", systemImage: "minus.circle") }
+            }
+            Button(role: .destructive) { now.dislike(song) } label: { Label("Not for me", systemImage: "hand.thumbsdown") }
         }
     }
 }
@@ -478,5 +777,291 @@ struct LabeledRow: View {
             Text(title).lineLimit(1)
             if let detail, !detail.isEmpty { Text(detail).font(.caption).foregroundColor(.secondary).lineLimit(1) }
         }
+    }
+}
+
+/// A row of the Playlists section.
+struct PlaylistEntry: Identifiable {
+    let id: String
+    let name: String
+    let songCount: Int?
+    let navidromeId: String?
+    let aidjId: String?
+    let editable: Bool
+
+    init(id: String, name: String, songCount: Int?, navidromeId: String?, aidjId: String?, editable: Bool) {
+        self.id = id; self.name = name; self.songCount = songCount
+        self.navidromeId = navidromeId; self.aidjId = aidjId; self.editable = editable
+    }
+}
+
+/// Every artist, A to Z, filtered as you type.
+@available(iOS 15.0, *)
+struct AllArtistsView: View {
+    @ObservedObject var model: LibraryModel
+    @State private var artists: [LibraryArtist] = []
+    @State private var filter = ""
+    @State private var error: String?
+
+    private var shown: [LibraryArtist] {
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        return q.isEmpty ? artists : artists.filter { $0.name.lowercased().contains(q) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            List {
+                if let error { Text(error).foregroundColor(.secondary) }
+                if artists.isEmpty && error == nil { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
+                ForEach(shown) { ar in
+                    NavigationLink { ArtistView(artist: ar, model: model) } label: {
+                        LabeledRow(title: ar.name, detail: ar.albumCount.map { "\($0) album\($0 == 1 ? "" : "s")" })
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .searchable(text: $filter, prompt: "Filter artists")
+            NowBar(now: model.nowModel)
+        }
+        .navigationTitle("Artists")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            guard artists.isEmpty else { return }
+            do { artists = try await model.allArtists() } catch { self.error = "Couldn't load artists: \(error)" }
+        }
+    }
+}
+
+/// Albums from getAlbumList2, loading more as you scroll.
+@available(iOS 15.0, *)
+struct AlbumListView: View {
+    let title: String
+    let type: String
+    var genre: String? = nil
+    @ObservedObject var model: LibraryModel
+    @State private var albums: [LibraryAlbum] = []
+    @State private var loading = false
+    @State private var done = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            List {
+                if let genre {
+                    Button { Task { await model.shuffleGenre(genre) } } label: { Label("Shuffle \(genre)", systemImage: "shuffle") }
+                }
+                if let error { Text(error).foregroundColor(.secondary) }
+                ForEach(Array(albums.enumerated()), id: \.element.id) { i, al in
+                    AlbumLink(album: al, model: model)
+                        .onAppear { if i == albums.count - 1 { Task { await more() } } }
+                }
+                if loading { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
+                if done && albums.isEmpty { Text("No albums.").foregroundColor(.secondary) }
+            }
+            .listStyle(.plain)
+            .refreshable { albums = []; done = false; await more() }
+            NowBar(now: model.nowModel)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { if albums.isEmpty { await more() } }
+    }
+
+    private func more() async {
+        guard !loading, !done else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let page = try await model.albumPage(type: type, genre: genre, offset: albums.count)
+            // Random gives a new mix each time: one page is enough.
+            let have = Set(albums.map(\.id))
+            albums += page.filter { !have.contains($0.id) }
+            done = page.count < 50 || type == "random"
+            error = nil
+        } catch {
+            self.error = "Couldn't load albums: \(error)"
+        }
+    }
+}
+
+@available(iOS 15.0, *)
+struct GenresView: View {
+    @ObservedObject var model: LibraryModel
+    @State private var genres: [LibraryGenre] = []
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            List {
+                if let error { Text(error).foregroundColor(.secondary) }
+                ForEach(genres) { g in
+                    NavigationLink { AlbumListView(title: g.name, type: "byGenre", genre: g.name, model: model) } label: {
+                        LabeledRow(title: g.name, detail: "\(g.songCount) songs · \(g.albumCount) albums")
+                    }
+                }
+            }
+            .listStyle(.plain)
+            NowBar(now: model.nowModel)
+        }
+        .navigationTitle("Genres")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            guard genres.isEmpty else { return }
+            do { genres = try await model.genres() } catch { self.error = "Couldn't load genres: \(error)" }
+        }
+    }
+}
+
+/// Add songs to a playlist, or make a new one (with them in it).
+@available(iOS 15.0, *)
+struct PlaylistPicker: View {
+    let songs: [LibrarySong]
+    @ObservedObject var model: LibraryModel
+    @Environment(\.dismiss) private var envDismiss
+    @Environment(\.closeSheet) private var closeSheet
+    private func dismiss() { (closeSheet ?? { envDismiss() })() }
+    @State private var name = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    private var what: String { songs.count == 1 ? songs[0].title : "\(songs.count) songs" }
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section(songs.isEmpty ? "Name" : "New playlist") {
+                    HStack {
+                        TextField("Playlist name", text: $name).submitLabel(.done).onSubmit(create)
+                        Button("Create", action: create)
+                            .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+                if !songs.isEmpty {
+                    Section("Add \(what) to") {
+                        let lists = model.editable.filter(\.editable)
+                        if lists.isEmpty { Text("No playlists yet.").foregroundColor(.secondary) }
+                        ForEach(lists) { pl in
+                            Button { add(to: pl.id, name: pl.name) } label: {
+                                LabeledRow(title: pl.name, detail: "\(pl.songCount) songs")
+                            }
+                            .disabled(busy)
+                        }
+                    }
+                }
+                if let error { Text(error).foregroundColor(.red) }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle(songs.isEmpty ? "New playlist" : "Add to playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .overlay { if busy { ProgressView() } }
+        }
+        .navigationViewStyle(.stack)
+        .task { await model.loadEditable() }
+    }
+
+    private func create() {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let id = try await model.createPlaylist(n)
+                try await model.addToPlaylist(id, songs)
+                await model.load()
+                model.nowModel.flash(songs.isEmpty ? "Made \(n)" : "Made \(n) with \(what)")
+                dismiss()
+            } catch {
+                self.error = "Couldn't make it: \(error)"
+            }
+        }
+    }
+
+    private func add(to id: String, name: String) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await model.addToPlaylist(id, songs)
+                await model.loadEditable()
+                model.nowModel.flash("Added \(what) to \(name)")
+                dismiss()
+            } catch {
+                self.error = "Couldn't add: \(error)"
+            }
+        }
+    }
+}
+
+/// The native app's own settings (the rest are in the AIDJ tab's settings).
+@available(iOS 15.0, *)
+struct SettingsView: View {
+    @ObservedObject var model: LibraryModel
+    @Environment(\.dismiss) private var envDismiss
+    @Environment(\.closeSheet) private var closeSheet
+    private func dismiss() { (closeSheet ?? { envDismiss() })() }
+    @State private var keepPlaying = true
+    @State private var batch = 3
+    @State private var variety = "medium"
+    @State private var waiting = 0
+    @State private var totals = TrackStore.Totals()
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    Toggle("Keep playing", isOn: $keepPlaying)
+                    Picker("Songs each time", selection: $batch) {
+                        ForEach([1, 3, 5, 10], id: \.self) { Text("\($0)").tag($0) }
+                    }
+                } header: { Text("AI DJ") } footer: {
+                    Text("When Up next is down to its last song and the AIDJ tab can't add more (the phone is locked), the AI DJ adds songs like the one playing.")
+                }
+                Section {
+                    Picker("Variety", selection: $variety) {
+                        Text("Close to the seed").tag("low")
+                        Text("Balanced").tag("medium")
+                        Text("Adventurous").tag("high")
+                    }
+                } header: { Text("Radio") } footer: {
+                    Text("Start radio from any song, album, artist or playlist (long-press it, or its ⋯ menu).")
+                }
+                Section("On this iPhone") {
+                    LabeledRow(title: "\(totals.count) songs", detail: ByteCountFormatter.string(fromByteCount: totals.bytes, countStyle: .file))
+                    LabeledRow(title: "Kept (downloaded by you)", detail: ByteCountFormatter.string(fromByteCount: totals.keptBytes, countStyle: .file))
+                    if waiting > 0 {
+                        Text("\(waiting) download\(waiting == 1 ? "" : "s") waiting").foregroundColor(.secondary)
+                        Button("Cancel waiting downloads", role: .destructive) {
+                            NativeAudioPlugin.shared?.cancelDownloads()
+                            waiting = 0
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .navigationViewStyle(.stack)
+        .task {
+            // Count down while downloads run.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                waiting = model.player?.downloadsWaiting() ?? 0
+                totals = NativeAudioPlugin.shared?.storedTotals() ?? totals
+            }
+        }
+        .onAppear {
+            guard let p = model.player else { return }
+            keepPlaying = p.keepPlaying
+            batch = p.refillBatch
+            variety = p.radioVariety
+            waiting = p.downloadsWaiting()
+            totals = NativeAudioPlugin.shared?.storedTotals() ?? TrackStore.Totals()
+        }
+        .onChange(of: keepPlaying) { model.player?.keepPlaying = $0 }
+        .onChange(of: batch) { model.player?.refillBatch = $0 }
+        .onChange(of: variety) { model.player?.radioVariety = $0 }
     }
 }
