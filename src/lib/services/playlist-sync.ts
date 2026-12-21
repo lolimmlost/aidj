@@ -3,7 +3,7 @@ import { db } from '@/lib/db';
 import { userPlaylists } from '@/lib/db/schema/playlists.schema';
 import { getPlaylists, getPlaylist, type NavidromePlaylist, type NavidromePlaylistWithSongs } from './navidrome';
 import { getNavidromeUserCreds } from './navidrome-users';
-import { DELETED_FROM_NAVIDROME_PREFIX, stripDeletedMarker } from './playlist-deleted-marker';
+import { DELETED_FROM_NAVIDROME_PREFIX, PREVIEW_PLAYLIST_PREFIX, stripDeletedMarker } from './playlist-deleted-marker';
 import { ServiceError } from '../utils';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { syncPlaylistRows } from './playlist-rows-db';
@@ -35,7 +35,9 @@ export async function syncNavidromePlaylists(userId: string): Promise<SyncResult
   try {
     // 1. Fetch all playlists from Navidrome using per-user creds if available
     const userCreds = await getNavidromeUserCreds(userId);
-    const navidromePlaylists = await getPlaylists(userCreds ?? undefined);
+    // A smart playlist preview lives in the user's account for a moment: never import it
+    const navidromePlaylists = (await getPlaylists(userCreds ?? undefined))
+      .filter((p) => !p.name?.startsWith(PREVIEW_PLAYLIST_PREFIX));
     console.log(`🔄 Fetched ${navidromePlaylists.length} playlists from Navidrome for user ${userId}`);
 
     // 2. Fetch all local playlists that have a navidromeId (synced playlists)

@@ -55,6 +55,7 @@ final class LibraryModel: ObservableObject {
             likeOverrides = likeOverrides.filter { Date().timeIntervalSince($0.value.at) < Self.overrideKeep }
             // Recent unlikes the server may not have yet stay out of the list.
             liked = fresh.filter { likeOverrides[$0.id]?.on ?? true }
+            p.knownLikes(liked.map(\.id))
             playlists = try Subsonic.playlists(pld)
             recent = try Subsonic.albumList(rd)
             loadedOnce = true
@@ -119,7 +120,9 @@ final class LibraryModel: ObservableObject {
     }
 
     func isLiked(_ song: LibrarySong) -> Bool {
-        likeOverrides[song.id]?.on ?? (song.starred || liked.contains { $0.id == song.id })
+        // Only the user's own Liked songs list: a song's `starred` flag from album, artist or
+        // search results is the shared admin account's like, not this user's.
+        likeOverrides[song.id]?.on ?? liked.contains { $0.id == song.id }
     }
 
     /// The liked songs, fresh from the server (the Liked songs page refreshes with this).
@@ -1110,7 +1113,6 @@ struct SettingsView: View {
     @Environment(\.closeSheet) private var closeSheet
     private func dismiss() { (closeSheet ?? { envDismiss() })() }
     @State private var keepPlaying = true
-    @State private var batch = 3
     @State private var variety = "medium"
     @State private var waiting = 0
     @State private var totals = TrackStore.Totals()
@@ -1122,11 +1124,8 @@ struct SettingsView: View {
             Form {
                 Section {
                     Toggle("AI DJ", isOn: $keepPlaying)
-                    Picker("Songs each time", selection: $batch) {
-                        ForEach([1, 3, 5, 10], id: \.self) { Text("\($0)").tag($0) }
-                    }
                 } header: { Text("AI DJ") } footer: {
-                    Text("The same switch as in the AIDJ tab. On: every few songs the AI DJ slips in a pick to play next (drip), and when Up next runs low it adds songs like the one playing, also with the phone locked. Songs each time is how many it adds when the phone is locked.")
+                    Text("The same switch as in the AIDJ tab. On: every few songs the AI DJ slips in a pick to play next (drip), and when Up next runs low it adds songs like the one playing, also with the phone locked. How often and how many follow the AI DJ settings in the AIDJ tab.")
                 }
                 Section {
                     Picker("Variety", selection: $variety) {
@@ -1179,14 +1178,12 @@ struct SettingsView: View {
         .onAppear {
             guard let p = model.player else { return }
             keepPlaying = p.keepPlaying
-            batch = p.refillBatch
             variety = p.radioVariety
             waiting = p.downloadsWaiting()
             totals = NativeAudioPlugin.shared?.storedTotals() ?? TrackStore.Totals()
         }
         .onChange(of: keepPlaying) { model.player?.keepPlaying = $0 }
         .onChange(of: webDebug) { NativeAudioPlugin.shared?.webDebug = $0 }
-        .onChange(of: batch) { model.player?.refillBatch = $0 }
         .onChange(of: variety) { model.player?.radioVariety = $0 }
     }
 }

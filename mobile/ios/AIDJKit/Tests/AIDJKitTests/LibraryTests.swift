@@ -182,6 +182,10 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: false, webCanRefill: false, lastAskedAgo: nil))
         XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: true, webCanRefill: true, lastAskedAgo: nil))
         XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 0, online: true, webCanRefill: false, lastAskedAgo: 5))
+        // The AI DJ's own threshold: top up with 2 left, not with 3.
+        XCTAssertTrue(Radio.shouldRefill(enabled: true, upcoming: 2, at: 2, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldRefill(enabled: true, upcoming: 3, at: 2, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertTrue(Radio.shouldRefill(enabled: true, upcoming: 0, at: 0, online: true, webCanRefill: false, lastAskedAgo: nil))
     }
 
     func testBrowseLists() throws {
@@ -238,5 +242,22 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(SleepTimer.at(now.addingTimeInterval(20)).label(now: now), "Stops in 1 min")
         XCTAssertFalse(SleepTimer.endOfSong("a").due(now: now))
         XCTAssertEqual(SleepTimer.endOfSong("a").label(now: now), "Stops after this song")
+    }
+
+    func testDripEveryFewSongsOnlyWhenTheWebAppCant() {
+        XCTAssertTrue(Radio.shouldDrip(enabled: true, played: 3, every: 3, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 2, every: 3, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 3, every: 3, online: true, webCanRefill: true, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: false, played: 9, every: 3, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 9, every: 0, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 3, every: 3, online: false, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 3, every: 3, online: true, webCanRefill: false, lastAskedAgo: 5))
+    }
+
+    func testDripGoesAfterYourPlayNextSongs() {
+        XCTAssertEqual(Radio.dripIndex(sources: [nil, nil]), 0)
+        XCTAssertEqual(Radio.dripIndex(sources: ["next", "next", "queue", nil]), 2)
+        XCTAssertEqual(Radio.dripIndex(sources: ["next"]), 1)
+        XCTAssertEqual(Radio.dripIndex(sources: []), 0)
     }
 }

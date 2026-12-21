@@ -3,13 +3,15 @@ import { createReconnectingWebSocket, WS_UNAUTHORIZED } from '../websocket';
 
 /** A socket that opens on the next tick and then does whatever the test tells the server to do. */
 class FakeSocket {
+  static CONNECTING = 0;
   static OPEN = 1;
+  static CLOSED = 3;
   static made: FakeSocket[] = [];
   readyState = 0;
   onopen: (() => void) | null = null;
   onclose: ((e: { code: number }) => void) | null = null;
   onerror: (() => void) | null = null;
-  onmessage: (() => void) | null = null;
+  onmessage: ((e?: unknown) => void) | null = null;
   constructor(public url: string) {
     FakeSocket.made.push(this);
     setTimeout(() => {
@@ -66,5 +68,30 @@ describe('createReconnectingWebSocket', () => {
     FakeSocket.made[1].close(1006);
     await vi.advanceTimersByTimeAsync(2100);
     expect(FakeSocket.made).toHaveLength(3);
+  });
+
+  it('reconnects a socket that says it is open but has gone silent (iOS kills it while suspended)', async () => {
+    createReconnectingWebSocket('ws://x/ws/playback', { staleMs: 75_000 });
+    await vi.advanceTimersByTimeAsync(1);
+    const first = FakeSocket.made[0];
+    // still "open", answering heartbeats for a minute, then nothing (the app was suspended)
+    for (let t = 0; t < 2; t++) { await vi.advanceTimersByTimeAsync(30_000); first.onmessage?.({ data: '{}' }); }
+    expect(FakeSocket.made).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(FakeSocket.made).toHaveLength(2);
+    expect(first.readyState).toBe(3); // the dead one is closed, without a second reconnect from it
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(FakeSocket.made).toHaveLength(2);
+  });
+
+  it('revive() reconnects at once when silent or given up, and leaves a healthy socket alone', async () => {
+    const ws = createReconnectingWebSocket('ws://x/ws/playback', { staleMs: 75_000 });
+    await vi.advanceTimersByTimeAsync(1);
+    ws.revive();
+    expect(FakeSocket.made).toHaveLength(1); // healthy: nothing to do
+    // suspended: timers didn't run, the clock moved on
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    ws.revive();
+    expect(FakeSocket.made).toHaveLength(2);
   });
 });

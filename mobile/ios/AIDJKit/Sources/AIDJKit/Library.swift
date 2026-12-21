@@ -432,10 +432,25 @@ public enum Radio {
     /// Whether native should top up the queue itself: keep playing is on, the queue
     /// is down to its last song, and the web app can't do it (absent, or paused in
     /// the background).
-    public static func shouldRefill(enabled: Bool, upcoming: Int, online: Bool, webCanRefill: Bool,
+    /// `at`: top up once this many songs or fewer are left (the AI DJ's queue threshold).
+    public static func shouldRefill(enabled: Bool, upcoming: Int, at: Int = 1, online: Bool, webCanRefill: Bool,
                                     lastAskedAgo: Double?) -> Bool {
-        guard enabled, online, !webCanRefill, upcoming <= 1 else { return false }
+        guard enabled, online, !webCanRefill, upcoming <= max(0, at) else { return false }
         return (lastAskedAgo ?? .infinity) >= 15
+    }
+
+    /// The AI DJ's drip while the web app can't (a locked phone): one pick every `every`
+    /// songs played, as the app does. `every` 0 turns it off.
+    public static func shouldDrip(enabled: Bool, played: Int, every: Int, online: Bool, webCanRefill: Bool,
+                                  lastAskedAgo: Double?) -> Bool {
+        guard enabled, online, !webCanRefill, every > 0, played >= every else { return false }
+        return (lastAskedAgo ?? .infinity) >= 15
+    }
+
+    /// Where a drip pick goes in Up next: after the songs you chose to play next (as the
+    /// app's dripInsertIndex), before everything else.
+    public static func dripIndex(sources: [String?]) -> Int {
+        sources.firstIndex { $0 != "next" && $0 != "now" } ?? sources.count
     }
 }
 

@@ -87,6 +87,8 @@ interface AudioState {
   /** The AI DJ picks dripped in right after the current song (a subset of aiQueuedSongIds; not persisted). */
   aiDripSongIds: Set<string>;
   aiDJIsLoading: boolean;
+  /** Seeding the queue (seedQueueWithRecommendations): separate from aiDJIsLoading so the top-up isn't held up. */
+  aiDJSeeding: boolean;
   aiDJError: string | null;
   // Track recently recommended songs for diversity
   aiDJRecentlyRecommended: Array<{songId: string; timestamp: number; artist?: string}>;
@@ -269,6 +271,7 @@ export const useAudioStore = create<AudioState>()(
     aiQueuedSongIds: new Set<string>(),
     aiDripSongIds: new Set<string>(),
     aiDJIsLoading: false,
+    aiDJSeeding: false,
     aiDJError: null,
     aiDJRecentlyRecommended: [],
     aiDJArtistBatchCounts: new Map<string, {count: number; lastQueued: number}>(),
@@ -1468,7 +1471,7 @@ export const useAudioStore = create<AudioState>()(
     seedQueueWithRecommendations: async () => {
       const state = get();
 
-      if (state.aiDJIsLoading) {
+      if (state.aiDJSeeding) {
         console.log('🌱 Seed Queue: Already loading, skipping');
         return;
       }
@@ -1492,32 +1495,35 @@ export const useAudioStore = create<AudioState>()(
       }
 
       console.log(`🌱 Seed Queue: Starting to seed ${upcomingSongs.length} upcoming songs`);
-      set({ aiDJIsLoading: true, aiDJError: null });
+      set({ aiDJSeeding: true, aiDJError: null });
 
       try {
         const density = recommendationSettings.aiDJSeedDensity ?? 2;
         const songsPerRecommendation = Math.floor(10 / density); // e.g., density 2 = every 5 songs
 
-        // Collect seed points - songs we'll base recommendations on
-        const seedPoints: { song: Song; insertAfterIndex: number }[] = [];
+        // Collect seed points - songs we'll base recommendations on. At most SEED_MAX, the
+        // nearest first: one request per point over a long list (liked songs) took minutes,
+        // and it runs beside the AI DJ's own top-up (its own flag, no cooldown).
+        const SEED_MAX = 5;
+        const seedPoints: { song: Song }[] = [];
 
-        for (let i = 0; i < upcomingSongs.length; i += songsPerRecommendation) {
+        for (let i = 0; i < upcomingSongs.length && seedPoints.length < SEED_MAX; i += songsPerRecommendation) {
           const song = upcomingSongs[i];
           if (song && !state.aiQueuedSongIds.has(song.id)) {
-            seedPoints.push({
-              song,
-              insertAfterIndex: upcomingStart + i,
-            });
+            seedPoints.push({ song });
           }
         }
 
         if (seedPoints.length === 0) {
           console.log('🌱 Seed Queue: No valid seed points found');
-          set({ aiDJIsLoading: false });
+          aiDJLog('info', 'seeding skipped', { reason: 'no seed points', ahead: upcomingSongs.length });
+          set({ aiDJSeeding: false });
           return;
         }
 
         console.log(`🌱 Seed Queue: Found ${seedPoints.length} seed points`);
+        const startedAt = Date.now();
+        aiDJLog('info', 'seeding', { points: seedPoints.length, ahead: upcomingSongs.length });
 
         // Get exclusions
         const recentlyPlayed = state.playlist.slice(
@@ -1532,86 +1538,96 @@ export const useAudioStore = create<AudioState>()(
         const persistedPlayed = Array.from(state.recentlyPlayedIds ?? []);
         const allExclusions = [...new Set([...recentlyRecommended, ...recentlyPlayed, ...persistedPlayed])];
 
-        // Fetch one recommendation per seed point
-        const allRecommendations: { song: Song; insertAfterIndex: number }[] = [];
+        // One recommendation per seed point, in parallel, each with a time limit
+        const results = await Promise.allSettled(seedPoints.map(async (seedPoint) => {
+          const response = await fetch('/api/ai-dj/recommendations', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            signal: AbortSignal.timeout?.(15000), // missing before iOS 16: no limit there
+            body: JSON.stringify({
+              currentSong: seedPoint.song,
+              batchSize: 1, // One recommendation per seed
+              excludeSongIds: allExclusions,
+              skipAutoRefresh: true,
+              djMatchingEnabled: recommendationSettings.djMatchingEnabled ?? true,
+              djMatchingMinScore: recommendationSettings.djMatchingMinScore ?? 0.5,
+            }),
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const { recommendations } = await response.json() as { recommendations?: Song[] };
+          const song = recommendations?.[0];
+          return song ? { song, afterId: seedPoint.song.id } : null;
+        }));
 
-        for (const seedPoint of seedPoints) {
-          try {
-            const response = await fetch('/api/ai-dj/recommendations', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({
-                currentSong: seedPoint.song,
-                batchSize: 1, // One recommendation per seed
-                excludeSongIds: [...allExclusions, ...allRecommendations.map(r => r.song.id)],
-                skipAutoRefresh: true,
-                djMatchingEnabled: recommendationSettings.djMatchingEnabled ?? true,
-                djMatchingMinScore: recommendationSettings.djMatchingMinScore ?? 0.5,
-              }),
-            });
-
-            if (response.ok) {
-              const { recommendations } = await response.json();
-              if (recommendations && recommendations.length > 0) {
-                allRecommendations.push({
-                  song: recommendations[0],
-                  insertAfterIndex: seedPoint.insertAfterIndex,
-                });
-              }
-            }
-          } catch (error) {
-            console.warn(`🌱 Seed Queue: Failed to get recommendation for "${seedPoint.song.title}":`, error);
+        const allRecommendations: { song: Song; afterId: string }[] = [];
+        const picked = new Set<string>();
+        for (const r of results) {
+          if (r.status === 'fulfilled' && r.value && !picked.has(r.value.song.id)) {
+            picked.add(r.value.song.id);
+            allRecommendations.push(r.value);
+          } else if (r.status === 'rejected') {
+            console.warn('🌱 Seed Queue: a recommendation failed:', r.reason);
           }
         }
+        const failed = results.filter(r => r.status === 'rejected').length;
 
         if (allRecommendations.length === 0) {
           console.log('🌱 Seed Queue: No recommendations found');
-          set({ aiDJIsLoading: false });
+          aiDJLog('info', 'seeded', { added: 0, failed, ms: Date.now() - startedAt });
+          set({ aiDJSeeding: false });
           toast.info('No recommendations found', { description: 'Try adding different songs to your queue' });
           return;
         }
 
-        // Sort by insert index descending so we can insert without shifting issues
-        allRecommendations.sort((a, b) => b.insertAfterIndex - a.insertAfterIndex);
-
-        // Build new playlist with recommendations inserted
-        const newPlaylist = [...state.playlist];
-        const newQueuedIds = new Set(state.aiQueuedSongIds);
+        // Insert into the queue as it is now (it may have changed while we waited): each
+        // pick right after its seed song, if that song is still ahead of the current one.
+        const live = get();
+        if (state.aiDJEnabled && !live.aiDJEnabled) { // switched off while we waited (Seed now works with it off)
+          aiDJLog('info', 'seeded', { added: 0, reason: 'switched off', ms: Date.now() - startedAt });
+          set({ aiDJSeeding: false });
+          return;
+        }
+        const newPlaylist = [...live.playlist];
+        const newQueuedIds = new Set(live.aiQueuedSongIds);
         const now = Date.now();
-        const newRecentlyRecommended = [...state.aiDJRecentlyRecommended];
+        const newRecentlyRecommended = [...live.aiDJRecentlyRecommended];
+        let added = 0;
 
         for (const rec of allRecommendations) {
-          // Account for previous insertions
-          const adjustedIndex = rec.insertAfterIndex + 1;
-          newPlaylist.splice(adjustedIndex, 0, rec.song);
+          if (newPlaylist.some(s => s.id === rec.song.id)) continue;
+          const at = newPlaylist.findIndex((s, i) => i > live.currentSongIndex && s.id === rec.afterId);
+          if (at < 0) continue;
+          newPlaylist.splice(at + 1, 0, rec.song);
           newQueuedIds.add(rec.song.id);
           newRecentlyRecommended.push({
             songId: rec.song.id,
             timestamp: now,
             artist: rec.song.artist,
           });
+          added++;
         }
 
-        // Update original playlist if shuffled
+        aiDJLog('info', 'seeded', { added, failed, ms: Date.now() - startedAt });
+
         set({
           playlist: newPlaylist,
-          aiDJLastQueueTime: now,
           aiQueuedSongIds: newQueuedIds,
           aiDJRecentlyRecommended: newRecentlyRecommended,
-          aiDJIsLoading: false,
+          aiDJSeeding: false,
           aiDJError: null,
         });
 
-        console.log(`🌱 Seed Queue: Successfully seeded ${allRecommendations.length} recommendations`);
-        toast.success(`🌱 Seeded ${allRecommendations.length} AI recommendations`, {
+        console.log(`🌱 Seed Queue: Successfully seeded ${added} recommendations`);
+        if (added > 0) toast.success(`🌱 Seeded ${added} AI recommendations`, {
           description: 'Recommendations have been scattered throughout your queue',
         });
 
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Failed to seed queue';
         console.error('🌱 Seed Queue Error:', errorMessage);
-        set({ aiDJIsLoading: false, aiDJError: errorMessage });
+        aiDJLog('warn', 'seeding failed', { error: errorMessage });
+        set({ aiDJSeeding: false, aiDJError: errorMessage });
         toast.error('Queue seeding failed', { description: errorMessage });
       }
     },
@@ -2095,6 +2111,7 @@ export const useAudioStore = create<AudioState>()(
       if (state) {
         // Reset transient state
         state.aiDJIsLoading = false;
+        state.aiDJSeeding = false;
         state.aiDJError = null;
         state.aiDJUserActionInProgress = false;
         state._userPauseAt = 0;
