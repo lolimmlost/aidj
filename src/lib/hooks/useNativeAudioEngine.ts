@@ -184,6 +184,10 @@ export function applyQueueCommand(c: NativeQueueCommand) {
     case 'repeat':
       if (c.mode === 'off' || c.mode === 'all' || c.mode === 'one') useAudioStore.setState({ repeatMode: c.mode });
       break;
+    case 'aidj':
+      // Saves to the account too, like the switch in the app.
+      if (typeof c.on === 'boolean' && c.on !== st.aiDJEnabled) st.setAIDJEnabled(c.on);
+      break;
     case 'jump': {
       // The store picks the song; the engine's normal path moves native there.
       const i = indexOf(c.songId, c.position);

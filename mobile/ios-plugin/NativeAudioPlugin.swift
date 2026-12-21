@@ -1685,10 +1685,25 @@ extension NativeAudioPlugin: OfflinePlayer {
 
     // MARK: AI DJ (keep playing, radio)
 
-    /// Keep playing: top up Up next from the AI DJ when it runs low. Default on.
+    /// The AI DJ switch, the same one as the AIDJ tab's (your account's setting): it
+    /// drips a pick in every few songs and keeps Up next from running out. The web
+    /// app tells native its state with every queue; flipping it here tells the web
+    /// app, or saves it to your account when the AIDJ tab isn't running.
     var keepPlaying: Bool {
-        get { UserDefaults.standard.object(forKey: "aidj.keepPlaying") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "aidj.keepPlaying"); if newValue { refillIfNeeded() } }
+        get { UserDefaults.standard.object(forKey: "aidj.webAIDJ") as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "aidj.webAIDJ")
+            diag("ai dj: switched \(newValue ? "on" : "off") on this iPhone")
+            if hasListeners("queueCommand") {
+                notifyListeners("queueCommand", data: ["op": "aidj", "on": newValue])
+            } else {
+                Task {
+                    do { _ = try await apiSend("POST", "api/preferences", ["recommendationSettings": ["aiDJEnabled": newValue]]) }
+                    catch { diag("ai dj: saving the switch failed: \(error.localizedDescription)") }
+                }
+            }
+            if newValue { refillIfNeeded() }
+        }
     }
 
     /// The web app tops up its own queue while it runs; native does it when there's no
@@ -1696,9 +1711,8 @@ extension NativeAudioPlugin: OfflinePlayer {
     /// about to run out.
     func refillIfNeeded() {
         let webCanRefill = hasListeners("trackChanged") && UIApplication.shared.applicationState == .active
-        // Repeat plays the list again instead; AI DJ off in the app means off here too.
-        let webAIDJ = UserDefaults.standard.object(forKey: "aidj.webAIDJ") as? Bool ?? true
-        guard Radio.shouldRefill(enabled: keepPlaying && webAIDJ && repeatMode == "off", upcoming: upcoming.count, online: networkKind != .offline,
+        // Repeat plays the list again instead.
+        guard Radio.shouldRefill(enabled: keepPlaying && repeatMode == "off", upcoming: upcoming.count, online: networkKind != .offline,
                                  webCanRefill: webCanRefill,
                                  lastAskedAgo: lastRefillAsk.map { Date().timeIntervalSince($0) }),
               let cur = currentTrack else { return }

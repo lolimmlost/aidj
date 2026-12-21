@@ -287,10 +287,9 @@ struct NowPlayingSheet: View {
                     .font(.caption).foregroundColor(.secondary)
                 Spacer()
                 Toggle(isOn: Binding(get: { model.keepPlaying }, set: { model.keepPlaying = $0 })) {
-                    Image(systemName: "infinity")
+                    Label("AI DJ", systemImage: "sparkles")
                 }
                 .toggleStyle(.button)
-                .accessibilityLabel("Keep playing")
                 if !model.upNext.isEmpty {
                     Button("Clear", role: .destructive) { model.edit(.clear) }.padding(.leading, 12)
                     Button(editingQueue ? "Done" : "Edit") { editingQueue.toggle() }.padding(.leading, 12)

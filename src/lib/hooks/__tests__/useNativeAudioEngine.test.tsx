@@ -593,6 +593,17 @@ describe('useNativeAudioEngine', () => {
       expect(store.get().repeatMode).toBe('one');
     });
 
+    it('flips the AI DJ switch from native, saving it like the app does', () => {
+      withQueue();
+      const setAIDJEnabled = vi.fn((on: boolean) => store.set({ aiDJEnabled: on }));
+      store.set({ aiDJEnabled: false, setAIDJEnabled } as never);
+      applyQueueCommand({ op: 'aidj', on: true });
+      expect(setAIDJEnabled).toHaveBeenCalledWith(true);
+      applyQueueCommand({ op: 'aidj', on: true }); // already on
+      applyQueueCommand({ op: 'aidj' });
+      expect(setAIDJEnabled).toHaveBeenCalledTimes(1);
+    });
+
     it('jumps to a queued song through the store', () => {
       withQueue();
       applyQueueCommand({ op: 'jump', songId: 'd', position: 1 });

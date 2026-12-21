@@ -1011,12 +1011,12 @@ struct SettingsView: View {
         NavigationView {
             Form {
                 Section {
-                    Toggle("Keep playing", isOn: $keepPlaying)
+                    Toggle("AI DJ", isOn: $keepPlaying)
                     Picker("Songs each time", selection: $batch) {
                         ForEach([1, 3, 5, 10], id: \.self) { Text("\($0)").tag($0) }
                     }
                 } header: { Text("AI DJ") } footer: {
-                    Text("When Up next is down to its last song and the AIDJ tab can't add more (the phone is locked), the AI DJ adds songs like the one playing.")
+                    Text("The same switch as in the AIDJ tab. On: every few songs the AI DJ slips in a pick to play next (drip), and when Up next runs low it adds songs like the one playing, also with the phone locked. Songs each time is how many it adds when the phone is locked.")
                 }
                 Section {
                     Picker("Variety", selection: $variety) {
