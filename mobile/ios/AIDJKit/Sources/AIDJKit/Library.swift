@@ -435,6 +435,20 @@ public enum Radio {
         guard enabled, online, !webCanRefill, upcoming <= max(0, at) else { return false }
         return (lastAskedAgo ?? .infinity) >= 15
     }
+
+    /// The AI DJ's drip while the web app can't (a locked phone): one pick every `every`
+    /// songs played, as the app does. `every` 0 turns it off.
+    public static func shouldDrip(enabled: Bool, played: Int, every: Int, online: Bool, webCanRefill: Bool,
+                                  lastAskedAgo: Double?) -> Bool {
+        guard enabled, online, !webCanRefill, every > 0, played >= every else { return false }
+        return (lastAskedAgo ?? .infinity) >= 15
+    }
+
+    /// Where a drip pick goes in Up next: after the songs you chose to play next (as the
+    /// app's dripInsertIndex), before everything else.
+    public static func dripIndex(sources: [String?]) -> Int {
+        sources.firstIndex { $0 != "next" && $0 != "now" } ?? sources.count
+    }
 }
 
 // MARK: - AIDJ playlists

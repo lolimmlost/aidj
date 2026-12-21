@@ -76,8 +76,10 @@ export interface NativeQueueCommand {
    * `shuffle`: turn shuffle `on` / off; with `original`, native already played the
    * list shuffled and only says from which order. `repeat`: set `mode`.
    * `aidj`: the AI DJ switch was flipped on a native screen (`on`); the app saves it.
+   * `drip`: native's AI DJ dripped `songs` in right after song `after` (a locked phone).
    */
-  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'shuffle' | 'repeat' | 'aidj';
+  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'drip' | 'shuffle' | 'repeat' | 'aidj';
+  after?: string;
   on?: boolean;
   original?: string[];
   mode?: 'off' | 'all' | 'one';
@@ -154,12 +156,17 @@ export interface NativeAudioPlugin {
     aiDJTopUpAt?: number;
     /** The AI DJ's batch size: how many songs native adds each time. */
     aiDJBatch?: number;
+    /** The AI DJ's drip: one pick every this many songs (native drips while locked). */
+    aiDJDripEvery?: number;
     /**
      * Another device is playing (Spotify Connect-style): its name, and what it plays as
      * "Title · Artist". Native shows "Playing on …" with Play here; null when this
      * phone is the player.
      */
     remoteDevice?: string | null;
+    /** The store's song and position, for native to show while it has nothing loaded. */
+    current?: NativeTrack | null;
+    currentAtSec?: number;
     remoteSong?: string | null;
     /**
      * 'native': lock-screen Next/Back move through the queue natively (reported
@@ -228,7 +235,8 @@ export interface NativeAudioPlugin {
   addListener(
     eventName: 'remoteCommand',
     /** 'takeover': Play here on a native screen while another device plays: take playback over. */
-    cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover'; positionSec?: number }) => void,
+    /** `cued` on play: native has nothing loaded (it only showed the store's song): load it. */
+    cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover'; positionSec?: number; cued?: boolean }) => void,
   ): Promise<PluginListenerHandle>;
 
   /** Like / Unlike on the lock screen or in Control Center (#617). Ack it once applied. */

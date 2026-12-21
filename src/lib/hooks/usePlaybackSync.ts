@@ -11,7 +11,7 @@
 import { shouldRestartOnPrevious, RESTART_CURRENT_EVENT } from '@/lib/player/previous';
 import { useEffect, useRef, useMemo } from 'react';
 import { useAudioStore } from '../stores/audio';
-import { createReconnectingWebSocket } from '../utils/websocket';
+import { createReconnectingWebSocket, type ReconnectingWebSocket } from '../utils/websocket';
 import authClient from '../auth/auth-client';
 import { getDeviceInfo } from '../utils/device';
 import { labLog, pageId } from '../dj-lab/log';
@@ -37,6 +37,19 @@ const HEARTBEAT_INTERVAL_MS = 30000;
 let applyingRemoteState = false;
 // Module-level WS reference for sending messages from outside the hook
 let _wsRef: WebSocket | null = null;
+
+/** How long the playback socket may go without hearing anything (it acks a heartbeat every 30 s). */
+const SYNC_STALE_MS = 75_000;
+
+/**
+ * Re-check who is playing: reconnect the socket if it died (iOS kills a suspended
+ * app's connection without telling it) and re-read the server's state. For the
+ * device picker, so a phone that missed a takeover doesn't think it still plays.
+ */
+export function reviveSync(): void {
+  (_wsRef as ReconnectingWebSocket | null)?.revive?.();
+  void fetchAndReconcileState();
+}
 
 /** Tests only: the socket the module-level senders use. */
 export function __setPlaybackSocketForTests(ws: WebSocket | null): void {
@@ -588,7 +601,10 @@ export function usePlaybackSync(): void {
           pushStateToServer();
         }
       } else {
-        // Coming back — check for updates from other devices
+        // Coming back — the socket may have died while we were away (no close event
+        // on iOS): reconnect it now rather than after the watchdog notices.
+        (wsRef.current as ReconnectingWebSocket | null)?.revive?.();
+        // Check for updates from other devices
         fetchAndReconcileState();
         // Also re-pull like/star state: it may have changed out-of-band (e.g.
         // unstarred in the Navidrome client) while the tab was hidden. See #139.
@@ -607,6 +623,7 @@ export function usePlaybackSync(): void {
     // 2. Connect WebSocket
     const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/playback`;
     const ws = createReconnectingWebSocket(wsUrl, {
+      staleMs: SYNC_STALE_MS,
       onOpen: () => {
         console.log('[PlaybackSync] WebSocket connected');
         // Request state from other devices via WS
