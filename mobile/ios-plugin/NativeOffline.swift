@@ -613,10 +613,17 @@ struct OfflineView: View {
                         ForEach(model.visible) { song in
                             Button { model.play(song) } label: { OfflineRow(song: song, isNow: song.id == now.now.id) }
                                 .buttonStyle(.plain)
-                                .swipeActions {
-                                    Button(role: .destructive) { model.remove([song.id]) } label: {
-                                        Label("Remove", systemImage: "trash")
+                                // Same swipes as every song list: left is Add to queue and Play next.
+                                // Removing from the phone is in the long-press menu only.
+                                .swipeActions(edge: .trailing) {
+                                    Button { now.edit(.addToQueue([NativeSong(song)])) } label: {
+                                        Label("Add to queue", systemImage: "text.append")
                                     }
+                                    .tint(.blue)
+                                    Button { now.edit(.playNext([NativeSong(song)])) } label: {
+                                        Label("Play next", systemImage: "text.insert")
+                                    }
+                                    .tint(.orange)
                                 }
                                 .contextMenu {
                                     Button { now.edit(.playNext([NativeSong(song)])) } label: {
@@ -635,12 +642,6 @@ struct OfflineView: View {
                                         Label("Remove from iPhone", systemImage: "trash")
                                     }
                                 }
-                                .swipeActions(edge: .leading) {
-                                    Button { now.edit(.playNext([NativeSong(song)])) } label: {
-                                        Label("Play next", systemImage: "text.insert")
-                                    }
-                                    .tint(.orange)
-                                }
                         }
                     }
                     if !model.noInfo.isEmpty {
@@ -650,8 +651,8 @@ struct OfflineView: View {
                             }
                         } footer: {
                             Text(model.online
-                                 ? "AIDJ asks the server for their title and cover when this screen opens. Swipe a song left to remove just that one."
-                                 : "Swipe a song left to remove just that one.")
+                                 ? "AIDJ asks the server for their title and cover when this screen opens. Long-press a song to remove just that one."
+                                 : "Long-press a song to remove just that one.")
                         }
                     }
                 }
