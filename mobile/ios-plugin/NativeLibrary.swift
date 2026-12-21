@@ -81,15 +81,18 @@ final class LibraryModel: ObservableObject {
         }
     }
 
-    func play(_ list: [LibrarySong], from index: Int) {
+    /// `from` names the list for "Playing from …".
+    func play(_ list: [LibrarySong], from index: Int, context: String? = nil) {
         player?.nativePlay(list.map(NativeSong.init), from: index)
+        player?.playingFrom = context
         nowModel.tick()
     }
 
     /// Play the list shuffled, with shuffle on (turning it off goes back to the list's order).
-    func shuffle(_ list: [LibrarySong]) {
+    func shuffle(_ list: [LibrarySong], context: String? = nil) {
         guard !list.isEmpty else { return }
         player?.nativePlay(list.shuffled().map(NativeSong.init), from: 0)
+        player?.playingFrom = context
         player?.setShuffle(true, original: list.map(\.id))
         nowModel.tick()
     }
@@ -229,7 +232,7 @@ final class LibraryModel: ObservableObject {
         guard let p = player,
               let songs = try? Subsonic.songsByGenre(try await p.libraryGet("getSongsByGenre", ["genre": genre, "count": "200"])),
               !songs.isEmpty else { return nowModel.flash("No songs found for \(genre)") }
-        shuffle(songs)
+        shuffle(songs, context: genre)
     }
 
     /// A random 100 from the whole library.
@@ -237,7 +240,7 @@ final class LibraryModel: ObservableObject {
         guard let p = player,
               let songs = try? Subsonic.randomSongs(try await p.libraryGet("getRandomSongs", ["size": "100"])),
               !songs.isEmpty else { return nowModel.flash("Couldn't load songs") }
-        play(songs, from: 0)
+        play(songs, from: 0, context: "My library")
     }
 
     func albums(ofArtist id: String) async throws -> [LibraryAlbum] {
@@ -289,14 +292,14 @@ struct LibraryView: View {
                 NavigationLink { SongListView(title: "Liked songs", model: model, likedOnly: true, load: { try await model.reloadLiked() }) } label: {
                     Label("All \(model.liked.count) liked songs", systemImage: "heart.fill")
                 }
-                Button { model.shuffle(model.liked) } label: { Label("Shuffle liked songs", systemImage: "shuffle") }
+                Button { model.shuffle(model.liked, context: "Liked songs") } label: { Label("Shuffle liked songs", systemImage: "shuffle") }
             }
         }
         if !model.recentPlays.isEmpty {
             Section("Recently played") {
                 let songs = model.recentPlays.prefix(5).map(\.song)
                 ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
-                    SongRow(song: song, model: model, list: Array(songs), index: i)
+                    SongRow(song: song, model: model, list: Array(songs), index: i, context: "Recently played")
                 }
                 NavigationLink { HistoryView(model: model) } label: { Label("All history", systemImage: "clock") }
             }
@@ -346,7 +349,7 @@ struct LibraryView: View {
         if !model.results.songs.isEmpty {
             Section("Songs") {
                 ForEach(Array(model.results.songs.enumerated()), id: \.element.id) { i, song in
-                    SongRow(song: song, model: model, list: model.results.songs, index: i)
+                    SongRow(song: song, model: model, list: model.results.songs, index: i, context: "Search")
                 }
             }
         }
@@ -528,12 +531,12 @@ struct SongListView: View {
                 if !shown.isEmpty {
                     Section {
                         PlayShuffleRow(count: shown.count == 1 ? "1 song" : "\(shown.count) songs",
-                                       play: { model.play(shown, from: 0) }, shuffle: { model.shuffle(shown) })
+                                       play: { model.play(shown, from: 0, context: title) }, shuffle: { model.shuffle(shown, context: title) })
                     }
                     Section {
                         // By position: a playlist can hold the same song twice.
                         ForEach(Array(shown.enumerated()), id: \.offset) { i, song in
-                            SongRow(song: song, model: model, list: shown, index: i,
+                            SongRow(song: song, model: model, list: shown, index: i, context: title,
                                     onRemove: playlistId == nil ? nil : { remove(at: IndexSet(integer: i)) })
                         }
                         .onDelete(perform: playlistId == nil ? nil : remove)
@@ -639,18 +642,21 @@ struct SongRow: View {
     let index: Int
     /// On an editable playlist: "Remove from playlist".
     var onRemove: (() -> Void)?
+    /// The list's name, for "Playing from …".
+    let context: String?
     /// Shown on the right in place of the length (History: the time played).
     var detail: String?
     /// Added after the subtitle (History: "skipped").
     var note: String?
 
-    init(song: LibrarySong, model: LibraryModel, list: [LibrarySong], index: Int, onRemove: (() -> Void)? = nil,
-         detail: String? = nil, note: String? = nil) {
+    init(song: LibrarySong, model: LibraryModel, list: [LibrarySong], index: Int, context: String? = nil,
+         onRemove: (() -> Void)? = nil, detail: String? = nil, note: String? = nil) {
         self.song = song
         self.model = model
         self.now = model.nowModel
         self.list = list
         self.index = index
+        self.context = context
         self.onRemove = onRemove
         self.detail = detail
         self.note = note
@@ -658,7 +664,7 @@ struct SongRow: View {
 
     var body: some View {
         let liked = model.isLiked(song)
-        Button { model.play(list, from: index) } label: {
+        Button { model.play(list, from: index, context: context) } label: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.title)
@@ -768,14 +774,14 @@ struct HistoryView: View {
                     Section {
                         let n = unique.count
                         PlayShuffleRow(count: (n == 1 ? "1 song" : "\(n) songs") + (done ? "" : "+"),
-                                       play: { model.play(unique, from: 0) }, shuffle: { model.shuffle(unique) })
+                                       play: { model.play(unique, from: 0, context: "History") }, shuffle: { model.shuffle(unique, context: "History") })
                     }
                 }
                 ForEach(days) { group in
                     Section(header: Text(Self.dayName(group.id))) {
                         ForEach(group.rows, id: \.self) { i in
                             let e = list[i]
-                            SongRow(song: e.song, model: model, list: songs, index: i,
+                            SongRow(song: e.song, model: model, list: songs, index: i, context: "History",
                                     detail: e.playedAt.formatted(date: .omitted, time: .shortened),
                                     note: e.skipped ? "skipped" : nil)
                                 .onAppear { if !filtering && e.id == entries.last?.id { Task { await more() } } }
@@ -1108,17 +1114,19 @@ struct SettingsView: View {
     @State private var variety = "medium"
     @State private var waiting = 0
     @State private var totals = TrackStore.Totals()
+    @State private var webDebug = NativeAudioPlugin.shared?.webDebug ?? true
+    @State private var confirmClear = false
 
     var body: some View {
         NavigationView {
             Form {
                 Section {
-                    Toggle("Keep playing", isOn: $keepPlaying)
+                    Toggle("AI DJ", isOn: $keepPlaying)
                     Picker("Songs each time", selection: $batch) {
                         ForEach([1, 3, 5, 10], id: \.self) { Text("\($0)").tag($0) }
                     }
                 } header: { Text("AI DJ") } footer: {
-                    Text("When Up next is down to its last song and the AIDJ tab can't add more (the phone is locked), the AI DJ adds songs like the one playing.")
+                    Text("The same switch as in the AIDJ tab. On: every few songs the AI DJ slips in a pick to play next (drip), and when Up next runs low it adds songs like the one playing, also with the phone locked. Songs each time is how many it adds when the phone is locked.")
                 }
                 Section {
                     Picker("Variety", selection: $variety) {
@@ -1140,7 +1148,21 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Section {
+                    Toggle("Debug mode", isOn: $webDebug)
+                    NavigationLink("Diagnostics") { DeveloperFactsView() }
+                    NavigationLink("Recent log") { RecentLogView() }
+                    Button("Clear songs stored automatically", role: .destructive) { confirmClear = true }
+                } header: { Text("Developer") } footer: {
+                    Text("Debug mode shows the console in the AIDJ tab and logs more; switching it reloads that tab. Clearing keeps the songs you downloaded.")
+                }
             }
+            .confirmationDialog("Clear songs stored automatically?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Clear", role: .destructive) {
+                    NativeAudioPlugin.shared?.clearAutoCache()
+                    model.nowModel.flash("Cleared songs stored automatically")
+                }
+            } message: { Text("Songs you downloaded stay. The others download again when they play.") }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -1163,7 +1185,56 @@ struct SettingsView: View {
             totals = NativeAudioPlugin.shared?.storedTotals() ?? TrackStore.Totals()
         }
         .onChange(of: keepPlaying) { model.player?.keepPlaying = $0 }
+        .onChange(of: webDebug) { NativeAudioPlugin.shared?.webDebug = $0 }
         .onChange(of: batch) { model.player?.refillBatch = $0 }
         .onChange(of: variety) { model.player?.radioVariety = $0 }
+    }
+}
+
+/// Settings → Developer → Diagnostics.
+@available(iOS 15.0, *)
+struct DeveloperFactsView: View {
+    @State private var facts: [(String, String)] = []
+    var body: some View {
+        List {
+            ForEach(facts, id: \.0) { f in
+                HStack {
+                    Text(f.0)
+                    Spacer()
+                    Text(f.1).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+            }
+        }
+        .navigationTitle("Diagnostics")
+        .task {
+            while !Task.isCancelled {
+                facts = NativeAudioPlugin.shared?.developerFacts() ?? []
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+}
+
+/// Settings → Developer → Recent log: the plugin's last diagnostic lines, newest first.
+@available(iOS 15.0, *)
+struct RecentLogView: View {
+    @State private var lines: [String] = []
+    var body: some View {
+        List(Array(lines.reversed().enumerated()), id: \.offset) { _, line in
+            Text(line).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        }
+        .listStyle(.plain)
+        .navigationTitle("Recent log")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Copy") { UIPasteboard.general.string = lines.joined(separator: "\n") }
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                lines = NativeAudioPlugin.shared?.recentLog ?? []
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
     }
 }

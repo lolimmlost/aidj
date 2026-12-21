@@ -75,8 +75,9 @@ export interface NativeQueueCommand {
    * `ai`: songs native's AI DJ added at the end (kept as AI DJ picks, not yours).
    * `shuffle`: turn shuffle `on` / off; with `original`, native already played the
    * list shuffled and only says from which order. `repeat`: set `mode`.
+   * `aidj`: the AI DJ switch was flipped on a native screen (`on`); the app saves it.
    */
-  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'shuffle' | 'repeat';
+  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'shuffle' | 'repeat' | 'aidj';
   on?: boolean;
   original?: string[];
   mode?: 'off' | 'all' | 'one';
