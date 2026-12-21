@@ -544,7 +544,10 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       resetPerSong(song);
       optsRef.current.setIsLoading(true);
       nativeLog('info', 'play', { songId: song.id, title: song.title || song.name, fromSec: atSec > 0.5 ? Math.round(atSec) : 0 });
-      void NativeAudio.play(nativeTrack(song)).catch((e) => {
+      void NativeAudio.play(nativeTrack(song)).then((r) => {
+        // JS was asleep when Play was pressed and native started the song itself: leave it where it is.
+        if (r?.alreadyPlaying && pendingSeekRef.current?.songId === song.id) pendingSeekRef.current = null;
+      }).catch((e) => {
         nativeProblem('play failed', { songId: song.id }, e);
         optsRef.current.setIsLoading(false);
       });
@@ -638,12 +641,23 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
 
     const unsubscribe = useAudioStore.subscribe((s, prev) => {
       const songChanged = s.playlist[s.currentSongIndex]?.id !== prev.playlist[prev.currentSongIndex]?.id;
+      // Skipped or picked while paused: the store still holds the last song's position, and
+      // native would show (and Play would start) the new song there. A position that came
+      // with the song (another device, a handoff) differs from the old one and is kept.
+      if (songChanged && !catchingUp && !s.isPlaying && s.currentTime > 0 && s.currentTime === prev.currentTime) {
+        s.setCurrentTime(0);
+      }
       if (songChanged || s.isPlaying !== prev.isPlaying) sync();
       if (songChanged || s.playlist !== prev.playlist || s.currentSongIndex !== prev.currentSongIndex
           || s.crossfadeDuration !== prev.crossfadeDuration || s.repeatMode !== prev.repeatMode
-          || s.isShuffled !== prev.isShuffled || s.remoteDevice !== prev.remoteDevice) {
+          || s.isShuffled !== prev.isShuffled || s.remoteDevice !== prev.remoteDevice
+          || s.aiDJEnabled !== prev.aiDJEnabled) {
         pushQueue();
       }
+    });
+    // The AI DJ's settings go out with the queue: a change must reach native before a lock.
+    const unsubscribePrefs = usePreferencesStore.subscribe((p, prev) => {
+      if (p.preferences?.recommendationSettings !== prev.preferences?.recommendationSettings) pushQueue();
     });
 
     const handles = [
@@ -722,6 +736,10 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           try {
             const st = useAudioStore.getState();
             const wasPlaying = st.isPlaying;
+            // Native counted this song for its own drip (locked phone): undo nextSong's count.
+            if (e.nativeDrips && st.aiDJEnabled && e.reason !== 'previous') {
+              useAudioStore.setState({ songsPlayedSinceLastRec: (st.songsPlayedSinceLastRec ?? 0) - 1 });
+            }
             if (e.reason === 'previous') st.previousSong();
             else st.nextSong(e.reason === 'skip'); // a skip bypasses repeat-one, like the Next button
             // nextSong starts playback when repeat-all wraps; a native skip made while paused stays paused.
@@ -806,7 +824,8 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
             if (!song) break;
             loadedIdRef.current = null;
             resumableId = song.id;
-            if (!s.isPlaying) s.setIsPlaying(true); // as the web play button does with native audio
+            if (s.isPlaying) { sync(); break; }
+            s.setIsPlaying(true); // as the web play button does with native audio
             break;
           }
         }
@@ -825,6 +844,9 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         wantsRef.current = true;
         catchingUp = true;
         try {
+          // Picked on this phone: it is the player now. playSong refuses while another
+          // device plays, which left the store on that device's song.
+          if (useAudioStore.getState().remoteDevice) useAudioStore.setState({ remoteDevice: null });
           const st = useAudioStore.getState();
           st.playSong(first.id, songs);
           // Native plays it in the order sent: shuffle is off until native says otherwise
@@ -888,6 +910,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       removeTripwire();
       document.removeEventListener('visibilitychange', onHidden);
       unsubscribe();
+      unsubscribePrefs();
       handles.forEach((h) => void h.then((x) => x.remove()));
     };
   }, [enabled]);

@@ -96,8 +96,22 @@ vi.mock('@/lib/stores/audio', () => ({
     return i;
   },
 }));
+const prefs = vi.hoisted(() => {
+  type P = { preferences: { playbackSettings: { scrobbleThreshold: number }; recommendationSettings?: Record<string, unknown> } };
+  let state: P = { preferences: { playbackSettings: { scrobbleThreshold: 50 } } };
+  const subs = new Set<(s: P, prev: P) => void>();
+  return {
+    getState: () => state,
+    subscribe: (cb: (s: P, prev: P) => void) => { subs.add(cb); return () => subs.delete(cb); },
+    setRec: (recommendationSettings?: Record<string, unknown>) => {
+      const prev = state;
+      state = { preferences: { ...prev.preferences, recommendationSettings } };
+      subs.forEach((cb) => cb(state, prev));
+    },
+  };
+});
 vi.mock('@/lib/stores/preferences', () => ({
-  usePreferencesStore: { getState: () => ({ preferences: { playbackSettings: { scrobbleThreshold: 50 } } }) },
+  usePreferencesStore: prefs,
 }));
 const navidrome = vi.hoisted(() => ({
   scrobbleSong: vi.fn(() => Promise.resolve(true)),
@@ -568,6 +582,78 @@ describe('useNativeAudioEngine', () => {
     tick('a', 0);
     expect(native.calls.filter((c) => c.name === 'play').map((c) => (c.arg as { id: string }).id)).toEqual(['a']);
     expect(native.calls.find((c) => c.name === 'seek')?.arg).toEqual({ positionSec: 42 });
+  });
+
+  it("starts a song skipped to while paused from 0, not the last song's position", async () => {
+    store.set({ currentTime: 113 });
+    setup();
+    await flush();
+    expect(lastQueue()).toMatchObject({ currentSongId: 'a', currentAtSec: 113 });
+    act(() => store.set({ currentSongIndex: 1 }));
+    expect(lastQueue()).toMatchObject({ currentSongId: 'b', currentAtSec: 0 });
+    act(() => native.emit('remoteCommand', { command: 'play', cued: true }));
+    tick('b', 0);
+    expect(native.calls.filter((c) => c.name === 'play').map((c) => (c.arg as { id: string }).id)).toEqual(['b']);
+    expect(names()).not.toContain('seek');
+  });
+
+  it("keeps the position that comes with another device's song", async () => {
+    store.set({ currentTime: 113 });
+    setup();
+    await flush();
+    act(() => store.set({ currentSongIndex: 1, currentTime: 30 }));
+    expect(lastQueue()).toMatchObject({ currentSongId: 'b', currentAtSec: 30 });
+  });
+
+  it('tells native at once when the AI DJ or its settings change', async () => {
+    store.set({ aiDJEnabled: true });
+    setup();
+    await flush();
+    act(() => store.set({ aiDJEnabled: false }));
+    expect(lastQueue()).toMatchObject({ aiDJ: false });
+    act(() => prefs.setRec({ aiDJDripInterval: 5 }));
+    expect(lastQueue()).toMatchObject({ aiDJDripEvery: 5 });
+    act(() => prefs.setRec(undefined));
+  });
+
+  it("doesn't count a song native already counted for its drip", async () => {
+    setup();
+    await flush();
+    act(() => store.set({ isPlaying: true, aiDJEnabled: true, songsPlayedSinceLastRec: 2 } as never));
+    const change = { songId: 'b', previousSongId: 'a', previousPositionSec: 199, previousDurationSec: 200, reason: 'ended' };
+    act(() => native.emit('trackChanged', { ...change, nativeDrips: true }));
+    // this mock's nextSong doesn't count, the real one adds 1: 1 + 1 = 2, unchanged
+    expect((store.get() as unknown as { songsPlayedSinceLastRec: number }).songsPlayedSinceLastRec).toBe(1);
+    act(() => native.emit('trackChanged', { ...change, songId: 'c', previousSongId: 'b' }));
+    expect((store.get() as unknown as { songsPlayedSinceLastRec: number }).songsPlayedSinceLastRec).toBe(1);
+  });
+
+  it('a song picked on a native screen wins over another device that plays', async () => {
+    setup();
+    await flush();
+    const playSong = vi.fn((_id: string, list: never[]) => {
+      if ((store.get() as unknown as { remoteDevice?: unknown }).remoteDevice) return; // the real store refuses
+      store.set({ playlist: list, currentSongIndex: 0, isPlaying: true } as never);
+    });
+    act(() => store.set({ playSong, remoteDevice: { deviceId: 'd2', deviceName: 'Mac', isPlaying: true } } as never));
+    act(() => native.emit('queueReplaced', { index: 0, songs: [{ id: 'y', title: 'Y', artist: '' }] }));
+    expect(store.get().playlist.map((x) => x.id)).toEqual(['y']);
+    expect(lastQueue()).toMatchObject({ currentSongId: 'y', remoteDevice: null });
+    expect(names()).not.toContain('play'); // native already plays it
+  });
+
+  it("leaves a song native started itself where it is (JS was asleep)", async () => {
+    store.set({ currentTime: 42 });
+    setup();
+    await flush();
+    const play = native.plugin.play;
+    native.plugin.play = (() => Promise.resolve({ alreadyPlaying: true })) as never;
+    try {
+      act(() => native.emit('remoteCommand', { command: 'play', cued: true }));
+      await flush();
+      tick('a', 60);
+      expect(names()).not.toContain('seek');
+    } finally { native.plugin.play = play; }
   });
 
   it('tells native which device plays elsewhere, and clears it when that device stops', async () => {
