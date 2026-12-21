@@ -62,7 +62,7 @@ final class LibraryModel: ObservableObject {
             // History is AIDJ's own (not Navidrome): a failure here doesn't hide the rest.
             if let h = try? await historyPage(before: nil, limit: 20) { recentPlays = h.entries }
         } catch {
-            self.error = "Couldn't load your library: \(error)"
+            self.error = "Couldn't load your library: \(error.localizedDescription)"
         }
     }
 
@@ -388,17 +388,23 @@ struct ArtistView: View {
     let artist: LibraryArtist
     @ObservedObject var model: LibraryModel
     @State private var albums: [LibraryAlbum] = []
+    @State private var loading = true
     @State private var error: String?
 
     var body: some View {
         VStack(spacing: 0) {
             List {
+                if loading && albums.isEmpty { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
                 if let error { Text(error).foregroundColor(.secondary) }
+                if !loading && error == nil && albums.isEmpty { Text("No albums.").foregroundColor(.secondary) }
                 ForEach(albums) { AlbumLink(album: $0, model: model) }
             }
+            .listStyle(.insetGrouped)
+            .refreshable { await load() }
             NowBar(now: model.nowModel)
         }
         .navigationTitle(artist.name)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { model.nowModel.startRadio(kind: "artist", id: artist.id, name: artist.name) } label: {
@@ -407,8 +413,14 @@ struct ArtistView: View {
                 .accessibilityLabel("Start radio")
             }
         }
-        .task {
-            do { albums = try await model.albums(ofArtist: artist.id) } catch { self.error = "Couldn't load albums: \(error)" }
+        .task { if albums.isEmpty { await load() } }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do { albums = try await model.albums(ofArtist: artist.id); error = nil } catch {
+            self.error = "Couldn't load albums: \(error.localizedDescription)"
         }
     }
 }
@@ -515,20 +527,8 @@ struct SongListView: View {
                 }
                 if !shown.isEmpty {
                     Section {
-                        HStack(spacing: 12) {
-                            Button { model.play(shown, from: 0) } label: {
-                                HStack(spacing: 6) { Image(systemName: "play.fill"); Text("Play") }
-                                    .foregroundColor(.white).lineLimit(1).fixedSize()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            Button { model.shuffle(shown) } label: {
-                                HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }
-                                    .lineLimit(1).fixedSize()
-                            }
-                            .buttonStyle(.bordered)
-                            Spacer()
-                            Text(shown.count == 1 ? "1 song" : "\(shown.count) songs").font(.caption).foregroundColor(.secondary)
-                        }
+                        PlayShuffleRow(count: shown.count == 1 ? "1 song" : "\(shown.count) songs",
+                                       play: { model.play(shown, from: 0) }, shuffle: { model.shuffle(shown) })
                     }
                     Section {
                         // By position: a playlist can hold the same song twice.
@@ -553,7 +553,7 @@ struct SongListView: View {
             Button("Delete playlist", role: .destructive) {
                 guard let id = playlistId else { return }
                 Task {
-                    do { try await model.deletePlaylist(id); dismiss() } catch { self.error = "Couldn't delete: \(error)" }
+                    do { try await model.deletePlaylist(id); dismiss() } catch { self.error = "Couldn't delete: \(error.localizedDescription)" }
                 }
             }
         }
@@ -596,7 +596,7 @@ struct SongListView: View {
     private func reload() async {
         loading = true
         defer { loading = false }
-        do { songs = try await load(); error = nil } catch { self.error = "Couldn't load: \(error)" }
+        do { songs = try await load(); error = nil } catch { self.error = "Couldn't load: \(error.localizedDescription)" }
     }
 
     /// `idx`: positions in the list on screen (it may be filtered).
@@ -610,7 +610,7 @@ struct SongListView: View {
                 for s in gone { try await model.removeFromPlaylist(id, songId: s.id) }
                 await model.loadEditable()
             } catch {
-                self.error = "Couldn't remove: \(error)"
+                self.error = "Couldn't remove: \(error.localizedDescription)"
                 await reload()
             }
         }
@@ -622,7 +622,7 @@ struct SongListView: View {
         let order = songs.map(\.id)
         Task {
             do { try await model.reorderPlaylist(id, songIds: order) } catch {
-                self.error = "Couldn't save the order: \(error)"
+                self.error = "Couldn't save the order: \(error.localizedDescription)"
                 await reload()
             }
         }
@@ -639,14 +639,21 @@ struct SongRow: View {
     let index: Int
     /// On an editable playlist: "Remove from playlist".
     var onRemove: (() -> Void)?
+    /// Shown on the right in place of the length (History: the time played).
+    var detail: String?
+    /// Added after the subtitle (History: "skipped").
+    var note: String?
 
-    init(song: LibrarySong, model: LibraryModel, list: [LibrarySong], index: Int, onRemove: (() -> Void)? = nil) {
+    init(song: LibrarySong, model: LibraryModel, list: [LibrarySong], index: Int, onRemove: (() -> Void)? = nil,
+         detail: String? = nil, note: String? = nil) {
         self.song = song
         self.model = model
         self.now = model.nowModel
         self.list = list
         self.index = index
         self.onRemove = onRemove
+        self.detail = detail
+        self.note = note
     }
 
     var body: some View {
@@ -657,7 +664,7 @@ struct SongRow: View {
                     Text(song.title)
                         .foregroundColor(now.now.id == song.id ? .accentColor : .primary)
                         .lineLimit(1)
-                    Text(song.subtitle)
+                    Text([song.subtitle, note ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
                 Spacer()
@@ -665,7 +672,9 @@ struct SongRow: View {
                     Image(systemName: "arrow.down.circle.fill").font(.caption).foregroundColor(.secondary)
                 }
                 if liked { Image(systemName: "heart.fill").font(.caption).foregroundColor(.pink) }
-                if let d = song.durationSec {
+                if let detail {
+                    Text(detail).font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                } else if let d = song.durationSec {
                     Text(String(format: "%d:%02d", Int(d) / 60, Int(d) % 60))
                         .font(.caption.monospacedDigit()).foregroundColor(.secondary)
                 }
@@ -708,7 +717,8 @@ struct SongRow: View {
     }
 }
 
-/// AIDJ's listening history, newest first, a page at a time.
+/// AIDJ's listening history, newest first, a page at a time, grouped by day.
+/// Laid out like the song lists: filter, Play / Shuffle and the count, inset groups.
 @available(iOS 15.0, *)
 struct HistoryView: View {
     @ObservedObject var model: LibraryModel
@@ -717,22 +727,66 @@ struct HistoryView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var done = false
+    @State private var filter = ""
+
+    private var shown: [HistoryEntry] {
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return entries }
+        return entries.filter {
+            $0.title.lowercased().contains(q) || $0.artist.lowercased().contains(q) || ($0.album ?? "").lowercased().contains(q)
+        }
+    }
+    private var filtering: Bool { !filter.trimmingCharacters(in: .whitespaces).isEmpty }
+    /// Each song once, as last played: what Play and Shuffle use.
+    private var unique: [LibrarySong] {
+        var seen = Set<String>()
+        return shown.compactMap { seen.insert($0.songId).inserted ? $0.song : nil }
+    }
+    /// Plays of one day, by their position in `shown`.
+    private struct Day: Identifiable {
+        let id: Date
+        var rows: [Int]
+    }
+    private var days: [Day] {
+        let cal = Calendar.current
+        var out: [Day] = []
+        for (i, e) in shown.enumerated() {
+            let d = cal.startOfDay(for: e.playedAt)
+            if out.last?.id == d { out[out.count - 1].rows.append(i) } else { out.append(Day(id: d, rows: [i])) }
+        }
+        return out
+    }
 
     var body: some View {
+        let list = shown
+        let songs = list.map(\.song)
         VStack(spacing: 0) {
             List {
                 if let error { Text(error).foregroundColor(.secondary) }
-                ForEach(Array(entries.enumerated()), id: \.element.id) { i, e in
-                    VStack(alignment: .leading, spacing: 2) {
-                        SongRow(song: e.song, model: model, list: entries.map(\.song), index: i)
-                        Text(when(e)).font(.caption2).foregroundColor(.secondary)
+                if filtering && list.isEmpty && !loading { Text("No matches.").foregroundColor(.secondary) }
+                if !list.isEmpty {
+                    Section {
+                        let n = unique.count
+                        PlayShuffleRow(count: (n == 1 ? "1 song" : "\(n) songs") + (done ? "" : "+"),
+                                       play: { model.play(unique, from: 0) }, shuffle: { model.shuffle(unique) })
                     }
-                    .onAppear { if i == entries.count - 1 { Task { await more() } } }
+                }
+                ForEach(days) { group in
+                    Section(header: Text(Self.dayName(group.id))) {
+                        ForEach(group.rows, id: \.self) { i in
+                            let e = list[i]
+                            SongRow(song: e.song, model: model, list: songs, index: i,
+                                    detail: e.playedAt.formatted(date: .omitted, time: .shortened),
+                                    note: e.skipped ? "skipped" : nil)
+                                .onAppear { if !filtering && e.id == entries.last?.id { Task { await more() } } }
+                        }
+                    }
                 }
                 if loading { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
                 if done && entries.isEmpty { Text("No plays yet.").foregroundColor(.secondary) }
             }
-            .listStyle(.plain)
+            .listStyle(.insetGrouped)
+            .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter history")
             .refreshable { entries = []; next = nil; done = false; await more() }
             NowBar(now: model.nowModel)
         }
@@ -752,18 +806,41 @@ struct HistoryView: View {
             done = page.next == nil
             error = nil
         } catch {
-            self.error = "Couldn't load history: \(error)"
+            self.error = "Couldn't load history: \(error.localizedDescription)"
         }
     }
 
-    private static let relative: RelativeDateTimeFormatter = {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .short
-        return f
-    }()
+    /// "Today", "Yesterday", else "Friday, December 18".
+    private static func dayName(_ day: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(day) { return "Today" }
+        if cal.isDateInYesterday(day) { return "Yesterday" }
+        return day.formatted(.dateTime.weekday(.wide).month(.wide).day())
+    }
+}
 
-    private func when(_ e: HistoryEntry) -> String {
-        Self.relative.localizedString(for: e.playedAt, relativeTo: Date()) + (e.skipped ? " · skipped" : "")
+/// Play and Shuffle with the count, at the top of every song list.
+@available(iOS 15.0, *)
+struct PlayShuffleRow: View {
+    let count: String
+    let play: () -> Void
+    let shuffle: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: play) {
+                HStack(spacing: 6) { Image(systemName: "play.fill"); Text("Play") }
+                    .foregroundColor(.white).lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.borderedProminent)
+            Button(action: shuffle) {
+                HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }
+                    .lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.bordered)
+            Spacer()
+            Text(count).font(.caption).foregroundColor(.secondary)
+        }
     }
 }
 
@@ -813,21 +890,28 @@ struct AllArtistsView: View {
             List {
                 if let error { Text(error).foregroundColor(.secondary) }
                 if artists.isEmpty && error == nil { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
+                if !filter.trimmingCharacters(in: .whitespaces).isEmpty && shown.isEmpty && !artists.isEmpty {
+                    Text("No matches.").foregroundColor(.secondary)
+                }
                 ForEach(shown) { ar in
                     NavigationLink { ArtistView(artist: ar, model: model) } label: {
                         LabeledRow(title: ar.name, detail: ar.albumCount.map { "\($0) album\($0 == 1 ? "" : "s")" })
                     }
                 }
             }
-            .listStyle(.plain)
-            .searchable(text: $filter, prompt: "Filter artists")
+            .listStyle(.insetGrouped)
+            .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter artists")
+            .refreshable { await load() }
             NowBar(now: model.nowModel)
         }
         .navigationTitle("Artists")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            guard artists.isEmpty else { return }
-            do { artists = try await model.allArtists() } catch { self.error = "Couldn't load artists: \(error)" }
+        .task { if artists.isEmpty { await load() } }
+    }
+
+    private func load() async {
+        do { artists = try await model.allArtists(); error = nil } catch {
+            self.error = "Couldn't load artists: \(error.localizedDescription)"
         }
     }
 }
@@ -858,7 +942,7 @@ struct AlbumListView: View {
                 if loading { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
                 if done && albums.isEmpty { Text("No albums.").foregroundColor(.secondary) }
             }
-            .listStyle(.plain)
+            .listStyle(.insetGrouped)
             .refreshable { albums = []; done = false; await more() }
             NowBar(now: model.nowModel)
         }
@@ -879,7 +963,7 @@ struct AlbumListView: View {
             done = page.count < 50 || type == "random"
             error = nil
         } catch {
-            self.error = "Couldn't load albums: \(error)"
+            self.error = "Couldn't load albums: \(error.localizedDescription)"
         }
     }
 }
@@ -888,26 +972,44 @@ struct AlbumListView: View {
 struct GenresView: View {
     @ObservedObject var model: LibraryModel
     @State private var genres: [LibraryGenre] = []
+    @State private var loading = true
     @State private var error: String?
+    @State private var filter = ""
+
+    private var shown: [LibraryGenre] {
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        return q.isEmpty ? genres : genres.filter { $0.name.lowercased().contains(q) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             List {
+                if loading && genres.isEmpty { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
                 if let error { Text(error).foregroundColor(.secondary) }
-                ForEach(genres) { g in
+                if !filter.trimmingCharacters(in: .whitespaces).isEmpty && shown.isEmpty && !genres.isEmpty {
+                    Text("No matches.").foregroundColor(.secondary)
+                }
+                ForEach(shown) { g in
                     NavigationLink { AlbumListView(title: g.name, type: "byGenre", genre: g.name, model: model) } label: {
                         LabeledRow(title: g.name, detail: "\(g.songCount) songs · \(g.albumCount) albums")
                     }
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.insetGrouped)
+            .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .always), prompt: "Filter genres")
+            .refreshable { await load() }
             NowBar(now: model.nowModel)
         }
         .navigationTitle("Genres")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            guard genres.isEmpty else { return }
-            do { genres = try await model.genres() } catch { self.error = "Couldn't load genres: \(error)" }
+        .task { if genres.isEmpty { await load() } }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do { genres = try await model.genres(); error = nil } catch {
+            self.error = "Couldn't load genres: \(error.localizedDescription)"
         }
     }
 }
@@ -973,7 +1075,7 @@ struct PlaylistPicker: View {
                 model.nowModel.flash(songs.isEmpty ? "Made \(n)" : "Made \(n) with \(what)")
                 dismiss()
             } catch {
-                self.error = "Couldn't make it: \(error)"
+                self.error = "Couldn't make it: \(error.localizedDescription)"
             }
         }
     }
@@ -988,7 +1090,7 @@ struct PlaylistPicker: View {
                 model.nowModel.flash("Added \(what) to \(name)")
                 dismiss()
             } catch {
-                self.error = "Couldn't add: \(error)"
+                self.error = "Couldn't add: \(error.localizedDescription)"
             }
         }
     }

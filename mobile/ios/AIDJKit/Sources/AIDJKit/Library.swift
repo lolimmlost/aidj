@@ -95,7 +95,7 @@ public struct SearchResults: Equatable {
     public var isEmpty: Bool { artists.isEmpty && albums.isEmpty && songs.isEmpty }
 }
 
-public enum SubsonicError: Error, Equatable, CustomStringConvertible {
+public enum SubsonicError: LocalizedError, Equatable, CustomStringConvertible {
     case notJSON
     case failed(String)
 
@@ -105,6 +105,9 @@ public enum SubsonicError: Error, Equatable, CustomStringConvertible {
         case .failed(let m): return m
         }
     }
+
+    /// So `localizedDescription` reads the same as `description` on screen.
+    public var errorDescription: String? { description }
 }
 
 public enum Subsonic {
