@@ -12,6 +12,10 @@
 import { getAuthToken, getPlaylist, type Song } from './navidrome';
 import { getConfig } from '../config/config';
 import { ServiceError } from '../utils';
+import type { NavidromeOwner } from './navidrome-users';
+
+/** The admin token, or the owner's: smart playlists run as their owner (see NavidromeOwner). */
+const tokenFor = async (owner?: NavidromeOwner) => owner?.token ?? getAuthToken();
 
 // ============================================================================
 // Types — Navidrome .nsp rule format
@@ -95,13 +99,14 @@ export async function createSmartPlaylist(
   name: string,
   rules: SmartPlaylistRules,
   isPublic: boolean = false,
+  owner?: NavidromeOwner,
 ): Promise<NavidromePlaylistResponse> {
   const config = getConfig();
   if (!config.navidromeUrl) {
     throw new ServiceError('NAVIDROME_CONFIG_ERROR', 'Navidrome URL not configured');
   }
 
-  const adminToken = await getAuthToken();
+  const adminToken = await tokenFor(owner);
   const cleanRules = sanitizeRules(rules);
 
   const response = await fetch(`${config.navidromeUrl}/api/playlist`, {
@@ -172,9 +177,10 @@ export async function getSmartPlaylistSongs(
   playlistId: string,
   _start: number = 0,
   limit: number = 500,
+  owner?: NavidromeOwner,
 ): Promise<Song[]> {
   // Use Subsonic API — returns proper SubsonicSong entries with correct IDs
-  const playlist = await getPlaylist(playlistId);
+  const playlist = await getPlaylist(playlistId, owner?.creds);
   const entries = playlist.entry || [];
 
   const songs = entries.slice(0, limit).map((entry): Song => ({
@@ -201,13 +207,13 @@ export async function getSmartPlaylistSongs(
 /**
  * Delete a smart playlist from Navidrome.
  */
-export async function deleteSmartPlaylist(playlistId: string): Promise<void> {
+export async function deleteSmartPlaylist(playlistId: string, owner?: NavidromeOwner): Promise<void> {
   const config = getConfig();
   if (!config.navidromeUrl) {
     throw new ServiceError('NAVIDROME_CONFIG_ERROR', 'Navidrome URL not configured');
   }
 
-  const adminToken = await getAuthToken();
+  const adminToken = await tokenFor(owner);
 
   const response = await fetch(`${config.navidromeUrl}/api/playlist/${playlistId}`, {
     method: 'DELETE',
@@ -273,16 +279,17 @@ export async function listSmartPlaylists(): Promise<NavidromePlaylistResponse[]>
 export async function previewSmartPlaylistRules(
   rules: SmartPlaylistRules,
   limit: number = 50,
+  owner?: NavidromeOwner,
 ): Promise<Song[]> {
   const tempName = `__aidj_preview_${Date.now()}`;
 
   let tempPlaylist: NavidromePlaylistResponse | null = null;
   try {
     // Create temporary smart playlist
-    tempPlaylist = await createSmartPlaylist(tempName, rules);
+    tempPlaylist = await createSmartPlaylist(tempName, rules, false, owner);
 
     // Fetch songs from it
-    const songs = await getSmartPlaylistSongs(tempPlaylist.id, 0, limit);
+    const songs = await getSmartPlaylistSongs(tempPlaylist.id, 0, limit, owner);
     console.log(`🔍 Preview smart playlist ${tempPlaylist.id}: ${songs.length} songs matched`);
 
     return songs;
@@ -290,7 +297,7 @@ export async function previewSmartPlaylistRules(
     // Always clean up the temporary playlist
     if (tempPlaylist) {
       try {
-        await deleteSmartPlaylist(tempPlaylist.id);
+        await deleteSmartPlaylist(tempPlaylist.id, owner);
       } catch (cleanupError) {
         console.warn('Failed to clean up temp preview playlist:', cleanupError);
       }
@@ -310,6 +317,7 @@ export async function previewSmartPlaylistRules(
 export async function getRandomSongsFromRules(
   rules: SmartPlaylistRules,
   count: number = 50,
+  owner?: NavidromeOwner,
 ): Promise<Song[]> {
   // Force random sort and limit
   const randomRules: SmartPlaylistRules = {
@@ -318,7 +326,7 @@ export async function getRandomSongsFromRules(
     limit: count,
   };
 
-  return previewSmartPlaylistRules(randomRules, count);
+  return previewSmartPlaylistRules(randomRules, count, owner);
 }
 
 /**
@@ -334,7 +342,7 @@ export async function getRandomSongsFiltered(options: {
   maxPlayCount?: number;
   minRating?: number;
   count?: number;
-} = {}): Promise<Song[]> {
+} = {}, owner?: NavidromeOwner): Promise<Song[]> {
   const conditions: RuleCondition[] = [];
 
   if (options.genre) {
@@ -366,7 +374,7 @@ export async function getRandomSongsFiltered(options: {
     limit: options.count || 50,
   };
 
-  return getRandomSongsFromRules(rules, options.count || 50);
+  return getRandomSongsFromRules(rules, options.count || 50, owner);
 }
 
 // ============================================================================

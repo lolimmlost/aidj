@@ -9,6 +9,7 @@ import {
   getSmartPlaylistSongs,
   type SmartPlaylistRules,
 } from '../../../../lib/services/navidrome-smart-playlists';
+import { navidromeOwner } from '../../../../lib/services/navidrome-users';
 import { z } from 'zod';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 
@@ -83,16 +84,20 @@ export const Route = createFileRoute("/api/playlists/smart/")({
 
       console.log('🎵 Creating smart playlist via Navidrome:', validatedData.name);
 
-      // Create in Navidrome — server-side rule evaluation
+      // Create in Navidrome — server-side rule evaluation, as the user: Navidrome
+      // evaluates loved / play count / rating rules for the playlist's owner.
+      const owner = await navidromeOwner(session.user);
       const ndPlaylist = await createSmartPlaylist(
         validatedData.name,
         validatedData.rules as SmartPlaylistRules,
+        false,
+        owner,
       );
 
       console.log(`✅ Smart playlist "${validatedData.name}" created in Navidrome (id: ${ndPlaylist.id}, ${ndPlaylist.songCount} songs)`);
 
       // Fetch the actual songs from Navidrome
-      const songs = await getSmartPlaylistSongs(ndPlaylist.id, 0, validatedData.rules.limit || 500);
+      const songs = await getSmartPlaylistSongs(ndPlaylist.id, 0, validatedData.rules.limit || 500, owner);
 
       // Save to local DB so it appears in the playlist list
       const localPlaylist = {

@@ -290,3 +290,47 @@ export function buildSubsonicParams(creds: SubsonicCreds): URLSearchParams {
     f: 'json',
   });
 }
+
+// ============================================================================
+// Acting as the user in Navidrome's own API (smart playlists)
+// ============================================================================
+
+/**
+ * Who a smart playlist belongs to in Navidrome. Navidrome evaluates "loved", play count
+ * and rating rules for the playlist's owner: created with the admin token, every
+ * user's smart playlist used the admin's likes and plays.
+ */
+export interface NavidromeOwner {
+  /** Navidrome native API token (x-nd-authorization). */
+  token: string;
+  /** Subsonic creds, to read the playlist back. */
+  creds: SubsonicCreds;
+}
+
+const jwtCache = new Map<string, { token: string; expires: number }>();
+const JWT_KEEP_MS = 60 * 60 * 1000;
+
+/**
+ * The user's own Navidrome login, or undefined for an AIDJ admin (admins use the
+ * Navidrome admin account, which is theirs: the admin token is already right).
+ */
+export async function navidromeOwner(appUser: { id: string; name: string; email: string }): Promise<NavidromeOwner | undefined> {
+  if (await isAdminUser(appUser.id)) return undefined;
+  const creds = await ensureNavidromeUser(appUser.id, appUser.name, appUser.email);
+  const cached = jwtCache.get(appUser.id);
+  if (cached && cached.expires > Date.now()) return { token: cached.token, creds };
+
+  const record = await db.select().from(navidromeUsers).where(eq(navidromeUsers.userId, appUser.id)).limit(1).then(r => r[0]);
+  if (!record) throw new ServiceError('NAVIDROME_USER_ERROR', 'No Navidrome account for this user');
+  const config = getConfig();
+  const res = await fetch(`${config.navidromeUrl}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: record.navidromeUsername, password: record.navidromePassword }),
+  });
+  if (!res.ok) throw new ServiceError('NAVIDROME_USER_ERROR', `Navidrome login failed for the user: ${res.status}`);
+  const { token } = await res.json() as { token?: string };
+  if (!token) throw new ServiceError('NAVIDROME_USER_ERROR', 'Navidrome login returned no token');
+  jwtCache.set(appUser.id, { token, expires: Date.now() + JWT_KEEP_MS });
+  return { token, creds };
+}

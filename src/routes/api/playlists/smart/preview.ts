@@ -4,6 +4,7 @@ import {
   previewSmartPlaylistRules,
   type SmartPlaylistRules,
 } from '../../../../lib/services/navidrome-smart-playlists';
+import { navidromeOwner } from '../../../../lib/services/navidrome-users';
 
 export const Route = createFileRoute("/api/playlists/smart/preview")({
   server: {
@@ -42,6 +43,7 @@ export const Route = createFileRoute("/api/playlists/smart/preview")({
       const songs = await previewSmartPlaylistRules(
         rules as SmartPlaylistRules,
         rules.limit || 50,
+        await navidromeOwner(session.user), // your likes and plays, not the admin's
       );
 
       console.log(`✅ Preview found ${songs.length} matching songs`);

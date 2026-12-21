@@ -243,4 +243,21 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(SleepTimer.endOfSong("a").due(now: now))
         XCTAssertEqual(SleepTimer.endOfSong("a").label(now: now), "Stops after this song")
     }
+
+    func testDripEveryFewSongsOnlyWhenTheWebAppCant() {
+        XCTAssertTrue(Radio.shouldDrip(enabled: true, played: 3, every: 3, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 2, every: 3, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 3, every: 3, online: true, webCanRefill: true, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: false, played: 9, every: 3, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 9, every: 0, online: true, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 3, every: 3, online: false, webCanRefill: false, lastAskedAgo: nil))
+        XCTAssertFalse(Radio.shouldDrip(enabled: true, played: 3, every: 3, online: true, webCanRefill: false, lastAskedAgo: 5))
+    }
+
+    func testDripGoesAfterYourPlayNextSongs() {
+        XCTAssertEqual(Radio.dripIndex(sources: [nil, nil]), 0)
+        XCTAssertEqual(Radio.dripIndex(sources: ["next", "next", "queue", nil]), 2)
+        XCTAssertEqual(Radio.dripIndex(sources: ["next"]), 1)
+        XCTAssertEqual(Radio.dripIndex(sources: []), 0)
+    }
 }

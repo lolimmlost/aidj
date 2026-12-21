@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
-import { useAudioStore } from '@/lib/stores/audio';
+import { useAudioStore, dripInsertIndex } from '@/lib/stores/audio';
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
 import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef, type NativeQueueCommand, type NativeTrackSource } from '@/lib/mobile/native-audio';
@@ -168,6 +168,24 @@ export function applyQueueCommand(c: NativeQueueCommand) {
           aiQueuedSongIds: new Set([...st.aiQueuedSongIds, ...add.map((x) => x.id)]),
         });
       }
+      break;
+    }
+    case 'drip': {
+      // Native's AI DJ dripped a pick in (locked phone): same place, after the song before it.
+      const have = new Set(st.playlist.map((x) => x.id));
+      const add = songsFromNative((c.songs ?? []).filter((x) => !have.has(x.id)));
+      if (!add.length) break;
+      const afterAt = c.after ? st.playlist.findIndex((x, i) => i >= st.currentSongIndex && x.id === c.after) : -1;
+      const at = afterAt >= 0 ? afterAt + 1 : dripInsertIndex(st.playlist, st.currentSongIndex, st.userQueuedSongIds ?? {});
+      const playlist = [...st.playlist];
+      playlist.splice(at, 0, ...add);
+      const ids = add.map((x) => x.id);
+      useAudioStore.setState({
+        playlist,
+        aiQueuedSongIds: new Set([...st.aiQueuedSongIds, ...ids]),
+        aiDripSongIds: new Set([...(st.aiDripSongIds ?? []), ...ids]),
+        songsPlayedSinceLastRec: 0,
+      });
       break;
     }
     case 'shuffle': {
@@ -373,6 +391,10 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       if (!ready) return;
       const s = useAudioStore.getState();
       const current = s.playlist[s.currentSongIndex] as Song | undefined;
+      // Nothing to say yet: the store hasn't restored a queue. Sending it would empty a
+      // queue native already holds (a page reload while native plays) (#620). A queue
+      // the user clears later still goes out: that push follows a non-empty one.
+      if (!current && s.playlist.length === 0 && lastQueueKeyRef.current === '') return;
       const tracks = upcomingForNative(s.playlist as Song[], s.currentSongIndex, s.repeatMode).map(nativeTrack);
       // Repeat-all of a one-song playlist is that song on repeat: native gets no
       // upcoming tracks for it, so without 'one' a locked session would stop at its end.
@@ -389,8 +411,9 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const rec = usePreferencesStore.getState().preferences?.recommendationSettings;
       const aiDJTopUpAt = rec?.aiDJQueueThreshold ?? 2;
       const aiDJBatch = rec?.aiDJBatchSize ?? 3;
+      const aiDJDripEvery = rec?.aiDJDripInterval ?? 3;
       const key = JSON.stringify([
-        current?.id ?? null, s.crossfadeDuration, repeatMode, remoteSkips, s.isShuffled, s.aiDJEnabled, aiDJTopUpAt, aiDJBatch, remoteDevice, remoteSong,
+        current?.id ?? null, s.crossfadeDuration, repeatMode, remoteSkips, s.isShuffled, s.aiDJEnabled, aiDJTopUpAt, aiDJBatch, aiDJDripEvery, remoteDevice, remoteSong,
         tracks.map((t) => [t.id, t.liked, t.source]), previous.map((t) => [t.id, t.liked]),
       ]);
       topUpAIDJ();
@@ -401,12 +424,17 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         tracks,
         previous,
         currentSongId: current?.id ?? null,
+        // Shown paused on the native screens while native has nothing loaded (app
+        // relaunched); Play there starts it from here (#620).
+        current: current ? nativeTrack(current) : null,
+        currentAtSec: s.currentTime,
         crossfadeSec: s.crossfadeDuration,
         repeatMode,
         shuffle: s.isShuffled,
         aiDJ: s.aiDJEnabled,
         aiDJTopUpAt,
         aiDJBatch,
+        aiDJDripEvery,
         remoteDevice,
         remoteSong,
         remoteSkips,
@@ -737,6 +765,15 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         nativeLog('info', 'remote', { command: c.command });
         switch (c.command) {
           case 'play':
+            if (c.cued) {
+              // Native only showed the store's song (relaunch, or following another device):
+              // load it, from where the store is, even if JS thinks native still holds it.
+              const song = s.playlist[s.currentSongIndex] as Song | undefined;
+              nativeLog('info', 'play cued song', { songId: song?.id, atSec: Math.round(s.currentTime) });
+              loadedIdRef.current = null;
+              resumableId = song?.id ?? null;
+              if (s.isPlaying) { sync(); break; }
+            }
             wantsRef.current = true; // native already resumed
             if (!s.isPlaying) s.setIsPlaying(true);
             break;

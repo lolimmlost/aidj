@@ -192,6 +192,13 @@ public class NativeAudioPlugin: CAPPlugin {
     private let maxBehind = 100
     /// The playing track as native knows it, so Back can put it in front of `upcoming`.
     private var currentTrack: Track?
+    /// The web app's song while nothing is loaded here (app relaunched, nothing played
+    /// yet): shown paused on the native screens and the lock screen, and Play starts it
+    /// where the web app left it (#620).
+    private var cued: (track: Track, at: Double)?
+    /// Songs played since the last drip pick (native's count, for a locked phone).
+    private var playedSinceDrip = 0
+    private var lastDripAsk: Date?
     /// When native last asked the AI DJ for songs (keep playing).
     var lastRefillAsk: Date?
     /// Lock-screen Next/Back are handled natively (JS sends "js" when a speaker or another device plays).
@@ -424,6 +431,7 @@ public class NativeAudioPlugin: CAPPlugin {
             self.cancelFade(promoteIncoming: false)
             self.inactiveDeck.pause()
             self.inactiveDeck.replaceCurrentItem(with: nil)
+            self.cued = nil
             self.currentSongId = id
             self.currentTrack = track
             self.rememberArtwork(track)
@@ -460,6 +468,8 @@ public class NativeAudioPlugin: CAPPlugin {
         let xfade = max(0, call.getDouble("crossfadeSec") ?? 0)
         let repeatMode = call.getString("repeatMode") ?? "off"
         let remoteSkips = call.getString("remoteSkips") ?? "js"
+        let current = call.getObject("current").flatMap { Track($0) }
+        let currentAt = max(0, call.getDouble("currentAtSec") ?? 0)
         DispatchQueue.main.async {
             let old = self.upcoming
             // The web app plays a list of its own: "Playing from …" no longer applies. A song
@@ -473,6 +483,7 @@ public class NativeAudioPlugin: CAPPlugin {
             self.repeatMode = repeatMode
             if let sh = call.getBool("shuffle") { self.shuffleOn = sh }
             if let on = call.getBool("aiDJ") { UserDefaults.standard.set(on, forKey: "aidj.webAIDJ") }
+            if let n = call.getInt("aiDJDripEvery") { UserDefaults.standard.set(n, forKey: "aidj.dripEvery") }
             // The AI DJ's own top-up settings, so a locked phone tops up as the app would.
             if let at = call.getInt("aiDJTopUpAt") { UserDefaults.standard.set(at, forKey: "aidj.refillAt") }
             if let n = call.getInt("aiDJBatch") { UserDefaults.standard.set(n, forKey: "aidj.refillBatch") }
@@ -482,6 +493,7 @@ public class NativeAudioPlugin: CAPPlugin {
             }
             self.remoteDevice = device
             self.remoteSong = device == nil ? nil : call.getString("remoteSong")
+            self.cue(current, at: currentAt)
             // Native skips only when native plays the song this queue follows: after a
             // song is picked while paused, native still holds the old one (JS loads the
             // pick on play), and a Next from there would skip from the wrong song.
@@ -547,6 +559,37 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
+    /// Show the web app's song while native has nothing loaded, or while another device
+    /// plays and this phone doesn't (its skips change that device's song: show it, not
+    /// the phone's old paused one). Forget it once the queue is cleared. A song this
+    /// phone is playing is never replaced here.
+    private func cue(_ track: Track?, at: Double) {
+        let followRemote = remoteDevice != nil && !wantsToPlay
+        if followRemote, let track, activeDeck.currentItem != nil, currentSongId != track.id {
+            diag("following \(remoteDevice ?? "the other device"): showing \(track.id), unloading the paused \(currentSongId ?? "-")")
+            cancelFade(promoteIncoming: false)
+            inactiveDeck.replaceCurrentItem(with: nil)
+            activeDeck.replaceCurrentItem(with: nil)
+            reachedEnd = false
+            currentSongId = nil
+        }
+        guard activeDeck.currentItem == nil else { cued = nil; return }
+        guard let track else {
+            if cued != nil { cued = nil; currentSongId = nil; currentTrack = nil; currentMeta = ("", "", nil, nil) }
+            return
+        }
+        if cued?.track.id == track.id { cued = (track, at); return }
+        if cued == nil, currentSongId != nil { return } // native's own song (e.g. failed to load): leave it
+        diag(String(format: "cued %@ at %.0fs (nothing loaded yet)", track.id, at))
+        cued = (track, at)
+        currentSongId = track.id
+        currentTrack = track
+        currentMeta = (track.title, track.artist, track.album, track.durationSec)
+        if let l = track.liked { setLikedFromJS(track.id, l) }
+        rememberArtwork(track)
+        refreshNowPlaying()
+    }
+
     // MARK: - Transport core
 
     /// The one way playback starts: user play/resume, lock-screen play/toggle,
@@ -564,6 +607,18 @@ public class NativeAudioPlugin: CAPPlugin {
             diag("\(why): at end of track, restarting it")
             reachedEnd = false
             activeDeck.seek(to: .zero)
+        } else if item == nil, let c = cued {
+            cued = nil
+            if hasListeners("remoteCommand") {
+                // The web app starts it (where it left off) and keeps the store in step.
+                diag("\(why): starting the cued song \(c.track.id) through the web app")
+                notifyListeners("remoteCommand", data: ["command": "play", "cued": true])
+                return
+            }
+            diag(String(format: "%@: starting the cued song %@ at %.0fs", why, c.track.id, c.at))
+            retriesLeft = retryBudget
+            load(url: c.track.url, on: activeDeck, songId: c.track.id, at: c.at > 0.5 ? c.at : nil)
+            activeDeck.volume = 1.0
         } else if item == nil {
             diag("\(why): nothing loaded")
         } else if item?.status == .failed {
@@ -1099,7 +1154,9 @@ public class NativeAudioPlugin: CAPPlugin {
             diag("play saved to send later: \(from) (\(Int(position))s of \(Int(duration))s; \(outbox.items.count) waiting)")
             flushOutbox()
         }
-        defer { refillIfNeeded() }
+        // A song played on (not Back, not an error): counts toward the AI DJ's drip.
+        if reason != "previous", reason != "error", reason != "repeat" { playedSinceDrip += 1 }
+        defer { refillIfNeeded(); dripIfNeeded() }
         notifyListeners("trackChanged", data: [
             "songId": to,
             "previousSongId": from,
@@ -1828,6 +1885,60 @@ extension NativeAudioPlugin: OfflinePlayer {
         }
     }
 
+    private var dripEvery: Int { min(20, max(0, UserDefaults.standard.object(forKey: "aidj.dripEvery") as? Int ?? 3)) }
+
+    /// The AI DJ's drip while the web app can't run it (locked phone): one pick every few
+    /// songs, placed after your Play next songs, like the app does.
+    func dripIfNeeded() {
+        let webCanRefill = hasListeners("trackChanged") && UIApplication.shared.applicationState == .active
+        if webCanRefill { playedSinceDrip = 0; return } // the web app drips (its own count)
+        guard Radio.shouldDrip(enabled: keepPlaying && repeatMode == "off", played: playedSinceDrip, every: dripEvery,
+                               online: networkKind != .offline, webCanRefill: webCanRefill,
+                               lastAskedAgo: lastDripAsk.map { Date().timeIntervalSince($0) }),
+              lastRefillAsk.map({ Date().timeIntervalSince($0) >= 15 }) ?? true, // a top-up just went out
+              let cur = currentTrack else { return }
+        lastDripAsk = Date()
+        let exclude = Array(Set([cur.id] + upcoming.map(\.id) + behind.prefix(50).map(\.id)))
+        let body: [String: Any] = [
+            "currentSong": ["id": cur.id, "name": cur.title, "title": cur.title, "artist": cur.artist,
+                            "album": cur.album ?? "", "duration": cur.durationSec ?? 0],
+            "batchSize": 1,
+            "excludeSongIds": exclude,
+            "queueSongIds": exclude,
+            "excludeArtists": [cur.artist].filter { !$0.isEmpty },
+            "useFeedbackForPersonalization": true,
+            "useProfileBased": true,
+            "skipAutoRefresh": true,
+        ]
+        diag("ai dj: drip after \(playedSinceDrip) songs (every \(dripEvery)), asking for 1 after \(cur.id)")
+        Task {
+            do {
+                let data = try await apiPost("api/ai-dj/recommendations", body)
+                let songs = Radio.songs(data).filter { s in !exclude.contains(s.id) }
+                await MainActor.run { self.insertDrip(songs.prefix(1).map(NativeSong.init)) }
+            } catch {
+                diag("ai dj: drip failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func insertDrip(_ songs: [NativeSong]) {
+        guard let t = songs.compactMap(track(for:)).first.map({ (x: Track) -> Track in var y = x; y.source = "drip"; return y }),
+              !upcoming.contains(where: { $0.id == t.id }) else { return diag("ai dj: drip found nothing") }
+        let at = Radio.dripIndex(sources: upcoming.map(\.source))
+        upcoming.insert(t, at: at)
+        playedSinceDrip = 0
+        rememberArtwork(t)
+        aiPicked.insert(t.id)
+        diag("ai dj: dripped \(t.id) at \(at + 1) in Up next")
+        // The web app puts it in the same place (after the song before it), as a drip pick.
+        if hasListeners("queueCommand") {
+            notifyListeners("queueCommand", data: ["op": "drip", "after": at == 0 ? (currentSongId ?? "") : upcoming[at - 1].id,
+                                                   "songs": songs.prefix(1).map(Self.songDict)])
+        }
+        refreshCache()
+    }
+
     /// The web app tops up its own queue while it runs; native does it when there's no
     /// web app, or it's paused in the background (a locked phone) and the queue is
     /// about to run out.
@@ -2185,7 +2296,7 @@ extension NativeAudioPlugin: OfflinePlayer {
         n.playingOn = remoteDevice
         n.playingOnSong = remoteSong
         n.liked = currentSongId.flatMap { isLiked($0) }
-        n.position = currentPosition()
+        n.position = activeDeck.currentItem == nil ? cued?.at ?? 0 : currentPosition()
         n.duration = currentDuration() ?? currentMeta.durationSec ?? 0
         return n
     }

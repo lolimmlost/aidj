@@ -87,7 +87,15 @@ const store = vi.hoisted(() => {
     }),
   };
 });
-vi.mock('@/lib/stores/audio', () => ({ useAudioStore: store.useAudioStore }));
+vi.mock('@/lib/stores/audio', () => ({
+  useAudioStore: store.useAudioStore,
+  // the store's rule: after the songs you chose to play next
+  dripInsertIndex: (pl: { id: string }[], cur: number, user: Record<string, string>) => {
+    let i = cur + 1;
+    while (i < pl.length && (user[pl[i].id] === 'next' || user[pl[i].id] === 'now')) i++;
+    return i;
+  },
+}));
 vi.mock('@/lib/stores/preferences', () => ({
   usePreferencesStore: { getState: () => ({ preferences: { playbackSettings: { scrobbleThreshold: 50 } } }) },
 }));
@@ -532,6 +540,36 @@ describe('useNativeAudioEngine', () => {
     expect(lastQueue()).toMatchObject({ aiDJTopUpAt: 2, aiDJBatch: 3 });
   });
 
+  it("doesn't empty native's queue before the store has restored one (#620)", async () => {
+    store.reset({ playlist: [], currentSongIndex: -1 });
+    setup();
+    await flush();
+    expect(native.calls.filter((c) => c.name === 'setQueue')).toHaveLength(0);
+    act(() => store.set({ playlist: [song('a'), song('b')], currentSongIndex: 0 }));
+    expect(lastQueue()).toMatchObject({ currentSongId: 'a' });
+    // A queue cleared later still reaches native.
+    act(() => store.set({ playlist: [], currentSongIndex: -1 }));
+    expect(lastQueue()).toMatchObject({ currentSongId: null, tracks: [], current: null });
+  });
+
+  it('sends the current song and where it is, for native to show before anything plays', async () => {
+    store.set({ currentTime: 42 });
+    setup();
+    await flush();
+    expect(lastQueue()).toMatchObject({ current: expect.objectContaining({ id: 'a' }), currentAtSec: 42 });
+  });
+
+  it('plays a song native only showed (cued) from where the store is', async () => {
+    store.set({ currentTime: 42 });
+    setup();
+    await flush();
+    act(() => native.emit('remoteCommand', { command: 'play', cued: true }));
+    expect(store.get().isPlaying).toBe(true);
+    tick('a', 0);
+    expect(native.calls.filter((c) => c.name === 'play').map((c) => (c.arg as { id: string }).id)).toEqual(['a']);
+    expect(native.calls.find((c) => c.name === 'seek')?.arg).toEqual({ positionSec: 42 });
+  });
+
   it('tells native which device plays elsewhere, and clears it when that device stops', async () => {
     setup();
     await flush();
@@ -571,6 +609,23 @@ describe('useNativeAudioEngine', () => {
       expect(st.addToQueueNext).toHaveBeenCalledWith([expect.objectContaining({ id: 'x', url: '/api/navidrome/stream/x' })]);
       applyQueueCommand({ op: 'end', songs: [{ id: 'y', title: 'Y', artist: '' }] });
       expect(st.addToQueueEnd).toHaveBeenCalledWith([expect.objectContaining({ id: 'y' })]);
+    });
+
+    it("puts native's drip pick where native put it, as a drip, and restarts the count", () => {
+      withQueue();
+      store.set({ songsPlayedSinceLastRec: 3, aiQueuedSongIds: new Set(), aiDripSongIds: new Set() } as never);
+      applyQueueCommand({ op: 'drip', after: 'c', songs: [{ id: 'z', title: 'Z', artist: '' }] });
+      const st = store.get() as unknown as { playlist: { id: string }[]; aiDripSongIds: Set<string>; songsPlayedSinceLastRec: number };
+      expect(st.playlist.map((x) => x.id)).toEqual(['a', 'b', 'c', 'z', 'd']);
+      expect(st.aiDripSongIds.has('z')).toBe(true);
+      expect(st.songsPlayedSinceLastRec).toBe(0);
+    });
+
+    it('puts a drip pick after your Play next songs when its spot is gone', () => {
+      withQueue();
+      store.set({ userQueuedSongIds: { c: 'next' }, aiQueuedSongIds: new Set(), aiDripSongIds: new Set() } as never);
+      applyQueueCommand({ op: 'drip', after: 'gone', songs: [{ id: 'z', title: 'Z', artist: '' }] });
+      expect(store.get().playlist.map((x) => x.id)).toEqual(['a', 'b', 'c', 'z', 'd']);
     });
 
     it('maps Up next positions to the playlist, falling back to the song id', () => {
