@@ -1731,11 +1731,11 @@ extension NativeAudioPlugin: OfflinePlayer {
         guard !t.isEmpty else { return diag("ai dj: no songs") }
         upcoming.append(contentsOf: t)
         t.forEach { rememberArtwork($0); aiPicked.insert($0.id) }
+        diag("ai dj: added \(t.count) (\(upcoming.count) ahead): \(t.map(\.id).joined(separator: ","))")
         // The web app keeps them as AI DJ picks, not songs you queued.
         if hasListeners("queueCommand") {
             notifyListeners("queueCommand", data: ["op": "ai", "songs": songs.map(Self.songDict)])
         }
-        diag("ai dj: added \(t.count)")
         refreshCache()
     }
 

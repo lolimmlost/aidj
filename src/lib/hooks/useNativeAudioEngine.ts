@@ -396,7 +396,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         aiDJ: s.aiDJEnabled,
         remoteSkips,
       })
-        .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: repeatMode, remoteSkips }))
+        .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: repeatMode, remoteSkips, aiDJ: s.aiDJEnabled, ai: tracks.filter((t) => t.source === 'ai' || t.source === 'drip').length }))
         .catch((e) => nativeProblem('setQueue failed', { current: current?.id }, e));
     };
     pushQueueRef.current = () => pushQueue();
