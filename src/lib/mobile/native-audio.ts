@@ -76,8 +76,10 @@ export interface NativeQueueCommand {
    * `shuffle`: turn shuffle `on` / off; with `original`, native already played the
    * list shuffled and only says from which order. `repeat`: set `mode`.
    * `aidj`: the AI DJ switch was flipped on a native screen (`on`); the app saves it.
+   * `drip`: native's AI DJ dripped `songs` in right after song `after` (a locked phone).
    */
-  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'shuffle' | 'repeat' | 'aidj';
+  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'drip' | 'shuffle' | 'repeat' | 'aidj';
+  after?: string;
   on?: boolean;
   original?: string[];
   mode?: 'off' | 'all' | 'one';
@@ -119,7 +121,8 @@ export interface NativeAudioPlugin {
   prepare(options?: NativePrepareOptions): Promise<void>;
 
   /** Load + begin playing a track on the primary player. */
-  play(track: NativeTrack): Promise<void>;
+  /** `alreadyPlaying`: native had started this song itself while JS was suspended. */
+  play(track: NativeTrack): Promise<{ alreadyPlaying?: boolean } | void>;
 
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -150,6 +153,22 @@ export interface NativeAudioPlugin {
     shuffle?: boolean;
     /** The AI DJ is on: native tops up a locked phone's queue only then. */
     aiDJ?: boolean;
+    /** The AI DJ's queue threshold: native tops up a locked phone once this many songs or fewer are left. */
+    aiDJTopUpAt?: number;
+    /** The AI DJ's batch size: how many songs native adds each time. */
+    aiDJBatch?: number;
+    /** The AI DJ's drip: one pick every this many songs (native drips while locked). */
+    aiDJDripEvery?: number;
+    /**
+     * Another device is playing (Spotify Connect-style): its name, and what it plays as
+     * "Title · Artist". Native shows "Playing on …" with Play here; null when this
+     * phone is the player.
+     */
+    remoteDevice?: string | null;
+    /** The store's song and position, for native to show while it has nothing loaded. */
+    current?: NativeTrack | null;
+    currentAtSec?: number;
+    remoteSong?: string | null;
     /**
      * 'native': lock-screen Next/Back move through the queue natively (reported
      * as trackChanged 'skip' / 'previous'). 'js': send them to JS as remoteCommand
@@ -204,6 +223,8 @@ export interface NativeAudioPlugin {
        * 'sleep' = the sleep timer stopped at the end of the song: native moved to the next one, paused.
        */
       reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous' | 'sleep';
+      /** Native counted this song toward its own AI DJ drip (app not in front). */
+      nativeDrips?: boolean;
     }) => void,
   ): Promise<PluginListenerHandle>;
 
@@ -216,7 +237,9 @@ export interface NativeAudioPlugin {
   /** Lock-screen / headset command → store reacts (Media Session equivalent). */
   addListener(
     eventName: 'remoteCommand',
-    cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek'; positionSec?: number }) => void,
+    /** 'takeover': Play here on a native screen while another device plays: take playback over. */
+    /** `cued` on play: native has nothing loaded (it only showed the store's song): load it. */
+    cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover'; positionSec?: number; cued?: boolean }) => void,
   ): Promise<PluginListenerHandle>;
 
   /** Like / Unlike on the lock screen or in Control Center (#617). Ack it once applied. */

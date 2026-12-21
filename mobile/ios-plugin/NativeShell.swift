@@ -79,6 +79,18 @@ final class RootTabController: UITabBarController {
         top.present(host, animated: true)
     }
 
+    #if DEBUG
+    /// Development only: launch with -vizDemo to open the visualizer on a made-up beat
+    /// (and -aidj.vizLook dark|light|auto to pick its look), for simulator screenshots.
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard ProcessInfo.processInfo.arguments.contains("-vizDemo"), presentedViewController == nil else { return }
+        let host = UIHostingController(rootView: VisualizerScreen(model: nowModel, onClose: {}, demo: true))
+        host.modalPresentationStyle = .fullScreen
+        present(host, animated: false)
+    }
+    #endif
+
     /// One Now Playing sheet for every tab (each tab's bar asks the model, the model asks here).
     private func presentNowPlaying() {
         guard presentedViewController == nil else { return }
@@ -142,42 +154,80 @@ final class NowPlayingHost: UIHostingController<NowPlayingSheet> {
 struct NowPlayingSheet: View {
     @ObservedObject var model: NowModel
     @State private var scrubbing: Double?
-    @State private var pane: Pane = .upNext
-    enum Pane: String, CaseIterable { case upNext = "Up next", lyrics = "Lyrics", info = "Info" }
+    /// What opens over Now Playing: the queue, full lyrics or the song's details.
+    @State private var panel: Panel?
+    enum Panel: String, Identifiable { case upNext, lyrics, info; var id: String { rawValue } }
+    @State private var showViz = false
 
     var body: some View {
-        VStack(spacing: 14) {
-            Capsule().fill(Color.secondary.opacity(0.4)).frame(width: 40, height: 5).padding(.top, 8)
-            if let from = model.now.playingFrom {
-                Text("Playing from \(from)").font(.caption).foregroundColor(.secondary).lineLimit(1)
+        GeometryReader { geo in
+            // The cover takes what's left once everything else fits.
+            let cover = max(140, min(geo.size.width - 64, geo.size.height - 520))
+            VStack(spacing: 12) {
+                Capsule().fill(Color.secondary.opacity(0.4)).frame(width: 40, height: 5).padding(.top, 8)
+                if let device = model.now.playingOn {
+                    // Another device is the player: say so, with its song, and offer to take over.
+                    HStack(spacing: 10) {
+                        Image(systemName: "hifispeaker.fill").foregroundColor(.green)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Playing on \(device)").font(.subheadline.weight(.semibold))
+                            if let song = model.now.playingOnSong {
+                                Text(song).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        Button("Play here") { model.player?.offlineToggle() }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.green.opacity(0.12)))
                     .padding(.horizontal)
-            }
-            // Lyrics and Info want the room: the cover shrinks beside the title.
-            if pane == .upNext {
-                NowArt(url: model.now.art, image: model.now.image, size: 240)
-                titleBlock(center: true)
-            } else {
-                HStack(spacing: 12) {
-                    NowArt(url: model.now.art, image: model.now.image, size: 64)
-                    titleBlock(center: false)
-                    Spacer(minLength: 0)
+                } else if let from = model.now.playingFrom {
+                    Text("Playing from \(from)").font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        .padding(.horizontal)
                 }
-                .padding(.horizontal)
+                Spacer(minLength: 0)
+                // Tap the cover for the full-screen visualizer.
+                NowArt(url: model.now.art, image: model.now.image, size: cover)
+                    .onTapGesture { showViz = true }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("Open visualizer")
+                lyricsPeek
+                titleBlock(center: true)
+                scrubber
+                controls
+                Spacer(minLength: 0)
+                upNextStrip
             }
-            scrubber
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .sheet(item: $panel) { p in
+            panelView(p).halfSheet(p == .upNext)
+        }
+        .fullScreenCover(isPresented: $showViz) {
+            VisualizerScreen(model: model) { showViz = false }
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 14) {
             HStack(spacing: 40) {
                 Button { model.toggleLike() } label: {
                     Image(systemName: model.now.liked == true ? "heart.fill" : "heart").font(.title2)
                         .foregroundColor(model.now.liked == true ? .pink : .primary)
                 }
+                .accessibilityLabel(model.now.liked == true ? "Unlike" : "Like")
                 Button { model.player?.offlinePrevious() } label: { Image(systemName: "backward.fill").font(.title) }
+                    .accessibilityLabel("Back")
                 Button { model.player?.offlineToggle() } label: {
                     Image(systemName: model.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 60))
                 }
+                .accessibilityLabel(model.playing ? "Pause" : "Play")
                 Button { model.player?.offlineNext() } label: { Image(systemName: "forward.fill").font(.title) }
+                    .accessibilityLabel("Next")
                 moreMenu
             }
-            HStack(spacing: 34) {
+            HStack(spacing: 30) {
                 Button { model.toggleShuffle() } label: {
                     Image(systemName: "shuffle").foregroundColor(model.now.shuffle ? .accentColor : .secondary)
                 }
@@ -189,17 +239,77 @@ struct NowPlayingSheet: View {
                 .accessibilityLabel("Repeat \(model.now.repeatMode)")
                 sleepMenu
                 RoutePicker().frame(width: 28, height: 28)
+                Button { panel = .upNext } label: { Image(systemName: "list.bullet").foregroundColor(.secondary) }
+                    .accessibilityLabel("Up next")
             }
             .font(.title3)
             if let sleep = model.now.sleep {
                 Text(sleep.label(now: Date())).font(.caption).foregroundColor(.secondary)
             }
-            Picker("", selection: $pane) {
-                ForEach(Pane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+    }
+
+    /// The line being sung and the next, as the web player's LyricsPeek: synced
+    /// lyrics only, and nothing at all otherwise so the layout stays put. Tap for all.
+    @ViewBuilder private var lyricsPeek: some View {
+        if model.lyricsState == .loaded, let l = model.lyrics, !l.synced.isEmpty {
+            let i = l.lineIndex(at: model.position)
+            let now = i.map { l.synced[$0].text } ?? ""
+            let next = l.synced.indices.contains((i ?? -1) + 1) ? l.synced[(i ?? -1) + 1].text : ""
+            Button { panel = .lyrics } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(now.isEmpty ? "♪" : now).font(.headline).lineLimit(1)
+                    Text(next.isEmpty ? " " : next).font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-            switch pane {
+            .buttonStyle(.plain)
+            .padding(.horizontal, 24)
+            .accessibilityLabel("Open lyrics")
+        }
+    }
+
+    /// Always names the next song; tap it or swipe it up for the whole queue.
+    private var upNextStrip: some View {
+        Button { panel = .upNext } label: {
+            HStack(spacing: 10) {
+                if let t = model.upNext.first {
+                    RoundedRectangle(cornerRadius: 2).fill(t.origin?.color ?? Color.secondary.opacity(0.25)).frame(width: 4, height: 32)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Up next").font(.caption2).foregroundColor(.secondary)
+                        Text("\(t.title) · \(t.artist)").font(.subheadline).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if model.upNext.count > 1 {
+                        Text("+\(model.upNext.count - 1)").font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                    }
+                } else {
+                    Text(model.keepPlaying ? "Up next is empty: the AI DJ adds songs soon" : "Nothing up next")
+                        .font(.subheadline).foregroundColor(.secondary)
+                    Spacer(minLength: 0)
+                }
+                Image(systemName: "chevron.up").font(.caption).foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.12)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { if $0.translation.height < -20 { panel = .upNext } })
+        .padding(.horizontal, 16).padding(.bottom, 8)
+        .accessibilityLabel("Up next")
+    }
+
+    @ViewBuilder private func panelView(_ p: Panel) -> some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text(p == .upNext ? "Up next" : p == .lyrics ? model.now.title : "Song info").font(.headline).lineLimit(1)
+                Spacer()
+                Button("Done") { panel = nil }
+            }
+            .padding(.horizontal).padding(.top, 14)
+            switch p {
             case .upNext: upNext
             case .lyrics: LyricsPane(model: model)
             case .info: info
@@ -228,6 +338,9 @@ struct NowPlayingSheet: View {
                 Button { model.startRadio(kind: "song", id: song.id, name: song.title) } label: {
                     Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
                 }
+                Button { panel = .info } label: { Label("Song info", systemImage: "info.circle") }
+                Button { panel = .lyrics } label: { Label("Lyrics", systemImage: "quote.bubble") }
+                Button { showViz = true } label: { Label("Visualizer", systemImage: "waveform") }
                 Button { model.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
                 Button(role: .destructive) { model.dislike(song) } label: { Label("Not for me", systemImage: "hand.thumbsdown") }
             }
@@ -482,4 +595,15 @@ struct RoutePicker: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+extension View {
+    /// Up next opens as a half sheet that pulls up to full (iOS 16+; a full sheet before).
+    @ViewBuilder func halfSheet(_ half: Bool) -> some View {
+        if #available(iOS 16.0, *), half {
+            presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        } else {
+            self
+        }
+    }
 }

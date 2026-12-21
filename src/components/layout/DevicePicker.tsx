@@ -12,7 +12,7 @@ import { Smartphone, Monitor, Tablet, Check, ArrowRight, Speaker, Loader2 } from
 import { useQuery } from '@tanstack/react-query';
 import { useAudioStore } from '@/lib/stores/audio';
 import { getDeviceInfo } from '@/lib/utils/device';
-import { sendPlaybackMessage } from '@/lib/hooks/usePlaybackSync';
+import { reviveSync, sendPlaybackMessage } from '@/lib/hooks/usePlaybackSync';
 import { startSpeakerPlayback, stopSpeakerPlayback } from '@/lib/hooks/useSpeakerSync';
 import { useSpeakerOutput } from '@/lib/stores/speaker-output';
 import { cn } from '@/lib/utils';
@@ -60,6 +60,7 @@ export const DevicePicker = memo(function DevicePicker({ onClose, triggerRef, sh
   const ref = useRef<HTMLDivElement>(null);
   const localDevice = getDeviceInfo();
   const remoteDevice = useAudioStore((s) => s.remoteDevice);
+  const localPlaying = useAudioStore((s) => s.isPlaying);
   const activeSpeaker = useSpeakerOutput((s) => s.active);
   const speakerConnecting = useSpeakerOutput((s) => s.connecting);
 
@@ -111,6 +112,12 @@ export const DevicePicker = memo(function DevicePicker({ onClose, triggerRef, sh
     document.addEventListener('mousedown', handleClick);
     return () => document.removeEventListener('mousedown', handleClick);
   }, [onClose, triggerRef, sheet]);
+
+  // Opening the picker re-checks who plays: a phone whose connection died while it was
+  // away missed the other device's takeover and would still list itself as playing.
+  useEffect(() => {
+    if (open) reviveSync();
+  }, [open]);
 
   // Close on escape
   useEffect(() => {
@@ -223,7 +230,9 @@ export const DevicePicker = memo(function DevicePicker({ onClose, triggerRef, sh
               sub={isActive ? 'Playing' : isLocal ? device.deviceName : formatLastSeen(device.lastSeenAt)}
               active={isActive}
               tone="success"
-              disabled={isActive}
+              // This phone stays tappable while it isn't actually playing: there is always a
+              // way to take playback back, even if it missed a takeover.
+              disabled={isActive && (!isLocal || localPlaying)}
               onClick={() => handleTransfer(device.id, device.deviceName, device.deviceType)}
               trailing={isActive ? <Check className="mr-1 size-5 text-success" /> : undefined}
             />
