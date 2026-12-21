@@ -32,6 +32,8 @@ struct NowInfo {
     var sleep: SleepTimer?
     /// "FLAC · 1011 kbps · on this iPhone", measured from the stored file; nil while streaming.
     var quality: String?
+    /// "Liked songs", "Blue Train", "Coltrane radio"…: what the screen that started it named.
+    var playingFrom: String?
 }
 
 /// A page a native screen opens over whatever is showing (set up by the tab bar).
@@ -50,6 +52,9 @@ struct QueuedSong: Equatable {
     let artist: String
     /// next, queue, drip, ai, autoplay, radio; nil = the list you played.
     var source: String?
+
+    /// For Go to album / artist: the ids are looked up from the song id.
+    var librarySong: LibrarySong { LibrarySong(id: id, title: title, artist: artist, album: nil) }
 
     /// How Up next names and colours it.
     var origin: (label: String, color: Color)? {
@@ -105,6 +110,7 @@ struct NativeSong {
 protocol OfflinePlayer: AnyObject {
     /// Play this list from `index`; native owns the queue, and the web app follows.
     func nativePlay(_ songs: [NativeSong], from index: Int)
+    var playingFrom: String? { get set }
     /// Like or unlike. Sent through the web app, or saved to send later.
     func setLike(_ songId: String, liked: Bool, title: String, artist: String)
     /// GET the app's Subsonic proxy: /api/navidrome/rest/<endpoint>?f=json&…
@@ -232,6 +238,7 @@ final class OfflineModel: ObservableObject {
         let list = visible
         guard let i = list.firstIndex(where: { $0.id == song.id }) else { return }
         player?.nativePlay(list.map(NativeSong.init), from: i)
+        player?.playingFrom = "On this iPhone"
         nowModel.tick()
     }
 
@@ -239,6 +246,7 @@ final class OfflineModel: ObservableObject {
         let list = visible.shuffled()
         guard !list.isEmpty else { return }
         player?.nativePlay(list.map(NativeSong.init), from: 0)
+        player?.playingFrom = "On this iPhone"
         nowModel.tick()
     }
 }
@@ -456,6 +464,7 @@ final class NowModel: ObservableObject {
         Task { @MainActor in
             do {
                 let n = try await p.startRadio(kind: kind, id: id)
+                if n > 0 { p.playingFrom = "\(name) radio" }
                 radioMessage = n == 0 ? "No songs found for \(name) radio" : "Playing \(name) radio · \(n) songs"
                 tick()
             } catch {

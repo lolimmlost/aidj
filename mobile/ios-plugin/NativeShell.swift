@@ -148,6 +148,10 @@ struct NowPlayingSheet: View {
     var body: some View {
         VStack(spacing: 14) {
             Capsule().fill(Color.secondary.opacity(0.4)).frame(width: 40, height: 5).padding(.top, 8)
+            if let from = model.now.playingFrom {
+                Text("Playing from \(from)").font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    .padding(.horizontal)
+            }
             // Lyrics and Info want the room: the cover shrinks beside the title.
             if pane == .upNext {
                 NowArt(url: model.now.art, image: model.now.image, size: 240)
@@ -207,7 +211,7 @@ struct NowPlayingSheet: View {
         Menu {
             if model.now.sleep != nil { Button("Turn off") { model.setSleep(minutes: nil) } }
             Button("End of this song") { model.setSleep(minutes: 0) }
-            ForEach([15, 30, 45, 60, 90], id: \.self) { m in Button("\(m) minutes") { model.setSleep(minutes: m) } }
+            ForEach([5, 10, 15, 30, 45, 60, 90], id: \.self) { m in Button("\(m) minutes") { model.setSleep(minutes: m) } }
         } label: {
             Image(systemName: "moon.zzz").foregroundColor(model.now.sleep == nil ? .secondary : .accentColor)
         }
@@ -236,8 +240,13 @@ struct NowPlayingSheet: View {
 
     private func titleBlock(center: Bool) -> some View {
         VStack(alignment: center ? .center : .leading, spacing: 4) {
-            Text(model.now.title).font(center ? .title3.bold() : .headline).lineLimit(2)
-                .multilineTextAlignment(center ? .center : .leading)
+            // The song opens its album, the artist their page.
+            Button { model.openAlbum() } label: {
+                Text(model.now.title).font(center ? .title3.bold() : .headline).lineLimit(2)
+                    .multilineTextAlignment(center ? .center : .leading)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the album")
             HStack(spacing: 0) {
                 Button { model.openArtist() } label: { Text(model.now.artist).lineLimit(1) }
                     .buttonStyle(.plain).foregroundColor(.accentColor)
@@ -311,7 +320,9 @@ struct NowPlayingSheet: View {
                                     if let o = t.origin {
                                         Text(o.label).font(.caption2.weight(.semibold)).foregroundColor(o.color)
                                     }
+                                    // Tap the artist for their page; the rest of the row plays the song.
                                     Text(t.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                                        .highPriorityGesture(TapGesture().onEnded { model.goTo(artist: true, song: t.librarySong) })
                                 }
                             }
                         }
@@ -319,6 +330,12 @@ struct NowPlayingSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button { model.edit(.jump(to: i)) } label: { Label("Play now", systemImage: "play") }
+                        Button { model.goTo(artist: false, song: t.librarySong) } label: { Label("Go to album", systemImage: "square.stack") }
+                        Button { model.goTo(artist: true, song: t.librarySong) } label: { Label("Go to artist", systemImage: "music.mic") }
+                        Button(role: .destructive) { model.edit(.remove(at: i)) } label: { Label("Remove from Up next", systemImage: "minus.circle") }
+                    }
                 }
                 .onDelete { idx in idx.sorted(by: >).forEach { model.edit(.remove(at: $0)) } }
                 .onMove { from, to in

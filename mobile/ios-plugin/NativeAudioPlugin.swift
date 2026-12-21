@@ -232,6 +232,15 @@ public class NativeAudioPlugin: CAPPlugin {
     private var unshuffledOrder: [String] = []
     /// Pause at a time, or when a song ends.
     var sleepTimer: SleepTimer?
+    /// The last diagnostic lines, newest last, for Settings → Developer → Recent log.
+    private(set) var recentLog: [String] = []
+    private static let logClock: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f }()
+    /// "Playing from …" (a playlist, an album, a radio): set right after nativePlay by the
+    /// screen that started it, and forgotten once the web app plays a list of its own.
+    var playingFrom: String?
+    /// The songs of the list playingFrom names.
+    var playingFromIds: Set<String> = []
+
     /// The playing file's quality line, worked out once per file.
     private var qualityCache: (file: URL, text: String)?
     /// Songs native's AI DJ added (their feedback counts as AI DJ feedback).
@@ -288,9 +297,57 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
+    private func keepLog(_ line: String) {
+        recentLog.append(line)
+        if recentLog.count > 300 { recentLog.removeFirst(recentLog.count - 300) }
+    }
+
+    // MARK: Developer settings
+
+    /// Debug mode for the AIDJ tab: the in-app console (Eruda) and extra logs. Builds start
+    /// with ?debug=true in their address; turning it off reloads the tab without it.
+    var webDebug: Bool {
+        get { UserDefaults.standard.object(forKey: "aidj.webDebug") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "aidj.webDebug"); applyWebDebug(newValue) }
+    }
+
+    private func applyWebDebug(_ on: Bool) {
+        guard let web = bridge?.webView, let origin = serverOrigin else { return }
+        diag("developer: debug mode \(on ? "on" : "off"), reloading the AIDJ tab")
+        let js = on ? "localStorage.setItem('debug','true')" : "localStorage.removeItem('debug')"
+        web.evaluateJavaScript(js) { _, _ in
+            var c = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+            c?.queryItems = on ? [URLQueryItem(name: "debug", value: "true")] : nil
+            if let url = c?.url { web.load(URLRequest(url: url)) }
+        }
+    }
+
+    /// A few facts for Settings → Developer.
+    func developerFacts() -> [(String, String)] {
+        let info = Bundle.main.infoDictionary
+        let version = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        let net: String = { switch networkKind { case .wifi: return "Wi-Fi"; case .cellular: return "Cellular"; case .constrained: return "Low Data Mode"; case .offline: return "Offline" } }()
+        return [
+            ("App version", version),
+            ("Server", serverOrigin?.host ?? "none"),
+            ("Network", net),
+            ("Playing", currentSongId ?? "nothing"),
+            ("Up next / behind", "\(upcoming.count) / \(behind.count)"),
+            ("AI DJ", keepPlaying ? "on" : "off"),
+            ("AIDJ tab listening", hasListeners("trackChanged") ? "yes" : "no"),
+        ]
+    }
+
+    /// Removes songs the app stored by itself; songs you downloaded stay.
+    func clearAutoCache() { trackCache.clearAuto() }
+
     private func setUpOnce() {
         guard !setUpDone else { return }
         setUpDone = true
+        // Debug mode switched off on this iPhone, but the build opens with ?debug=true.
+        if !webDebug, bridge?.webView?.url?.query?.contains("debug=true") == true {
+            DispatchQueue.main.async { self.applyWebDebug(false) }
+        }
         registerRemoteCommands()
 
         let nc = NotificationCenter.default
@@ -393,6 +450,12 @@ public class NativeAudioPlugin: CAPPlugin {
         let remoteSkips = call.getString("remoteSkips") ?? "js"
         DispatchQueue.main.async {
             let old = self.upcoming
+            // The web app plays a list of its own: "Playing from …" no longer applies. A song
+            // added to the queue (it had a tag) or an AI DJ pick still counts as the same session.
+            if let forSong, self.playingFrom != nil, !self.playingFromIds.contains(forSong),
+               !self.aiPicked.contains(forSong), !old.contains(where: { $0.id == forSong && $0.source != nil }) {
+                self.playingFrom = nil
+            }
             self.crossfadeSec = xfade
             UserDefaults.standard.set(xfade, forKey: "aidj.crossfadeSec") // offline mode has no JS to ask
             self.repeatMode = repeatMode
@@ -1605,6 +1668,8 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private func diag(_ message: String) {
         NSLog("[NativeAudio] %@", message)
+        let line = "\(Self.logClock.string(from: Date())) \(message)"
+        if Thread.isMainThread { keepLog(line) } else { DispatchQueue.main.async { self.keepLog(line) } }
         guard hasListeners("diagnostic") else {
             pendingDiagnostics.append((Date(), message, currentPosition(), currentSongId ?? ""))
             if pendingDiagnostics.count > 300 { pendingDiagnostics.removeFirst(pendingDiagnostics.count - 300) }
@@ -1628,6 +1693,8 @@ public class NativeAudioPlugin: CAPPlugin {
 
 extension NativeAudioPlugin: OfflinePlayer {
     func nativePlay(_ songs: [NativeSong], from index: Int) {
+        playingFrom = nil
+        playingFromIds = Set(songs.map(\.id))
         guard songs.indices.contains(index) else { return }
         let tracks = songs.compactMap(track(for:))
         guard tracks.count == songs.count else { return diag("native play: no server address for streamed songs") }
@@ -2037,6 +2104,7 @@ extension NativeAudioPlugin: OfflinePlayer {
         n.repeatMode = repeatMode
         n.sleep = sleepTimer
         n.quality = storedQuality()
+        n.playingFrom = playingFrom
         n.liked = currentSongId.flatMap { likedById[$0] }
         n.position = currentPosition()
         n.duration = currentDuration() ?? currentMeta.durationSec ?? 0

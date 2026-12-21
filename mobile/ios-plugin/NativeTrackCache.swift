@@ -282,6 +282,16 @@ final class NativeTrackCache {
         }
     }
 
+    /// Settings → Developer: drop what the app stored by itself (kept songs stay). Unlike
+    /// remove(_:), the songs may download again when they come up.
+    func clearAuto() {
+        queue.async {
+            let freed = self.store.removeAll(kind: .auto)
+            self.refreshSnapshot()
+            self.say("cache: cleared songs stored automatically (\(Self.mb(freed))); \(self.store.totals.count) left")
+        }
+    }
+
     /// The listener removed these songs. Not downloaded again this session, even if queued.
     func remove(_ songIds: Set<String>) {
         os_unfair_lock_lock(&snapshotLock)
