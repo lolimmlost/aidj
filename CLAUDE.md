@@ -18,6 +18,7 @@
 | DB | `npm run db` (drizzle-kit), `npm run db:studio` |
 | Deploy target | Prod: Docker image (`Dockerfile`, Node 26) on Coolify, deployed from `main`. Alternative: Cloudflare Pages |
 | Health | `GET /api/health`: 200 when the database answers within 3 s, 503 otherwise. No sign-in, no error text |
+| Server info | `GET /api/server-info` (#554): name, version, `apiVersion`, sign-in methods, invite-only, demo, features, min app version. No sign-in, no secrets. Built in `src/lib/server-info.ts`; optional `AIDJ_SERVER_NAME`, `AIDJ_MIN_APP_VERSION` |
 | Migrations | `drizzle/*.sql`. **Not run on deploy**: apply new ones to prod by hand before deploying |
 | UI design | Classic, plus the glass design (phones) behind a switch: `useGlassUi()` / `setGlassUi()`, `?glass=1`. Recipe: `docs/design/glass-ui-recipe.md` |
 
