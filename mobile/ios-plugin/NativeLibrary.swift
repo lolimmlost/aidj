@@ -772,7 +772,7 @@ struct HistoryView: View {
         VStack(spacing: 0) {
             List {
                 if let error { Text(error).foregroundColor(.secondary) }
-                if filtering && list.isEmpty && !loading { Text("No matches.").foregroundColor(.secondary) }
+                if filtering && list.isEmpty && !loading { Text(done ? "No matches." : "No matches in your last \(entries.count) plays.").foregroundColor(.secondary) }
                 if !list.isEmpty {
                     Section {
                         let n = unique.count
@@ -790,6 +790,10 @@ struct HistoryView: View {
                                 .onAppear { if !filtering && e.id == entries.last?.id { Task { await more() } } }
                         }
                     }
+                }
+                // The filter only sees the plays loaded so far.
+                if filtering && !done && !loading {
+                    Button("Search older plays") { Task { await more() } }
                 }
                 if loading { HStack { ProgressView(); Text("Loading…").foregroundColor(.secondary) } }
                 if done && entries.isEmpty { Text("No plays yet.").foregroundColor(.secondary) }
