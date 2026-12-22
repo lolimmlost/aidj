@@ -8,7 +8,7 @@
  */
 
 import { db } from '../db';
-import { explicitContentCache } from '../db/schema';
+import { explicitContentCache, userPreferences } from '../db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Song } from '../types/song';
 
@@ -265,4 +265,25 @@ export async function filterExplicitSongs(songs: Song[]): Promise<Song[]> {
     const key = cacheKey(s.artist, title);
     return !explicitMap.get(key);
   });
+}
+
+/**
+ * The songs without explicit ones when this user has Safe mode on. When that can't be checked they
+ * stay as they are, like on the other routes that offer it.
+ */
+export async function withoutExplicitInSafeMode<T extends Song>(userId: string, songs: T[]): Promise<T[]> {
+  if (songs.length === 0) return songs;
+  try {
+    const [prefs] = await db
+      .select({ playbackSettings: userPreferences.playbackSettings })
+      .from(userPreferences)
+      .where(eq(userPreferences.userId, userId))
+      .limit(1);
+    if (!prefs?.playbackSettings?.safeMode) return songs;
+    const clean = new Set((await filterExplicitSongs(songs)).map((s) => s.id));
+    return songs.filter((s) => clean.has(s.id));
+  } catch (err) {
+    console.warn('Safe Mode filter failed, continuing unfiltered:', err);
+    return songs;
+  }
 }

@@ -6,15 +6,19 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   CORRECTION_THRESHOLD_MS,
   HANDOFF_TTL_MS,
+  followedPosition,
   markTransferStarted,
   noteSourceHandoff,
   parseHandoff,
+  playStampAfter,
   registerHandoffSeekApplier,
   requestHandoffSeek,
   resetHandoffState,
   resolveTransferPosition,
+  takeOverAt,
   takePendingHandoffSeek,
   takeRecentHandoff,
+  type HeardDevice,
   type TransferPositionInput,
 } from '../playback-handoff';
 
@@ -130,6 +134,59 @@ describe('source handoff timing', () => {
   it('an exact start is never corrected', () => {
     markTransferStarted('a', { positionMs: 5_000, source: 'handoff' }, NOW);
     expect(noteSourceHandoff({ songId: 'a', positionMs: 60_000 }, NOW + 400)).toBeNull();
+  });
+
+  it('a source that played on until it heard us is compared with where we are by then', () => {
+    markTransferStarted('a', { positionMs: 60_000, source: 'server-extrapolated' }, NOW, { sourcePlaysOn: true });
+    expect(noteSourceHandoff({ songId: 'a', positionMs: 66_000 }, NOW + 6_000)).toBeNull(); // both 6 s further
+    markTransferStarted('a', { positionMs: 60_000, source: 'server-extrapolated' }, NOW, { sourcePlaysOn: true });
+    expect(noteSourceHandoff({ songId: 'a', positionMs: 96_000 }, NOW + 6_000)).toBe(-30_000); // it had been seeked
+  });
+});
+
+describe('Play here: where the device we follow is now', () => {
+  const heard = (over: Partial<HeardDevice> = {}): HeardDevice => ({ isPlaying: true, songId: 'a', currentPositionMs: 9_000, updatedAt: NOW, ...over });
+  const a = { id: 'a', duration: 200 };
+
+  it('adds the time since we heard from it: 0:09 heard 53 s ago is 1:02', () => {
+    expect(followedPosition(heard(), a, NOW + 53_000)?.positionMs).toBe(62_000);
+  });
+
+  it('stays within the song', () => {
+    expect(followedPosition(heard(), a, NOW + 600_000)?.positionMs).toBe(199_000);
+  });
+
+  it("is unknown when it is paused, plays another song, or hasn't said where it is", () => {
+    expect(followedPosition(heard({ isPlaying: false }), a, NOW)).toBeNull();
+    expect(followedPosition(heard({ songId: 'b' }), a, NOW)).toBeNull();
+    expect(followedPosition(heard({ currentPositionMs: undefined }), a, NOW)).toBeNull();
+    expect(followedPosition(null, a, NOW)).toBeNull();
+    expect(followedPosition(heard(), undefined, NOW)).toBeNull();
+  });
+
+  it('seeks there, and leaves room for its exact position', () => {
+    const applier = vi.fn(() => true);
+    registerHandoffSeekApplier(applier);
+    expect(takeOverAt(heard(), a, NOW + 53_000)).toBe(62);
+    expect(applier).toHaveBeenCalledWith({ songId: 'a', positionSec: 62 });
+    expect(noteSourceHandoff({ songId: 'a', positionMs: 70_000 }, NOW + 53_000)).toBe(-8_000);
+  });
+
+  it('a place you picked here while following is not corrected', () => {
+    expect(takeOverAt(heard({ currentPositionMs: 120_000, chosenHere: true }), a, NOW)).toBe(120);
+    expect(noteSourceHandoff({ songId: 'a', positionMs: 62_000 }, NOW + 200)).toBeNull();
+  });
+});
+
+describe('when music started here, for the devices that compare it', () => {
+  it('is now, also after a play that is older', () => {
+    expect(playStampAfter(null, NOW)).toBe(new Date(NOW).toISOString());
+    expect(playStampAfter({ isPlaying: true, playStateUpdatedAt: new Date(NOW - 60_000).toISOString() }, NOW)).toBe(new Date(NOW).toISOString());
+  });
+
+  it('is just after the play it takes over from when that clock runs ahead', () => {
+    const ahead = NOW + 300_000;
+    expect(playStampAfter({ isPlaying: true, playStateUpdatedAt: new Date(ahead).toISOString() }, NOW)).toBe(new Date(ahead + 1).toISOString());
   });
 });
 

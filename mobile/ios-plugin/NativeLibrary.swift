@@ -183,10 +183,21 @@ final class LibraryModel: ObservableObject {
         return id
     }
 
-    func addToPlaylist(_ id: String, _ songs: [LibrarySong]) async throws {
-        guard let p = player, !songs.isEmpty else { return }
-        let list = songs.map { ["songId": $0.id, "artistName": $0.artist.isEmpty ? "Unknown" : $0.artist, "songTitle": $0.title] }
-        _ = try await p.apiPost("api/playlists/\(id)/songs", ["songs": list])
+    /// Adds them in order and returns how many were new (the server skips songs already in it).
+    @discardableResult
+    func addToPlaylist(_ id: String, _ songs: [LibrarySong]) async throws -> Int {
+        guard let p = player, !songs.isEmpty else { return 0 }
+        let list = songs.map {
+            ["songId": $0.id, "artistName": $0.artist.isEmpty ? "Unknown" : $0.artist, "songTitle": $0.title.isEmpty ? "Unknown" : $0.title]
+        }
+        var added = 0
+        for from in stride(from: 0, to: list.count, by: 500) { // the server takes 1000 at a time
+            let part = Array(list[from..<min(from + 500, list.count)])
+            let data = try await p.apiPost("api/playlists/\(id)/songs", ["songs": part])
+            let answer = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [String: Any]
+            added += (answer?["added"] as? NSNumber)?.intValue ?? part.count
+        }
+        return added
     }
 
     func removeFromPlaylist(_ id: String, songId: String) async throws {
@@ -1098,143 +1109,18 @@ struct PlaylistPicker: View {
         Task {
             defer { busy = false }
             do {
-                try await model.addToPlaylist(id, songs)
+                let added = try await model.addToPlaylist(id, songs)
                 await model.loadEditable()
-                model.nowModel.flash("Added \(what) to \(name)")
+                if added == songs.count {
+                    model.nowModel.flash("Added \(what) to \(name)")
+                } else if added == 0 {
+                    model.nowModel.flash(songs.count == 1 ? "\(what) is already in \(name)" : "They're all in \(name) already", seconds: 3)
+                } else {
+                    model.nowModel.flash("Added \(added) to \(name), \(songs.count - added) were already there", seconds: 3)
+                }
                 dismiss()
             } catch {
                 self.error = "Couldn't add: \(error.localizedDescription)"
-            }
-        }
-    }
-}
-
-/// The native app's own settings (the rest are in the AIDJ tab's settings).
-@available(iOS 15.0, *)
-struct SettingsView: View {
-    @ObservedObject var model: LibraryModel
-    @Environment(\.dismiss) private var envDismiss
-    @Environment(\.closeSheet) private var closeSheet
-    private func dismiss() { (closeSheet ?? { envDismiss() })() }
-    @State private var keepPlaying = true
-    @State private var variety = "medium"
-    @State private var waiting = 0
-    @State private var totals = TrackStore.Totals()
-    @State private var webDebug = NativeAudioPlugin.shared?.webDebug ?? true
-    @State private var confirmClear = false
-
-    var body: some View {
-        NavigationView {
-            Form {
-                Section {
-                    Toggle("AI DJ", isOn: $keepPlaying)
-                } header: { Text("AI DJ") } footer: {
-                    Text("The same switch as in the AIDJ tab. On: every few songs the AI DJ slips in a pick to play next (drip), and when Up next runs low it adds songs like the one playing, also with the phone locked. How often and how many follow the AI DJ settings in the AIDJ tab.")
-                }
-                Section {
-                    Picker("Variety", selection: $variety) {
-                        Text("Close to the seed").tag("low")
-                        Text("Balanced").tag("medium")
-                        Text("Adventurous").tag("high")
-                    }
-                } header: { Text("Radio") } footer: {
-                    Text("Start radio from any song, album, artist or playlist (long-press it, or its ⋯ menu).")
-                }
-                Section("On this iPhone") {
-                    LabeledRow(title: "\(totals.count) songs", detail: ByteCountFormatter.string(fromByteCount: totals.bytes, countStyle: .file))
-                    LabeledRow(title: "Kept (downloaded by you)", detail: ByteCountFormatter.string(fromByteCount: totals.keptBytes, countStyle: .file))
-                    if waiting > 0 {
-                        Text("\(waiting) download\(waiting == 1 ? "" : "s") waiting").foregroundColor(.secondary)
-                        Button("Cancel waiting downloads", role: .destructive) {
-                            NativeAudioPlugin.shared?.cancelDownloads()
-                            waiting = 0
-                        }
-                    }
-                }
-                Section {
-                    Toggle("Debug mode", isOn: $webDebug)
-                    NavigationLink("Diagnostics") { DeveloperFactsView() }
-                    NavigationLink("Recent log") { RecentLogView() }
-                    Button("Clear songs stored automatically", role: .destructive) { confirmClear = true }
-                } header: { Text("Developer") } footer: {
-                    Text("Debug mode shows the console in the AIDJ tab and logs more; switching it reloads that tab. Clearing keeps the songs you downloaded.")
-                }
-            }
-            .confirmationDialog("Clear songs stored automatically?", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("Clear", role: .destructive) {
-                    NativeAudioPlugin.shared?.clearAutoCache()
-                    model.nowModel.flash("Cleared songs stored automatically")
-                }
-            } message: { Text("Songs you downloaded stay. The others download again when they play.") }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }
-        .navigationViewStyle(.stack)
-        .task {
-            // Count down while downloads run.
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                waiting = model.player?.downloadsWaiting() ?? 0
-                totals = NativeAudioPlugin.shared?.storedTotals() ?? totals
-            }
-        }
-        .onAppear {
-            guard let p = model.player else { return }
-            keepPlaying = p.keepPlaying
-            variety = p.radioVariety
-            waiting = p.downloadsWaiting()
-            totals = NativeAudioPlugin.shared?.storedTotals() ?? TrackStore.Totals()
-        }
-        .onChange(of: keepPlaying) { model.player?.keepPlaying = $0 }
-        .onChange(of: webDebug) { NativeAudioPlugin.shared?.webDebug = $0 }
-        .onChange(of: variety) { model.player?.radioVariety = $0 }
-    }
-}
-
-/// Settings → Developer → Diagnostics.
-@available(iOS 15.0, *)
-struct DeveloperFactsView: View {
-    @State private var facts: [(String, String)] = []
-    var body: some View {
-        List {
-            ForEach(facts, id: \.0) { f in
-                HStack {
-                    Text(f.0)
-                    Spacer()
-                    Text(f.1).foregroundColor(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                }
-            }
-        }
-        .navigationTitle("Diagnostics")
-        .task {
-            while !Task.isCancelled {
-                facts = NativeAudioPlugin.shared?.developerFacts() ?? []
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-        }
-    }
-}
-
-/// Settings → Developer → Recent log: the plugin's last diagnostic lines, newest first.
-@available(iOS 15.0, *)
-struct RecentLogView: View {
-    @State private var lines: [String] = []
-    var body: some View {
-        List(Array(lines.reversed().enumerated()), id: \.offset) { _, line in
-            Text(line).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-        }
-        .listStyle(.plain)
-        .navigationTitle("Recent log")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Copy") { UIPasteboard.general.string = lines.joined(separator: "\n") }
-            }
-        }
-        .task {
-            while !Task.isCancelled {
-                lines = NativeAudioPlugin.shared?.recentLog ?? []
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
     }

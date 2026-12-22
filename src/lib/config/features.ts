@@ -19,6 +19,8 @@ export interface FeatureFlags {
   };
 
   // Phase 3: Device management / jukebox mode
+  // Planned for the iOS app: others on the same Wi-Fi see what's playing and add songs, if you
+  // allow it. The plan is at "LATER: a live jukebox" in mobile/ios-plugin/NativeAudioPlugin.swift.
   jukeboxMode: {
     enabled: boolean;
     allowMultipleDevices: boolean;

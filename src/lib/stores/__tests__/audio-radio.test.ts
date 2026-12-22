@@ -78,6 +78,47 @@ describe('audio store — seeded radio actions', () => {
       expect(state.radioSessionPlayCount).toBe(0);
     });
 
+    describe('when the answer is slow', () => {
+      const list = (...ids: string[]) => ids.map((id) => ({ id, title: id, artist: 'A', duration: 100, url: `/s/${id}` })) as never[];
+      const ids = () => useAudioStore.getState().playlist.map((x) => x.id);
+      /** Ask for a radio; the returned function lets its answer in. */
+      const ask = (...songs: string[]) => {
+        let answer: (r: Response) => void = () => {};
+        vi.stubGlobal('fetch', vi.fn(() => new Promise((r) => { answer = r; })));
+        const started = useAudioStore.getState().startRadio({ kind: 'song', songId: songs[0] });
+        return async () => { answer(jsonResponse({ data: { songs: list(...songs) } })); await started; };
+      };
+      beforeEach(() => useAudioStore.getState().playSong('a', list('a', 'b', 'c')));
+
+      it.each<[string, () => void, string[]]>([
+        ['another list', () => useAudioStore.getState().playSong('x', list('x', 'y')), ['x', 'y']],
+        ['another song of the same list', () => useAudioStore.getState().playSong('c'), ['a', 'b', 'c']],
+        ['a single song', () => useAudioStore.getState().playNow('n', list('n')[0]), ['n', 'b', 'c']],
+      ])('it leaves %s you started meanwhile alone', async (_what, start, expected) => {
+        const answer = ask('r1', 'r2');
+        start();
+        await answer();
+        expect(ids()).toEqual(expected);
+        expect(useAudioStore.getState().isRadioSession).toBe(false);
+      });
+
+      it('it still starts when the music only played on, or the queue was edited', async () => {
+        const answer = ask('r1', 'r2');
+        useAudioStore.getState().nextSong();
+        useAudioStore.getState().addToQueueEnd(list('z'));
+        await answer();
+        expect(ids()).toEqual(['r1', 'r2']);
+      });
+
+      it('the radio asked for last is the one that plays', async () => {
+        const first = ask('r1');
+        const second = ask('s1');
+        await second();
+        await first();
+        expect(ids()).toEqual(['s1']);
+      });
+    });
+
     it('forwards targetMinutes in the request body and persists it in state', async () => {
       const seed: SeededRadioSeed = { kind: 'song', songId: 'abc' };
       const songs = [

@@ -14,6 +14,11 @@ import Network
  */
 /// What the native player is playing, for the native screens.
 struct NowInfo {
+    /// Songs up next in the whole queue (the list shows only the next ones).
+    var upNextTotal = 0
+    /// What undo / redo in Up next would do ("removing “Title”"); nil when there's nothing.
+    var undo: String?
+    var redo: String?
     var id: String?
     var title = ""
     var artist = ""
@@ -37,6 +42,8 @@ struct NowInfo {
     /// Another device is playing: its name, and its song as "Title · Artist".
     var playingOn: String?
     var playingOnSong: String?
+    /// This phone only shows that device's song (set by NowModel).
+    var following = false
 }
 
 /// A page a native screen opens over whatever is showing (set up by the tab bar).
@@ -81,6 +88,11 @@ enum QueueEdit {
     case move(from: Int, to: Int)
     case clear
     case jump(to: Int)
+    /// The last edit, taken back or done again.
+    case undo
+    case redo
+
+    var isUndo: Bool { if case .undo = self { return true } else { return false } }
 }
 
 /// A song a native screen asks the player to play: stored (file) or streamed.
@@ -132,6 +144,10 @@ protocol OfflinePlayer: AnyObject {
     func offlineNowPlaying() -> NowInfo
     func offlineUpNext() -> [QueuedSong]
     func editQueue(_ edit: QueueEdit)
+    /// Add songs like the one playing to Up next. False when the web app isn't there to do it.
+    func moreLikeThis() -> Bool
+    /// The whole queue, the song playing first.
+    func fullQueue() async -> [LibrarySong]
     /// POST one of the app's own routes.
     func apiPost(_ path: String, _ body: [String: Any]) async throws -> Data
     /// Play a radio the server builds from this song/album/artist/playlist; the song count.
@@ -390,10 +406,30 @@ final class NowModel: ObservableObject {
     func tick() {
         guard let p = player else { return }
         let before = now.id
-        now = p.offlineNowPlaying()
+        var n = p.offlineNowPlaying()
+        // With no web app nobody says what the other device does, and Play plays ours (see takeOver).
+        n.following = n.playingOn != nil && !n.playing && NativeAudioPlugin.shared?.hasListeners("remoteCommand") == true
+        if n.following { n.position = countedOn(n) } else { heard = nil }
+        now = n
         // Only on change: a list being dragged must not be replaced under the finger.
         if showNow { let u = p.offlineUpNext(); if u != upNext { upNext = u } }
         if now.id != before, let id = now.id { songChanged(id) }
+    }
+
+    /// Where the other device's song was when we last heard, and when that was.
+    private var heard: (id: String?, position: Double, at: Date)?
+
+    /// Its position arrives only now and then: count on from there, to the end of the song.
+    private func countedOn(_ n: NowInfo) -> Double {
+        if heard?.id != n.id || heard?.position != n.position { heard = (n.id, n.position, Date()) }
+        let at = n.position + max(0, Date().timeIntervalSince(heard?.at ?? Date()))
+        return n.duration > 0 ? min(at, n.duration) : at
+    }
+
+    /// Jump within the song. It can't reach another device: it would only move this phone's copy.
+    func seek(_ sec: Double) {
+        if now.following, let device = now.playingOn { return flash("Can't jump on \(device) from here") }
+        player?.offlineSeek(sec)
     }
 
     // MARK: Details and lyrics of what is playing
@@ -472,14 +508,14 @@ final class NowModel: ObservableObject {
             do {
                 let n = try await p.startRadio(kind: kind, id: id)
                 if n > 0 { p.playingFrom = "\(name) radio" }
-                radioMessage = n == 0 ? "No songs found for \(name) radio" : "Playing \(name) radio · \(n) songs"
+                radioMessage = n < 0 ? nil : n == 0 ? "No songs found for \(name) radio" : "Playing \(name) radio · \(n) songs"
                 tick()
             } catch {
                 radioMessage = "Radio failed: \(error.localizedDescription)"
             }
-            if radioMessage != nil {
+            if let shown = radioMessage {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
-                radioMessage = nil
+                if radioMessage == shown { radioMessage = nil } // not a newer message
             }
         }
     }
@@ -490,6 +526,22 @@ final class NowModel: ObservableObject {
         p.editQueue(e)
         upNext = p.offlineUpNext()
         tick()
+    }
+
+    /// Songs like the one playing, blended into Up next.
+    func moreLikeThis() {
+        guard let p = player, now.id != nil else { return }
+        guard p.moreLikeThis() else { return flash("AIDJ isn't loaded yet: open the AIDJ tab once", seconds: 3) }
+        flash("Finding songs like \(now.title)…", seconds: 25) // until the web app says what came of it
+    }
+
+    /// Pick a playlist (or make one) for the song playing and everything after it.
+    func saveQueue() {
+        guard let p = player else { return }
+        Task { @MainActor in
+            let songs = await p.fullQueue()
+            if songs.isEmpty { flash("Nothing to save") } else { open(.addToPlaylist(songs)) }
+        }
     }
 
     func toggleLike() {
@@ -585,6 +637,7 @@ struct OfflineView: View {
     }
 
     var body: some View {
+        let list = model.visible // filtered and sorted: once per redraw
         NavigationView {
             VStack(spacing: 0) {
                 if model.online {
@@ -597,31 +650,34 @@ struct OfflineView: View {
                     }
                 }
                 List {
-                    Section {
-                        HStack {
-                            // Not a Label: in a List its icon takes the accent colour, blue on blue.
-                            Button { model.shuffle() } label: {
-                                HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }
-                                    .foregroundColor(.white)
+                    if !model.songs.isEmpty {
+                        Section {
+                            // As on the other song lists: they play, and count, what the search leaves.
+                            if let first = list.first {
+                                PlayShuffleRow(count: list.count == 1 ? "1 song" : "\(list.count) songs",
+                                               play: { model.play(first) }, shuffle: { model.shuffle() })
                             }
-                            .buttonStyle(.borderedProminent)
-                            Spacer()
-                            Picker("Sort", selection: $model.sort) {
-                                ForEach(OfflineModel.Sort.allCases) { Text($0.rawValue).tag($0) }
+                            HStack {
+                                Text("\(ByteCountFormatter.string(fromByteCount: model.totals.bytes, countStyle: .file)) on this iPhone")
+                                    .font(.caption).foregroundColor(.secondary)
+                                Spacer()
+                                Text("Sort").foregroundColor(.secondary)
+                                Picker("Sort", selection: $model.sort) {
+                                    ForEach(OfflineModel.Sort.allCases) { Text($0.rawValue).tag($0) }
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden() // in a List its own label goes left, beside the size
                             }
-                            .pickerStyle(.menu)
                         }
-                    } footer: {
-                        Text("\(model.totals.count) songs on this iPhone · \(ByteCountFormatter.string(fromByteCount: model.totals.bytes, countStyle: .file))")
                     }
                     Section {
-                        if model.visible.isEmpty {
+                        if list.isEmpty {
                             Text(model.songs.isEmpty
                                  ? "No songs stored yet. Songs you play while online are saved for offline listening."
                                  : "No matches.")
                                 .foregroundColor(.secondary)
                         }
-                        ForEach(model.visible) { song in
+                        ForEach(list) { song in
                             Button { model.play(song) } label: { OfflineRow(song: song, isNow: song.id == now.now.id) }
                                 .buttonStyle(.plain)
                                 .swipeActions {
@@ -667,7 +723,7 @@ struct OfflineView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .searchable(text: $model.query, prompt: "Search stored songs")
+                .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search stored songs")
                 .refreshable { model.reload() }
                 NowBar(now: now)
             }

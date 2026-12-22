@@ -1,6 +1,7 @@
 import { RESTART_CURRENT_EVENT } from '@/lib/player/previous';
 import { create } from 'zustand';
 import { NUDGE_DEFAULTS, placeNudgePicks } from '@/lib/utils/nudge-placement';
+import { canApply, queueAfter, recordEdit, songLabel, songsLabel, tagsAfter, type QueueEdit } from '@/lib/utils/queue-history';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type { Song } from '@/lib/types/song';
 import { fromSyncSong } from '@/lib/types/sync';
@@ -13,6 +14,7 @@ import { shuffleSongs, unshuffleUpcoming } from '@/lib/utils/shuffle-scoring';
 import { peekRecentlyPlayedIds } from '@/lib/utils/recently-played';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { unlockAudioForGesture } from '@/lib/utils/audio-unlock';
+import { takeOverAt, type HeardDevice } from '@/lib/services/playback-handoff';
 import type { SeededRadioSeed, ArtistVariety } from '@/lib/services/seeded-radio';
 
 // Any non-additive queue replacement clears radio-session state. Spread into
@@ -41,13 +43,32 @@ const tagUser = (prev: Record<string, UserQueued>, songs: Song[], how: UserQueue
   return next;
 };
 
-const RADIO_RESET = {
+/** Counts what you start: an answer asked for before the last one (a slow radio) is too late. */
+let starts = 0;
+
+/** What a new list ends: a radio session, undo / redo, and who added which song. */
+export const RADIO_RESET = {
+  get startSeq() { return ++starts; },
   isRadioSession: false,
   radioSeed: null as SeededRadioSeed | null,
   radioVariety: 'medium' as ArtistVariety,
   radioTargetMinutes: null as number | null,
   radioDiscoveryArtists: [] as RadioDiscoveryArtist[],
+  // A new list also ends undo / redo: those edits were made to the old one.
+  queueUndo: [] as QueueEdit[],
+  queueRedo: [] as QueueEdit[],
+  // Kept per song id: a song the AI DJ picked for an earlier list is yours in a list you start.
+  // Skipping it counted as a thumbs-down for the pick.
+  get aiQueuedSongIds() { return new Set<string>(); },
+  get aiDripSongIds() { return new Set<string>(); },
+  get nudgedSongIds() { return new Set<string>(); },
+  get autoplayQueuedSongIds() { return new Set<string>(); },
+  userQueuedSongIds: {} as Record<string, UserQueued>,
 } as const;
+
+/** The tags songs you add get, with the ones they had, for undo. */
+const addedTags = (prev: Record<string, UserQueued>, songs: Song[], tag: UserQueued): QueueEdit['added'] =>
+  ({ tag, had: Object.fromEntries(songs.map((s) => [s.id, prev[s.id]])) });
 
 export interface StartRadioOptions {
   variety?: ArtistVariety;
@@ -86,6 +107,8 @@ interface AudioState {
   aiQueuedSongIds: Set<string>;
   /** The AI DJ picks dripped in right after the current song (a subset of aiQueuedSongIds; not persisted). */
   aiDripSongIds: Set<string>;
+  /** The AI DJ's songs you asked for with More like this (a subset of aiQueuedSongIds; not persisted). */
+  nudgedSongIds: Set<string>;
   aiDJIsLoading: boolean;
   /** Seeding the queue (seedQueueWithRecommendations): separate from aiDJIsLoading so the top-up isn't held up. */
   aiDJSeeding: boolean;
@@ -108,6 +131,11 @@ interface AudioState {
     songs: Song[];
     timestamp: number;
   } | null;
+  /** Goes up with each thing you start: a list, a song, a radio. Transient. */
+  startSeq: number;
+  /** Your edits to the songs ahead, newest last, for undo and redo. Transient. */
+  queueUndo: QueueEdit[];
+  queueRedo: QueueEdit[];
   // Queue panel visibility
   queuePanelOpen: boolean;
   // Recently played songs for "fewer repeats" shuffle mode (Spotify-style)
@@ -139,17 +167,14 @@ interface AudioState {
   // UI: whether the device picker dropdown is open (lifted from PlayerBar so
   // gating code in actions can open it via toast actions).
   isDevicePickerOpen: boolean;
-  // Remote device indicator (set when another device is active)
-  remoteDevice: {
+  // Remote device indicator (set when another device is active): what it last told us
+  remoteDevice: (HeardDevice & {
     deviceId: string | null;
     deviceName: string | null;
-    isPlaying: boolean;
     songName?: string | null;
     artist?: string | null;
-    currentPositionMs?: number;
     durationMs?: number;
-    updatedAt?: number;
-  } | null;
+  }) | null;
   // Last known playback position/duration — updated by setCurrentTime/setDuration,
   // read by nextSong for skip detection. Avoids reading stale state.currentTime
   // which may already be reset to 0 by loadSong on rapid skips.
@@ -196,6 +221,9 @@ interface AudioState {
   removeFromQueue: (index: number) => void;
   clearQueue: () => void;
   undoClearQueue: () => void;
+  /** Take back / do again your last edit to the songs ahead. Returns what it was, or null when there is none. */
+  undoQueueEdit: () => string | null;
+  redoQueueEdit: () => string | null;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
   toggleShuffle: () => void;
   toggleRepeat: () => void;
@@ -232,7 +260,8 @@ interface AudioState {
   // WiFi reconnect recovery actions
   setWasPlayingBeforeUnload: (value: boolean) => void;
   // Cross-device sync actions
-  applyServerState: (server: PlaybackStateResponse) => void;
+  /** `heardAt`: when its position was true, on this device's clock (left out: by its own stamp). */
+  applyServerState: (server: PlaybackStateResponse, heardAt?: number) => void;
   setRemoteDevice: (device: AudioState['remoteDevice']) => void;
   setDevicePickerOpen: (open: boolean) => void;
   /** Increment the post-onboarding play counter and, if thresholds are met,
@@ -270,6 +299,7 @@ export const useAudioStore = create<AudioState>()(
     aiDJLastQueueTime: 0,
     aiQueuedSongIds: new Set<string>(),
     aiDripSongIds: new Set<string>(),
+    nudgedSongIds: new Set<string>(),
     aiDJIsLoading: false,
     aiDJSeeding: false,
     aiDJError: null,
@@ -283,6 +313,9 @@ export const useAudioStore = create<AudioState>()(
     crossfadeEnabled: true,
     crossfadeDuration: 0,
     lastClearedQueue: null,
+    startSeq: 0,
+    queueUndo: [],
+    queueRedo: [],
     queuePanelOpen: false,
     recentlyPlayedIds: [],
     skipCounts: {},
@@ -330,7 +363,6 @@ export const useAudioStore = create<AudioState>()(
       currentSongIndex: 0,
       isShuffled: false,
       originalQueue: [],
-      userQueuedSongIds: {},
       ...RADIO_RESET,
     }),
 
@@ -385,7 +417,7 @@ export const useAudioStore = create<AudioState>()(
         playlist,
         currentSongIndex: index,
         isPlaying: true,
-        ...(replacing ? { ...RADIO_RESET, userQueuedSongIds: {} } : {}),
+        ...(replacing ? RADIO_RESET : { startSeq: ++starts }),
       });
     },
 
@@ -432,6 +464,7 @@ export const useAudioStore = create<AudioState>()(
           playlist: newPlaylist,
           currentSongIndex: state.currentSongIndex,
           isPlaying: true,
+          startSeq: ++starts,
           userQueuedSongIds: tagUser(state.userQueuedSongIds, [song], 'now'),
         });
       }
@@ -444,7 +477,20 @@ export const useAudioStore = create<AudioState>()(
 
     markUserPause: () => set({ _userPauseAt: Date.now() }),
 
-    setIsPlaying: (playing: boolean) => set({ isPlaying: playing, wasPlayingBeforeUnload: playing }),
+    setIsPlaying: (playing: boolean) => {
+      const { isPlaying, remoteDevice, playlist, currentSongIndex } = get();
+      // Play here, while another device plays: go on from where it is now. The time we have for
+      // its song is from when we last heard from it.
+      const takesOver = playing && !isPlaying && !!remoteDevice?.isPlaying;
+      const at = takesOver ? takeOverAt(remoteDevice, playlist[currentSongIndex]) : null;
+      set({
+        isPlaying: playing,
+        wasPlayingBeforeUnload: playing,
+        ...(at != null ? { currentTime: at, lastKnownPosition: at } : {}),
+        // This device is the player from here on: the other one stops once it hears so.
+        ...(takesOver ? { remoteDevice: { ...remoteDevice, isPlaying: false } } : {}),
+      });
+    },
 
     setCurrentTime: (time: number) => set({ currentTime: time, lastKnownPosition: time }),
 
@@ -556,24 +602,13 @@ export const useAudioStore = create<AudioState>()(
       // End of queue
       if (nextIndex >= state.playlist.length) {
         if (state.repeatMode === 'all') {
-          // Repeat-all: wrap around (a fresh shuffle when shuffle is on)
-          if (state.isShuffled) {
-            const reshuffled = shuffleSongs([...state.playlist], {
-              recentlyPlayedIds: peekRecentlyPlayedIds(state.recentlyPlayedIds),
-            });
-            set({
-              ...updates,
-              playlist: reshuffled,
-              currentSongIndex: 0,
-              isPlaying: true,
-            });
-          } else {
-            set({
-              ...updates,
-              currentSongIndex: 0,
-              isPlaying: true,
-            });
-          }
+          // Repeat-all: from the top, in the same order, also when shuffled. The iOS player goes on
+          // by itself in that order: a new shuffle here passed over songs and played others twice.
+          set({
+            ...updates,
+            currentSongIndex: 0,
+            isPlaying: true,
+          });
         } else {
           // No repeat: stop at end
           set({
@@ -618,7 +653,7 @@ export const useAudioStore = create<AudioState>()(
       isPlaying: false,
       isShuffled: false,
       originalQueue: [],
-
+      ...RADIO_RESET,
     }),
     addPlaylist: (songs: Song[]) => {
       set({
@@ -670,7 +705,11 @@ export const useAudioStore = create<AudioState>()(
           ...state.playlist.slice(state.currentSongIndex + 1),
         ];
 
-        set({ playlist: newPlaylist, userQueuedSongIds: tagUser(state.userQueuedSongIds, songs, 'next') });
+        set({
+          playlist: newPlaylist,
+          userQueuedSongIds: tagUser(state.userQueuedSongIds, songs, 'next'),
+          ...recordEdit(state, `adding ${songsLabel(songs)}`, newPlaylist.slice(state.currentSongIndex + 1), { added: addedTags(state.userQueuedSongIds, songs, 'next') }),
+        });
       }
 
       // Clear the flag after a short delay
@@ -692,7 +731,11 @@ export const useAudioStore = create<AudioState>()(
         // Append to end
         const newPlaylist = [...state.playlist, ...songs];
 
-        set({ playlist: newPlaylist, userQueuedSongIds: tagUser(state.userQueuedSongIds, songs, 'end') });
+        set({
+          playlist: newPlaylist,
+          userQueuedSongIds: tagUser(state.userQueuedSongIds, songs, 'end'),
+          ...recordEdit(state, `adding ${songsLabel(songs)}`, newPlaylist.slice(state.currentSongIndex + 1), { added: addedTags(state.userQueuedSongIds, songs, 'end') }),
+        });
       }
 
       // Clear the flag after a short delay
@@ -744,6 +787,13 @@ export const useAudioStore = create<AudioState>()(
         currentSongIndex: newPlaylist.length === 0 ? -1 : newIndex,
         isPlaying: newPlaylist.length === 0 ? false : state.isPlaying,
         aiDJRecommendationReasons: newReasons,
+        ...(index > state.currentSongIndex
+          ? recordEdit(state, `removing ${songLabel(removedSong)}`, newPlaylist.slice(state.currentSongIndex + 1))
+          // Repeat all: it was up next too, a lap ahead.
+          : index < state.currentSongIndex && state.repeatMode === 'all'
+            ? recordEdit(state, `removing ${songLabel(removedSong)}`, state.playlist.slice(state.currentSongIndex + 1),
+              { earlier: { song: removedSong, after: state.playlist[index - 1]?.id ?? null } })
+            : {}),
       });
     },
 
@@ -766,7 +816,11 @@ export const useAudioStore = create<AudioState>()(
         set({ playlist: [], currentSongIndex: -1, isPlaying: false });
       } else {
         const currentSong = state.playlist[state.currentSongIndex];
-        set({ playlist: currentSong ? [currentSong] : [], currentSongIndex: currentSong ? 0 : -1 });
+        set({
+          playlist: currentSong ? [currentSong] : [],
+          currentSongIndex: currentSong ? 0 : -1,
+          ...(upcomingSongs.length > 0 ? recordEdit(state, 'clearing Up next', []) : {}),
+        });
       }
     },
 
@@ -788,17 +842,18 @@ export const useAudioStore = create<AudioState>()(
       }
       
       // Restore the cleared songs to the queue
-      const currentSong = state.currentSongIndex >= 0 ? state.playlist[state.currentSongIndex] : null;
-      const newPlaylist = currentSong 
-        ? [currentSong, ...state.lastClearedQueue.songs]
-        : state.lastClearedQueue.songs;
-      
-      set({
-        playlist: newPlaylist,
-        currentSongIndex: currentSong ? 0 : -1,
-        lastClearedQueue: null, // Clear the undo state after use
-      });
-      
+      const edit = state.queueUndo.at(-1);
+      if (edit?.after.length === 0 && canApply(state, edit)) {
+        get().undoQueueEdit(); // it knows what you added since, and keeps that
+      } else {
+        const currentSong = state.currentSongIndex >= 0 ? state.playlist[state.currentSongIndex] : null;
+        set({
+          playlist: currentSong ? [currentSong, ...state.lastClearedQueue.songs] : state.lastClearedQueue.songs,
+          currentSongIndex: currentSong ? 0 : -1,
+          lastClearedQueue: null, // Clear the undo state after use
+        });
+      }
+
       toast.success('Queue restored', {
         description: `Restored ${state.lastClearedQueue.songs.length} songs to your queue`,
       });
@@ -832,7 +887,46 @@ export const useAudioStore = create<AudioState>()(
         newCurrentIndex++;
       }
 
-      set({ playlist: newPlaylist, currentSongIndex: newCurrentIndex });
+      set({
+        playlist: newPlaylist,
+        currentSongIndex: newCurrentIndex,
+        ...(fromIndex > state.currentSongIndex && toIndex > state.currentSongIndex
+          ? recordEdit(state, `moving ${songLabel(movedSong)}`, newPlaylist.slice(state.currentSongIndex + 1))
+          : {}),
+      });
+    },
+
+    undoQueueEdit: () => {
+      const state = get();
+      const edit = state.queueUndo.at(-1);
+      if (!canApply(state, edit)) {
+        if (edit) set({ queueUndo: [], queueRedo: [] });
+        return null;
+      }
+      set({
+        ...queueAfter(state, edit, 'undo'),
+        userQueuedSongIds: tagsAfter(state.userQueuedSongIds, edit, 'undo'),
+        lastClearedQueue: null,
+        queueUndo: state.queueUndo.slice(0, -1),
+        queueRedo: [...state.queueRedo, edit],
+      });
+      return edit.label;
+    },
+
+    redoQueueEdit: () => {
+      const state = get();
+      const edit = state.queueRedo.at(-1);
+      if (!canApply(state, edit)) {
+        if (edit) set({ queueUndo: [], queueRedo: [] });
+        return null;
+      }
+      set({
+        ...queueAfter(state, edit, 'redo'),
+        userQueuedSongIds: tagsAfter(state.userQueuedSongIds, edit, 'redo'),
+        queueUndo: [...state.queueUndo, edit],
+        queueRedo: state.queueRedo.slice(0, -1),
+      });
+      return edit.label;
     },
 
     // Shuffle functionality
@@ -1157,6 +1251,17 @@ export const useAudioStore = create<AudioState>()(
         // insert at the wrong position.
         const freshState = get();
 
+        // The queue was low when we asked, but isn't any more (a long list was started
+        // meanwhile): these picks would land at its very end, where nobody hears them.
+        // Same for a single pick when its song isn't in the queue any more.
+        const newList = !freshState.playlist.some((x) => x.id === currentSong.id);
+        if (freshState.playlist !== state.playlist && (isDripTrigger ? newList
+            : !checkQueueThreshold(freshState.currentSongIndex, freshState.playlist.length, threshold))) {
+          aiDJLog('info', 'dropped', { trigger, reason: isDripTrigger ? 'new list' : 'queue no longer low', ahead: freshState.playlist.length - freshState.currentSongIndex - 1 });
+          set({ aiDJIsLoading: false, aiDJError: null });
+          return;
+        }
+
         // Add recommendations to queue
         // For drip-feed: insert RIGHT AFTER current song (plays next)
         // For threshold refill: append to end of queue
@@ -1414,16 +1519,26 @@ export const useAudioStore = create<AudioState>()(
         }
 
         // 3. Blend the picks in at random spots within the next N songs (Settings → AI DJ → More like this)
-        const shuffledRecs = [...recommendations].sort(() => Math.random() - 0.5);
+        // The queue as it is now: the song may have moved on, or a new list started, meanwhile.
+        const live = get();
+        const queued = new Set(live.playlist.map((x) => x.id));
+        const shuffledRecs = (recommendations as Song[]).filter((x) => !queued.has(x.id)).sort(() => Math.random() - 0.5);
+        if (!queued.has(currentSong.id) || shuffledRecs.length === 0) {
+          set({ aiDJIsLoading: false, aiDJError: null });
+          toast.info('No songs added', {
+            description: shuffledRecs.length === 0 ? 'They are already in your queue' : 'You started something else meanwhile',
+          });
+          return;
+        }
         const newPlaylist = placeNudgePicks(
-          state.playlist,
-          state.currentSongIndex,
+          live.playlist,
+          live.currentSongIndex,
           shuffledRecs,
           recommendationSettings.moreLikeThisSpread ?? NUDGE_DEFAULTS.spread,
         );
-        const newQueuedIds = new Set(state.aiQueuedSongIds);
+        const newQueuedIds = new Set(live.aiQueuedSongIds);
         const now = Date.now();
-        const newRecentlyRecommended = [...state.aiDJRecentlyRecommended];
+        const newRecentlyRecommended = [...live.aiDJRecentlyRecommended];
 
         shuffledRecs.forEach((song: Song) => {
           // Track the song
@@ -1444,12 +1559,13 @@ export const useAudioStore = create<AudioState>()(
           playlist: newPlaylist,
           aiDJLastQueueTime: now,
           aiQueuedSongIds: newQueuedIds,
+          nudgedSongIds: new Set([...live.nudgedSongIds, ...shuffledRecs.map((x) => x.id)]),
           aiDJRecentlyRecommended: cleanedRecentlyRecommended,
           aiDJIsLoading: false,
           aiDJError: null,
         });
 
-        toast.success(`✨ Added ${recommendations.length} similar songs`, {
+        toast.success(`✨ Added ${shuffledRecs.length} similar songs`, {
           description: `Blended into queue based on "${currentSong.artist}"`,
         });
 
@@ -1855,7 +1971,7 @@ export const useAudioStore = create<AudioState>()(
     setWasPlayingBeforeUnload: (value: boolean) => set({ wasPlayingBeforeUnload: value }),
 
     // Cross-device sync actions
-    applyServerState: (server) => {
+    applyServerState: (server, heardAt) => {
       const local = get();
       const merged: Partial<AudioState> = {};
       let changed = false;
@@ -1879,6 +1995,15 @@ export const useAudioStore = create<AudioState>()(
         merged.isShuffled = server.isShuffled;
         merged.originalQueue = server.isShuffled ? (server.originalQueue ?? []).map(fromSyncSong) : [];
         merged.queueUpdatedAt = server.queueUpdatedAt;
+        // The server doesn't keep who added a song: only those that were in our queue already have that.
+        const ours = new Set(local.playlist.map((x) => x.id));
+        const both = new Set(server.queue.filter((x) => ours.has(x.id)).map((x) => x.id));
+        const kept = (ids: Set<string>) => new Set([...ids].filter((id) => both.has(id)));
+        merged.aiQueuedSongIds = kept(local.aiQueuedSongIds);
+        merged.aiDripSongIds = kept(local.aiDripSongIds);
+        merged.nudgedSongIds = kept(local.nudgedSongIds);
+        merged.autoplayQueuedSongIds = kept(local.autoplayQueuedSongIds);
+        merged.userQueuedSongIds = Object.fromEntries(Object.entries(local.userQueuedSongIds).filter(([id]) => both.has(id)));
         changed = true;
       }
 
@@ -1908,15 +2033,21 @@ export const useAudioStore = create<AudioState>()(
         const localDevice = typeof window !== 'undefined' ? getDeviceInfo() : null;
         if (localDevice && server.activeDevice.id !== localDevice.deviceId) {
           const currentSong = server.queue?.[server.currentIndex];
+          const now = Date.now();
+          const stamped = Date.parse(server.positionUpdatedAt);
           merged.remoteDevice = {
             deviceId: server.activeDevice.id,
             deviceName: server.activeDevice.name,
-            isPlaying: server.isPlaying,
+            // We play, and started later: this is from before it heard so.
+            isPlaying: server.isPlaying && !(localIsPlaying && server.playStateUpdatedAt < (local.playStateUpdatedAt ?? '')),
+            songId: currentSong?.id ?? null,
             songName: currentSong?.title || currentSong?.name || null,
             artist: currentSong?.artist || null,
             currentPositionMs: server.currentPositionMs ?? undefined,
             durationMs: currentSong?.duration ? currentSong.duration * 1000 : undefined,
-            updatedAt: Date.now(),
+            // The stored position is from that device's last push, often the start of the song.
+            updatedAt: heardAt ?? (stamped < now ? stamped : now),
+            playStateUpdatedAt: server.playStateUpdatedAt,
           };
           changed = true;
         } else if (local.remoteDevice) {
@@ -2013,7 +2144,8 @@ export const useAudioStore = create<AudioState>()(
       // Gate AI DJ auto-refresh while the queue is being replaced. Released
       // 2s after we finish — same cadence as playNow / addToQueue actions —
       // so the monitor can't fire against a half-settled queue.
-      set({ aiDJUserActionInProgress: true });
+      const asked = ++starts;
+      set({ aiDJUserActionInProgress: true, startSeq: asked });
       try {
         const res = await fetch('/api/radio/seeded', {
           method: 'POST',
@@ -2030,6 +2162,10 @@ export const useAudioStore = create<AudioState>()(
           throw new Error(err?.message || `Failed to start radio (${res.status})`);
         }
         const json = await res.json();
+        if (get().startSeq !== asked) {
+          toast.info('Radio not started', { description: 'You started something else meanwhile' });
+          return;
+        }
         const songs: Song[] = json?.data?.songs ?? [];
         const label: string = json?.data?.seedInfo?.label ?? 'Radio';
         const discoveryArtists: RadioDiscoveryArtist[] = json?.data?.discoveryArtists ?? [];

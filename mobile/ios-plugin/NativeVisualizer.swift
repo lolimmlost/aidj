@@ -25,41 +25,63 @@ final class VizRing {
     private var lastWriteAt: CFTimeInterval = 0
     private(set) var sampleRate: Double = 44100
     private var lock = os_unfair_lock()
+    /// A visualizer is open. A song's tap stays on after it closes, but then only passes the
+    /// sound through. (Set on the main thread, read on the audio thread: a late read is harmless.)
+    var wanted = false
+    private var firstWriteAt: CFTimeInterval?
+    /// When this song's tap first got sound.
+    var firstSound: CFTimeInterval? {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return firstWriteAt
+    }
 
     func reset(sampleRate: Double) {
         os_unfair_lock_lock(&lock)
         self.sampleRate = sampleRate
         written = 0
         lastWriteAt = 0
+        firstWriteAt = nil
         for i in 0..<buf.count { buf[i] = 0 }
         os_unfair_lock_unlock(&lock)
     }
 
     /// Append `frames` of audio from an AudioBufferList (float32, 1–2 channels,
-    /// interleaved or not), mixed down to mono.
+    /// interleaved or not), mixed down to mono. On the audio thread: it must not wait, so
+    /// when the screen is reading right now this block is left out of the picture instead.
     func append(_ abl: UnsafeMutableAudioBufferListPointer, frames: Int, interleaved: Bool) {
-        guard frames > 0, abl.count > 0 else { return }
-        os_unfair_lock_lock(&lock)
+        guard wanted, frames > 0, frames <= VizRing.capacity, abl.count > 0, let l = abl[0].mData?.assumingMemoryBound(to: Float.self),
+              os_unfair_lock_trylock(&lock) else { return }
         defer { os_unfair_lock_unlock(&lock) }
         let cap = VizRing.capacity
-        if interleaved {
-            guard let p = abl[0].mData?.assumingMemoryBound(to: Float.self) else { return }
-            let ch = max(1, Int(abl[0].mNumberChannels))
-            for f in 0..<frames {
-                var s: Float = 0
-                for c in 0..<ch { s += p[f * ch + c] }
-                buf[(written + f) % cap] = s / Float(ch)
-            }
-        } else {
-            let chans = min(abl.count, 2)
-            guard let l = abl[0].mData?.assumingMemoryBound(to: Float.self) else { return }
-            let r = chans > 1 ? abl[1].mData?.assumingMemoryBound(to: Float.self) : nil
-            for f in 0..<frames {
-                buf[(written + f) % cap] = r.map { (l[f] + $0[f]) * 0.5 } ?? l[f]
+        var at = written % cap
+        buf.withUnsafeMutableBufferPointer { out in
+            if interleaved {
+                let ch = max(1, Int(abl[0].mNumberChannels))
+                for f in 0..<frames {
+                    var s: Float = 0
+                    for c in 0..<ch { s += l[f * ch + c] }
+                    out[at] = s / Float(ch)
+                    at += 1
+                    if at == cap { at = 0 }
+                }
+            } else if abl.count > 1, let r = abl[1].mData?.assumingMemoryBound(to: Float.self) {
+                for f in 0..<frames {
+                    out[at] = (l[f] + r[f]) * 0.5
+                    at += 1
+                    if at == cap { at = 0 }
+                }
+            } else {
+                for f in 0..<frames {
+                    out[at] = l[f]
+                    at += 1
+                    if at == cap { at = 0 }
+                }
             }
         }
         written += frames
         lastWriteAt = CACurrentMediaTime()
+        if firstWriteAt == nil { firstWriteAt = lastWriteAt }
     }
 
     /// Adds `gain` × the `n` frames that end `delaySec` before "now" into `out`.
