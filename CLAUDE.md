@@ -125,5 +125,5 @@ Radix UI's `ScrollArea.Viewport` injects a child `<div style="display: table">` 
 - Do NOT use `require()` in client code (ESM-only, `"type": "module"`)
 - Do NOT modify the WebSocket vite plugin without testing cross-device sync on multiple browsers
 - Do NOT use Subsonic `createUser` endpoint — Navidrome does not implement it. Use native REST API (`POST /api/user`) via `navidrome-users.ts`
-- Do NOT loosen the exact `better-auth` pin or bump it without testing sign-in (password, and a 2FA email code) against a copy of prod's auth tables: 1.7.2 broke every email sign-in for 3 days (Sept 2026). New better-auth schema columns need a hand-applied migration before the deploy
+- New `better-auth` schema columns need a hand-applied migration before the deploy
 - Do NOT deploy code that needs a new `drizzle/*.sql` migration before that migration is on prod (migrations don't run on deploy)

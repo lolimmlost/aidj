@@ -119,6 +119,8 @@ const prefs = vi.hoisted(() => {
 vi.mock('@/lib/stores/preferences', () => ({
   usePreferencesStore: prefs,
 }));
+const account = vi.hoisted(() => ({ syncPlayerPreferences: vi.fn(() => Promise.resolve()) }));
+vi.mock('@/components/layout/PlayerPreferencesSync', () => account);
 const navidrome = vi.hoisted(() => ({
   scrobbleSong: vi.fn(() => Promise.resolve(true)),
   scrobbleAtThreshold: vi.fn(() => Promise.resolve()),
@@ -718,6 +720,15 @@ describe('useNativeAudioEngine', () => {
         expect(names()).not.toContain('play');
       });
 
+      it('reads changed settings again without taking the list', async () => {
+        setup();
+        await flush();
+        act(() => native.emit('queueCommand', { op: 'settings' }));
+        await flush();
+        expect(account.syncPlayerPreferences).toHaveBeenCalledTimes(1);
+        expect(ids()).toEqual(['a', 'b', 'c']);
+      });
+
       it('leaves an edit native did itself to native, and takes the list for one only the store can do', async () => {
         const addToQueueNext = vi.fn();
         const toggleShuffle = vi.fn();
@@ -977,6 +988,18 @@ describe('useNativeAudioEngine', () => {
     act(() => prefs.setRec(undefined));
   });
 
+  it('tells native the AI DJ is off while AI recommendations are', async () => {
+    store.set({ aiDJEnabled: true });
+    setup();
+    await flush();
+    expect(lastQueue()).toMatchObject({ aiDJ: true });
+    act(() => prefs.setRec({ aiEnabled: false }));
+    expect(lastQueue()).toMatchObject({ aiDJ: false });
+    act(() => prefs.setRec({ aiEnabled: true }));
+    expect(lastQueue()).toMatchObject({ aiDJ: true });
+    act(() => prefs.setRec(undefined));
+  });
+
   it("doesn't count a song native already counted for its drip", async () => {
     setup();
     await flush();
@@ -1163,6 +1186,11 @@ describe('useNativeAudioEngine', () => {
       applyQueueCommand({ op: 'aidj', on: true }); // already on
       applyQueueCommand({ op: 'aidj' });
       expect(setAIDJEnabled).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads the settings again when the native Settings page changed them', () => {
+      applyQueueCommand({ op: 'settings' });
+      expect(account.syncPlayerPreferences).toHaveBeenCalledTimes(1);
     });
 
     it('jumps to a queued song through the store', () => {

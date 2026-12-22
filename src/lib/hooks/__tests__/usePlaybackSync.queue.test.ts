@@ -105,6 +105,65 @@ it('sends a song change once, with the new song at its start', () => {
   stop();
 });
 
+describe('the position goes with the time it was true', () => {
+  const edit = () => {
+    act(() => useAudioStore.setState({ playlist: [...useAudioStore.getState().playlist, song('x')] }));
+    act(() => { vi.advanceTimersByTime(2000); });
+  };
+  /** What the page sends as it closes. */
+  const beacon = () => {
+    const sent: string[] = [];
+    vi.stubGlobal('Blob', class { constructor(parts: string[]) { sent.push(parts[0]); } });
+    Object.defineProperty(navigator, 'sendBeacon', { value: () => true, configurable: true });
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    return JSON.parse(sent[0]) as Record<string, unknown>;
+  };
+
+  it("paused: an edit, or the page closing, doesn't make an old place look new", () => {
+    const stop = start();
+    open();
+    useAudioStore.setState({ currentTime: 60 });
+    edit();
+    expect(pushes.at(-1)).toMatchObject({ currentPositionMs: 60_000, positionUpdatedAt: OLD });
+    expect(socket.sent.at(-1)?.payload).toMatchObject({ positionUpdatedAt: OLD });
+    expect(useAudioStore.getState().positionUpdatedAt).toBe(OLD);
+    expect(beacon()).toMatchObject({ currentPositionMs: 60_000, positionUpdatedAt: OLD });
+    stop();
+  });
+
+  it("following another device: what we heard of its position stays as old as it is", () => {
+    const stop = start();
+    open();
+    const heard = new Date(Date.now()).toISOString();
+    act(() => handleIncomingMessage({
+      type: 'state',
+      payload: { deviceId: 'mac', isPlaying: true, queue: [{ id: 'q' }], currentIndex: 0, currentPositionMs: 9_000, queueUpdatedAt: heard, positionUpdatedAt: heard, playStateUpdatedAt: heard },
+    }, 'phone'));
+    act(() => { vi.advanceTimersByTime(60_000); });
+    edit();
+    expect(pushes.at(-1)).toMatchObject({ currentPositionMs: 9_000, positionUpdatedAt: heard });
+    stop();
+  });
+
+  it('playing, or just paused or skipped: it is from now', () => {
+    const stop = start();
+    open();
+    const now = () => new Date().toISOString();
+    act(() => useAudioStore.getState().setIsPlaying(true));
+    act(() => { vi.advanceTimersByTime(30_000); useAudioStore.getState().setCurrentTime(30); });
+    edit();
+    expect(pushes.at(-1)).toMatchObject({ currentPositionMs: 30_000, positionUpdatedAt: now() });
+    expect(socket.sent.filter((m) => m.type === 'state_update').at(-1)?.payload).toMatchObject({ positionUpdatedAt: now() });
+    act(() => { vi.advanceTimersByTime(30_000); useAudioStore.getState().setCurrentTime(60); });
+    act(() => useAudioStore.getState().setIsPlaying(false));
+    expect(pushes.at(-1)).toMatchObject({ isPlaying: false, currentPositionMs: 60_000, positionUpdatedAt: now() });
+    act(() => { vi.advanceTimersByTime(5_000); });
+    act(() => useAudioStore.getState().nextSong(true));
+    expect(pushes.at(-1)).toMatchObject({ currentIndex: 1, currentPositionMs: 0, positionUpdatedAt: now() });
+    stop();
+  });
+});
+
 describe('music that started while the socket was down', () => {
   it('is told to the other devices once it opens, after the request that names this page', () => {
     const stop = start();
@@ -159,6 +218,21 @@ describe('announcePlayback (what the iOS app was already playing)', () => {
     open();
     expect(types()).toEqual(['sync_request', 'state_update']);
     expect(queueOf(socket.sent[1])).toBe('xy');
+    stop();
+  });
+
+  it('the device that loses stops, and says once exactly where it was', () => {
+    const stop = start();
+    open();
+    act(() => announcePlayback(follow));
+    act(() => useAudioStore.getState().setCurrentTime(61.5));
+    socket.sent = [];
+    const newer = { type: 'state', payload: { deviceId: 'mac', isPlaying: true, queue: [{ id: 'x' }, { id: 'y' }], currentIndex: 1, currentPositionMs: 60_000, playStateUpdatedAt: '2026-12-21T23:30:00.000Z', queueUpdatedAt: OLD, positionUpdatedAt: OLD } };
+    act(() => handleIncomingMessage(newer, 'phone'));
+    act(() => handleIncomingMessage(newer, 'phone'));
+    expect(useAudioStore.getState().isPlaying).toBe(false);
+    expect(types()).toEqual(['state_update']);
+    expect(socket.sent[0].payload).toMatchObject({ isPlaying: false, handoff: { songId: 'y', positionMs: 61_500, targetDeviceId: 'mac' } });
     stop();
   });
 

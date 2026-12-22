@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Song } from '@/lib/types/song';
 import { QUEUE_HISTORY_MAX, historyLabels } from '@/lib/utils/queue-history';
 import { useAudioStore } from '../audio';
@@ -15,6 +15,7 @@ const queue = (letters: string, at = 0) => {
 
 describe('undo and redo for the queue', () => {
   beforeEach(() => queue('abcde'));
+  afterEach(() => vi.unstubAllGlobals());
 
   it('takes back and does again each kind of edit, in order', () => {
     st().removeFromQueue(2); // c
@@ -62,6 +63,37 @@ describe('undo and redo for the queue', () => {
     useAudioStore.setState({ playlist: ['a', 'q', 'u'].map(song), aiQueuedSongIds: new Set(['q']) });
     st().undoQueueEdit();
     expect(ids()).toBe('abucde');
+  });
+
+  it("doesn't bring back a song something else took out since", () => {
+    st().addToQueueNext([song('x')]);
+    useAudioStore.setState({ playlist: [...'axbde'].map(song) }); // another device removed c
+    st().undoQueueEdit();
+    expect(ids()).toBe('abde');
+    st().redoQueueEdit();
+    expect(ids()).toBe('axbde');
+
+    queue('abcde');
+    st().removeFromQueue(4); // e
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({}) })));
+    st().skipAutoplayedSong('c');
+    st().undoQueueEdit();
+    expect(ids()).toBe('abde');
+  });
+
+  it('undoing a clear keeps the songs you asked for with More like this', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ recommendations: ['m', 'n'].map(song) }) })));
+    st().clearQueue();
+    await st().nudgeMoreLikeThis();
+    expect([...ids()].sort().join('')).toBe('amn');
+    st().undoQueueEdit();
+    expect([...ids()].sort().join('')).toBe('abcdemn');
+    expect(ids().replace(/[mn]/g, '')).toBe('abcde');
+
+    st().clearQueue();
+    await st().nudgeMoreLikeThis();
+    st().undoClearQueue(); // the web queue's own Undo
+    expect([...ids()].sort().join('')).toBe('abcdemn');
   });
 
   it('undoes an edit made before a clear, after songs have played', () => {
@@ -137,6 +169,41 @@ describe('undo and redo for the queue', () => {
     st().removeFromQueue(0);
     st().removeFromQueue(st().currentSongIndex);
     expect(st().queueUndo).toHaveLength(0);
+  });
+
+  describe('on repeat all, where the songs before the one playing come round again', () => {
+    beforeEach(() => {
+      queue('abcde', 2); // c plays, then d e a b
+      useAudioStore.setState({ repeatMode: 'all' });
+    });
+
+    it('removing one is an edit like any other: taken back in its place, before older ones', () => {
+      st().removeFromQueue(4); // e
+      st().removeFromQueue(1); // b
+      expect(ids()).toBe('acd');
+      expect(historyLabels(st()).undo).toBe('removing “B”');
+      expect(st().undoQueueEdit()).toBe('removing “B”');
+      expect([ids(), playing()]).toEqual(['abcd', 'c']);
+      expect(st().redoQueueEdit()).toBe('removing “B”');
+      expect([ids(), playing()]).toEqual(['acd', 'c']);
+      st().undoQueueEdit();
+      expect(st().undoQueueEdit()).toBe('removing “E”');
+      expect([ids(), playing()]).toEqual(['abcde', 'c']);
+    });
+
+    it('also the first song, and after the list has gone round', () => {
+      st().removeFromQueue(0); // a
+      st().removeFromQueue(0); // b
+      expect([ids(), playing()]).toEqual(['cde', 'c']);
+      useAudioStore.setState({ currentSongIndex: 1 }); // d
+      st().undoQueueEdit();
+      st().undoQueueEdit();
+      expect([ids(), playing()]).toEqual(['abcde', 'd']);
+      st().removeFromQueue(1); // b again
+      useAudioStore.setState({ currentSongIndex: 0 }); // a, on the next lap: b's place is next now
+      st().undoQueueEdit();
+      expect([ids(), playing()]).toEqual(['abcde', 'a']);
+    });
   });
 
   it('remembers a limited number of edits', () => {

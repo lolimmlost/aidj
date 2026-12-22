@@ -6,6 +6,7 @@ import {
   errorResponse,
 } from '@/lib/utils/api-response';
 import { generateSeededRadio } from '@/lib/services/seeded-radio';
+import { withoutExplicitInSafeMode } from '@/lib/services/explicit-content';
 
 const SeededRadioSchema = z.object({
   seed: z.discriminatedUnion('kind', [
@@ -38,7 +39,7 @@ const POST = withAuthAndErrorHandling(
     });
 
     return successResponse({
-      songs: result.songs,
+      songs: await withoutExplicitInSafeMode(session.user.id, result.songs),
       seedInfo: result.seedInfo,
       discoveryArtists: result.discoveryArtists ?? [],
       // Per-song pool/seed, for queue-entry context in play history (#250/#251).

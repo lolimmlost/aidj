@@ -81,9 +81,10 @@ export interface NativeQueueCommand {
    * `undo` / `redo`: the last edit to the songs ahead. `more`: More like this for the
    * song playing (the result comes back through `notice`).
    * `list`: native wants the whole queue (it holds only the next ones): answer with `queueSongs`.
+   * `settings`: the native Settings page read or changed the account's settings: read them again.
    */
   op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'drip' | 'shuffle' | 'repeat' | 'aidj'
-    | 'undo' | 'redo' | 'more' | 'list';
+    | 'undo' | 'redo' | 'more' | 'list' | 'settings';
   after?: string;
   on?: boolean;
   original?: string[];
@@ -115,6 +116,8 @@ export interface NativeList {
   /** Playing, or going on by itself after a phone call. */
   playing: boolean;
   repeat?: 'off' | 'all' | 'one';
+  /** Shuffle is on. (Builds up to rev46 leave it out.) */
+  shuffle?: boolean;
   /** Native shuffled it: the song ids in their own order. */
   original?: string[];
   /** Started on a native screen, and no page has followed it yet, so the server doesn't have it. */
@@ -184,6 +187,8 @@ export interface NativeAudioPlugin {
     tracks: NativeTrack[];
     /** Songs in the queue after `tracks` (native gets only the next ones), for its count. */
     moreAhead?: number;
+    /** On repeat-all, how many of `tracks` are one lap: Up next shows those. Null when it doesn't go round. */
+    lapAhead?: number | null;
     /** What undo / redo in Up next would do ("removing “Title”"); null when there's nothing. */
     undo?: string | null;
     redo?: string | null;
@@ -211,6 +216,8 @@ export interface NativeAudioPlugin {
     /** The store's song and position, for native to show while it has nothing loaded. */
     current?: NativeTrack | null;
     currentAtSec?: number;
+    /** `remoteDevice` plays `current`: it moves on from `currentAtSec`, and a copy paused here is at an old place. */
+    remotePlaysCurrent?: boolean;
     remoteSong?: string | null;
     /**
      * 'native': lock-screen Next/Back move through the queue natively (reported

@@ -42,6 +42,8 @@ struct NowInfo {
     /// Another device is playing: its name, and its song as "Title · Artist".
     var playingOn: String?
     var playingOnSong: String?
+    /// This phone only shows that device's song (set by NowModel).
+    var following = false
 }
 
 /// A page a native screen opens over whatever is showing (set up by the tab bar).
@@ -404,10 +406,30 @@ final class NowModel: ObservableObject {
     func tick() {
         guard let p = player else { return }
         let before = now.id
-        now = p.offlineNowPlaying()
+        var n = p.offlineNowPlaying()
+        // With no web app nobody says what the other device does, and Play plays ours (see takeOver).
+        n.following = n.playingOn != nil && !n.playing && NativeAudioPlugin.shared?.hasListeners("remoteCommand") == true
+        if n.following { n.position = countedOn(n) } else { heard = nil }
+        now = n
         // Only on change: a list being dragged must not be replaced under the finger.
         if showNow { let u = p.offlineUpNext(); if u != upNext { upNext = u } }
         if now.id != before, let id = now.id { songChanged(id) }
+    }
+
+    /// Where the other device's song was when we last heard, and when that was.
+    private var heard: (id: String?, position: Double, at: Date)?
+
+    /// Its position arrives only now and then: count on from there, to the end of the song.
+    private func countedOn(_ n: NowInfo) -> Double {
+        if heard?.id != n.id || heard?.position != n.position { heard = (n.id, n.position, Date()) }
+        let at = n.position + max(0, Date().timeIntervalSince(heard?.at ?? Date()))
+        return n.duration > 0 ? min(at, n.duration) : at
+    }
+
+    /// Jump within the song. It can't reach another device: it would only move this phone's copy.
+    func seek(_ sec: Double) {
+        if now.following, let device = now.playingOn { return flash("Can't jump on \(device) from here") }
+        player?.offlineSeek(sec)
     }
 
     // MARK: Details and lyrics of what is playing
@@ -615,6 +637,7 @@ struct OfflineView: View {
     }
 
     var body: some View {
+        let list = model.visible // filtered and sorted: once per redraw
         NavigationView {
             VStack(spacing: 0) {
                 if model.online {
@@ -627,31 +650,34 @@ struct OfflineView: View {
                     }
                 }
                 List {
-                    Section {
-                        HStack {
-                            // Not a Label: in a List its icon takes the accent colour, blue on blue.
-                            Button { model.shuffle() } label: {
-                                HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }
-                                    .foregroundColor(.white)
+                    if !model.songs.isEmpty {
+                        Section {
+                            // As on the other song lists: they play, and count, what the search leaves.
+                            if let first = list.first {
+                                PlayShuffleRow(count: list.count == 1 ? "1 song" : "\(list.count) songs",
+                                               play: { model.play(first) }, shuffle: { model.shuffle() })
                             }
-                            .buttonStyle(.borderedProminent)
-                            Spacer()
-                            Picker("Sort", selection: $model.sort) {
-                                ForEach(OfflineModel.Sort.allCases) { Text($0.rawValue).tag($0) }
+                            HStack {
+                                Text("\(ByteCountFormatter.string(fromByteCount: model.totals.bytes, countStyle: .file)) on this iPhone")
+                                    .font(.caption).foregroundColor(.secondary)
+                                Spacer()
+                                Text("Sort").foregroundColor(.secondary)
+                                Picker("Sort", selection: $model.sort) {
+                                    ForEach(OfflineModel.Sort.allCases) { Text($0.rawValue).tag($0) }
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden() // in a List its own label goes left, beside the size
                             }
-                            .pickerStyle(.menu)
                         }
-                    } footer: {
-                        Text("\(model.totals.count) songs on this iPhone · \(ByteCountFormatter.string(fromByteCount: model.totals.bytes, countStyle: .file))")
                     }
                     Section {
-                        if model.visible.isEmpty {
+                        if list.isEmpty {
                             Text(model.songs.isEmpty
                                  ? "No songs stored yet. Songs you play while online are saved for offline listening."
                                  : "No matches.")
                                 .foregroundColor(.secondary)
                         }
-                        ForEach(model.visible) { song in
+                        ForEach(list) { song in
                             Button { model.play(song) } label: { OfflineRow(song: song, isNow: song.id == now.now.id) }
                                 .buttonStyle(.plain)
                                 .swipeActions {
@@ -697,7 +723,7 @@ struct OfflineView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .searchable(text: $model.query, prompt: "Search stored songs")
+                .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search stored songs")
                 .refreshable { model.reload() }
                 NowBar(now: now)
             }

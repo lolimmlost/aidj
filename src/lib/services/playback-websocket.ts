@@ -127,12 +127,19 @@ export function setupPlaybackWebSocket(
   });
 
   wss.on('connection', async (ws: WebSocket, request: import('http').IncomingMessage) => {
+    // The client can talk as soon as it is connected, before we know who it is. What it says first
+    // after a reconnect ("I'm playing now") must not get lost: it is handled below.
+    const early: Buffer[] = [];
+    const keep = (data: Buffer) => { if (early.length < 20) early.push(data); };
+    ws.on('message', keep);
+
     // Get user ID from session
     const userId = await getUserId(request);
     if (!userId) {
       ws.close(4001, 'Unauthorized');
       return;
     }
+    if (ws.readyState > 1) return; // gone again meanwhile
 
     // Register connection
     if (!connections.has(userId)) {
@@ -285,6 +292,9 @@ export function setupPlaybackWebSocket(
     ws.on('error', (err) => {
       console.error(`[WS] Error for user ${userId}:`, err);
     });
+
+    ws.off('message', keep);
+    early.forEach((data) => ws.emit('message', data, false));
   });
 }
 

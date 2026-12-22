@@ -227,12 +227,7 @@ struct NowPlayingSheet: View {
                         .padding(.horizontal)
                 }
                 Spacer(minLength: 0)
-                // Tap the cover for the full-screen visualizer.
-                coverArt(cover)
-                    .contentShape(Rectangle())
-                    .onTapGesture { if panel == nil { showViz = true } } // not under the tuning sheet
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel("Open visualizer")
+                coverWithTouches(cover)
                 lyricsPeek
                 titleBlock(center: true)
                 scrubber
@@ -256,6 +251,40 @@ struct NowPlayingSheet: View {
         .fullScreenCover(isPresented: $showViz) {
             VisualizerScreen(model: model) { showViz = false }
         }
+    }
+
+    /// Tap for the full-screen visualizer, touch and hold to like, swipe sideways to skip.
+    /// Not a double tap to like: every single tap would have to wait for a second one.
+    private func coverWithTouches(_ size: CGFloat) -> some View {
+        coverArt(size)
+            .overlay(CoverTouches(tap: { openVisualizer() }, hold: { likeSong() }, swipe: { skip(next: $0) }))
+            // One button for VoiceOver, with the other touches as its actions.
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("Open visualizer")
+            .accessibilityAction { openVisualizer() }
+            .accessibilityAction(named: Text(model.now.liked == true ? "Unlike" : "Like")) { likeSong() }
+            .accessibilityAction(named: Text("Next")) { skip(next: true) }
+            .accessibilityAction(named: Text("Back")) { skip(next: false) }
+    }
+
+    // None of them while a panel is open: the tuning sheet leaves the cover in reach.
+
+    private func openVisualizer() {
+        if panel == nil { showViz = true }
+    }
+
+    private func likeSong() {
+        guard panel == nil, model.now.id != nil else { return }
+        model.toggleLike()
+        model.flash(model.now.liked == true ? "Liked" : "Unliked")
+    }
+
+    /// As the Next and Back buttons.
+    private func skip(next: Bool) {
+        guard panel == nil else { return }
+        if next { model.player?.offlineNext() } else { model.player?.offlinePrevious() }
+        model.tick() // the new song at once: waiting for it invites a second swipe
     }
 
     @ViewBuilder private func coverArt(_ size: CGFloat) -> some View {
@@ -415,7 +444,9 @@ struct NowPlayingSheet: View {
                 if waveOn {
                     Button { panel = .wave } label: { Label("Tune the bass wave…", systemImage: "slider.horizontal.3") }
                 }
-                Button { model.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
+                if model.player?.isStored(song.id) != true { // as a song's long-press menu
+                    Button { model.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
+                }
                 Button(role: .destructive) { model.dislike(song) } label: { Label("Not for me", systemImage: "hand.thumbsdown") }
             }
         } label: {
@@ -449,20 +480,26 @@ struct NowPlayingSheet: View {
         .padding(.horizontal, center ? 16 : 0)
     }
 
+    /// Where the finger holds the scrubber, else where the song is.
+    private var shownAt: Double { model.now.following ? model.position : scrubbing ?? model.position }
+
     private var scrubber: some View {
         VStack(spacing: 2) {
-            Slider(value: Binding(get: { scrubbing ?? model.position }, set: { scrubbing = $0 }),
+            Slider(value: Binding(get: { shownAt }, set: { scrubbing = $0 }),
                    in: 0...max(1, model.duration),
                    onEditingChanged: { editing in
                        if !editing, let s = scrubbing {
-                           model.player?.offlineSeek(s)
+                           model.seek(s)
                            scrubbing = nil
                        }
                    })
+                // It moves with another device's song, but can't move that: no dragging then.
+                .disabled(model.now.following)
+                .onChange(of: model.now.following) { _ in scrubbing = nil }
             HStack {
-                Text(clock(scrubbing ?? model.position))
+                Text(clock(shownAt))
                 Spacer()
-                Text("-" + clock(max(0, model.duration - (scrubbing ?? model.position))))
+                Text("-" + clock(max(0, model.duration - shownAt)))
             }
             .font(.caption.monospacedDigit()).foregroundColor(.secondary)
             // What is actually playing: the stored file's real rate, or the server's file while streaming.
@@ -657,7 +694,7 @@ struct LyricsPane: View {
                             .foregroundColor(i == current ? .primary : .secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
-                            .onTapGesture { model.player?.offlineSeek(line.time) }
+                            .onTapGesture { model.seek(line.time) }
                             .id(i)
                     }
                 }
@@ -716,6 +753,48 @@ struct FlashBubble: View {
                 .overlay(Capsule().stroke(Color.secondary.opacity(0.25), lineWidth: 0.5))
                 .padding(.horizontal, 24).padding(.top, 18)
                 .allowsHitTesting(false)
+        }
+    }
+}
+
+/// The touches on Now Playing's cover. UIKit's own recognizers: a tap counts as soon as the finger
+/// lifts, and a swipe can be told to share its touch with the sheet's pull-down.
+@available(iOS 15.0, *)
+struct CoverTouches: UIViewRepresentable {
+    let tap: () -> Void
+    let hold: () -> Void
+    /// True to the left, for the next song.
+    let swipe: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(), c = context.coordinator
+        v.addGestureRecognizer(UITapGestureRecognizer(target: c, action: #selector(Coordinator.tapped)))
+        v.addGestureRecognizer(UILongPressGestureRecognizer(target: c, action: #selector(Coordinator.held(_:))))
+        for side in [UISwipeGestureRecognizer.Direction.left, .right] {
+            let s = UISwipeGestureRecognizer(target: c, action: #selector(Coordinator.swiped(_:)))
+            s.direction = side
+            s.delegate = c
+            v.addGestureRecognizer(s)
+        }
+        return v
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) { context.coordinator.cover = self }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var cover: CoverTouches
+        init(_ cover: CoverTouches) { self.cover = cover }
+
+        @objc func tapped() { cover.tap() }
+        @objc func held(_ g: UILongPressGestureRecognizer) { if g.state == .began { cover.hold() } }
+        @objc func swiped(_ g: UISwipeGestureRecognizer) { cover.swipe(g.direction == .left) }
+
+        /// A swipe also counts when the sheet has begun to follow the finger. Not together with
+        /// a tap or a hold here: one touch does one thing.
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other.view !== g.view
         }
     }
 }

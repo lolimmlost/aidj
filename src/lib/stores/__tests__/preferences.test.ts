@@ -372,6 +372,21 @@ describe('Preferences Store Tests', () => {
       expect(s.isSaving).toBe(false);
     });
 
+    // This copy can be older than the server's: the iPhone's own Settings page, another device.
+    it('sends only the fields that changed, not its whole copy', async () => {
+      const sent = () => JSON.parse(mockFetch.mock.calls.at(-1)![1].body as string);
+      const s = usePreferencesStore.getState();
+      mockFetch.mockImplementation(async () => json(withVolume(0.5)));
+      await s.setPlaybackSettings({ safeMode: true });
+      expect(sent()).toEqual({ playbackSettings: { safeMode: true } });
+      await s.setRecommendationSettings({ aiDJEnabled: true });
+      expect(sent()).toEqual({ recommendationSettings: { aiDJEnabled: true } });
+      await s.setNotificationSettings({ downloadCompletion: false });
+      expect(sent()).toEqual({ notificationSettings: { downloadCompletion: false } });
+      await s.setDashboardLayout({ showRecentlyPlayed: false });
+      expect(sent()).toEqual({ dashboardLayout: { showRecentlyPlayed: false } });
+    });
+
     it('ignores a late reply from an older save', async () => {
       let first!: (v: unknown) => void;
       mockFetch.mockReturnValueOnce(new Promise((r) => { first = r; }));

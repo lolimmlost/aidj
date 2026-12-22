@@ -3,9 +3,11 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useAudioStore, dripInsertIndex, RADIO_RESET } from '@/lib/stores/audio';
 import { historyLabels, songLabel } from '@/lib/utils/queue-history';
 import { usePreferencesStore } from '@/lib/stores/preferences';
+import { syncPlayerPreferences } from '@/components/layout/PlayerPreferencesSync';
 import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
 import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef, type NativeQueueCommand, type NativeTrackSource, type NativeList, type NativeRemoteCommand } from '@/lib/mobile/native-audio';
 import { nativeLog, nativeProblem, isProblemDiagnostic, tagNativeSession } from '@/lib/mobile/native-telemetry';
+import { followedPosition, playStampAfter } from '@/lib/services/playback-handoff';
 import { announcePlayback } from './usePlaybackSync';
 import type { Song } from './useDualDeckAudio';
 import type { Song as StoreSong } from '@/lib/types/song';
@@ -43,8 +45,8 @@ export function isNativeAudioMode(): boolean {
 interface Snapshot { currentTime: number; duration: number; songId: string | null }
 type StoreState = ReturnType<typeof useAudioStore.getState>;
 type NativeState = Awaited<ReturnType<typeof NativeAudio.getState>>;
-/** How native has its song, for the store to follow. */
-interface Playing { playing: boolean; positionSec: number; startedAt: string }
+/** How native has its song, for the store to follow. `positionAt`: when it was there (left out: now). */
+interface Playing { playing: boolean; positionSec: number; startedAt: string; positionAt?: string }
 
 export interface UseNativeAudioEngineOptions {
   enabled: boolean;
@@ -251,6 +253,11 @@ export function applyQueueCommand(c: NativeQueueCommand): boolean {
       // Saves to the account too, like the switch in the app.
       if (typeof c.on === 'boolean' && c.on !== st.aiDJEnabled) st.setAIDJEnabled(c.on);
       break;
+    case 'settings':
+      // The native Settings page saved them to the account. Without this the next queue would
+      // bring native the old ones.
+      void syncPlayerPreferences();
+      break;
     case 'jump': {
       // The store picks the song; the engine's normal path moves native there.
       const i = indexOf(c.songId, c.position);
@@ -258,7 +265,7 @@ export function applyQueueCommand(c: NativeQueueCommand): boolean {
       if (i === st.currentSongIndex) { // the song playing, a lap ahead on repeat-all: start it over
         st.setCurrentTime(0);
         void NativeAudio.seek({ positionSec: 0 });
-        if (!st.isPlaying) st.setIsPlaying(true);
+        if (!st.isPlaying) useAudioStore.setState({ isPlaying: true }); // from the start, also when another device plays it
         break;
       }
       useAudioStore.setState({ currentSongIndex: i, isPlaying: true });
@@ -481,8 +488,13 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
     let asks = 0;
     /** Songs that ended while holding, to record once the store has them. */
     const heard: Array<() => void> = [];
+    /** The server's queue isn't coming: native's own list will do. */
+    let late = false;
+    /** Presses only the store can act on: they wait until it follows native. `must`: or until it can't. */
+    const waiting: Array<{ run: () => void; must: boolean }> = [];
     const release = () => { holding = false; clearTimeout(holdTimer); };
     const recordHeard = () => heard.splice(0).forEach((record) => record());
+    const runWaiting = () => waiting.splice(0).forEach((w) => w.run());
 
     /** The store goes its own way: on as usual. */
     const letGo = () => {
@@ -490,10 +502,11 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       sync();
       pushQueue();
       recordHeard();
+      runWaiting();
     };
 
     /** Point the store at what native has loaded, without native starting it again. */
-    const follow = (playlist: StoreSong[], index: number, { playing, positionSec, startedAt }: Playing, more: Partial<StoreState>) => {
+    const follow = (playlist: StoreSong[], index: number, { playing, positionSec, startedAt, positionAt }: Playing, more: Partial<StoreState>) => {
       const s = useAudioStore.getState();
       const song = playlist[index];
       const moved = playlist !== s.playlist || index !== s.currentSongIndex;
@@ -512,7 +525,8 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
             currentSongIndex: index,
             isPlaying: playing,
             currentTime: positionSec,
-            positionUpdatedAt: now,
+            // Paused, its place is from when it stopped: it must not look newer than another device's.
+            positionUpdatedAt: playing || moved ? now : positionAt ?? now,
             // Newer than the server's queue, which may still be on its way.
             ...(moved ? { queueUpdatedAt: now } : {}),
             // This phone is the player now. If another device plays too, the newer play wins.
@@ -530,6 +544,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       else apply();
       pushQueue();
       recordHeard();
+      runWaiting();
     };
 
     /** Native has a list the store doesn't: it becomes the queue, in the order native has it. */
@@ -541,21 +556,29 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const original = (list.original ?? []).map((id) => byId.get(id)).filter((x): x is StoreSong => !!x);
       follow(playlist, index, state, {
         ...RADIO_RESET,
-        ...tagsFromNative(songs, { ...useAudioStore.getState(), userQueuedSongIds: {} }),
+        ...tagsFromNative(songs, {}), // only its own: not those of the list before
         isShuffled: original.length > 0,
         originalQueue: original,
         ...(list.repeat ? { repeatMode: list.repeat } : {}),
       });
     };
 
-    /**
-     * Holding: what does native have now, and can the store follow it yet? `force`: it has
-     * to, for something only the store can do. `late`: the server's queue isn't coming.
-     */
-    const settle = async (known?: NativeState | null, { force = false, late = false } = {}) => {
+    /** Holding: what does native have now, and can the store follow it yet? */
+    const settle = async (known?: NativeState | null) => {
       const ask = ++asks;
       const st = known ?? await NativeAudio.getState({ withQueue: true }).catch(() => null);
-      if (disposed || !holding || ask !== asks || !st) return;
+      if (disposed || !holding || ask !== asks) return; // asked again since: that answer decides
+      if (st) followOrWait(st);
+      if (!holding || waiting.length === 0) return;
+      // Something was pressed and the store can't follow: no answer, or an old app with a song it doesn't have.
+      if (waiting.some((w) => w.must)) letGo();
+      else waiting.length = 0;
+    };
+
+    /** Follow native, or go on without it, unless it is too early to tell. */
+    const followOrWait = (st: NativeState) => {
+      // Something only the store can do is waiting: it has to follow now.
+      const force = waiting.length > 0;
       const s = useAudioStore.getState();
       const list = st.queue;
       // The queue ran out with no page to say what's next: that isn't playing any more.
@@ -567,7 +590,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         playing,
         positionSec: st.positionSec ?? 0,
         // Another device may play too: say when this one started, not when the page heard of it.
-        startedAt: !list?.unknown && !s.remoteDevice?.isPlaying ? new Date().toISOString()
+        startedAt: !list?.unknown && !s.remoteDevice?.isPlaying ? playStampAfter(s.remoteDevice)
           : list?.playingSince ? new Date(list.playingSince).toISOString() : '',
       };
       // Something was started in the page: that wins.
@@ -582,15 +605,43 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const newer = !!list?.changedAt && new Date(list.changedAt).toISOString() > (s.queueUpdatedAt ?? '');
       // Paused here, and played on elsewhere or changed in the page since: the store is right.
       if (!playing && (s.remoteDevice?.isPlaying || (!newer && !same))) return letGo();
+      if (!playing) {
+        state.positionAt = list?.changedAt ? new Date(list.changedAt).toISOString() : undefined;
+        // Paused here, and the store's place for the song is newer: another device played it on.
+        if (same && s.positionUpdatedAt > (state.positionAt ?? '')) {
+          state.positionAt = s.positionUpdatedAt;
+          if (Math.abs(s.currentTime - state.positionSec) > 2) {
+            nativeLog('info', 'moving native to the newer place', { songId: st.songId, fromSec: Math.round(state.positionSec), atSec: Math.round(s.currentTime) });
+            state.positionSec = s.currentTime;
+            void NativeAudio.seek({ positionSec: s.currentTime });
+          }
+        }
+      }
       const at = same ? s.currentSongIndex : s.playlist.findIndex((x) => x.id === st.songId);
       if (at >= 0) {
-        const q = newer && list ? withNativeQueue(s.playlist, at, list) : { playlist: s.playlist, index: at };
-        follow(q.playlist, q.index, state, list ? { ...tagsFromNative(list.songs, s), ...(list.repeat ? { repeatMode: list.repeat } : {}) } : {});
+        // Shuffled on a native screen without the page: that order is the one. A build that doesn't
+        // say when (up to rev46, it leaves `shuffle` out) is believed.
+        const shuffledThere = !!list?.original?.length && !s.isShuffled && (newer || list.shuffle === undefined);
+        const q = list && (newer || shuffledThere) ? withNativeQueue(s.playlist, at, list) : { playlist: s.playlist, index: at };
+        const byId = new Map(q.playlist.map((x) => [x.id, x]));
+        const originalQueue = (list?.original ?? []).map((id) => byId.get(id)).filter((x): x is StoreSong => !!x);
+        follow(q.playlist, q.index, state, list ? {
+          ...tagsFromNative(list.songs, s),
+          ...(list.repeat ? { repeatMode: list.repeat } : {}),
+          ...(shuffledThere ? { isShuffled: true, originalQueue } : {}),
+        } : {});
+        // Switched off there, but only the store knows the order to go back to.
+        if (newer && list?.shuffle === false && s.isShuffled) useAudioStore.getState().toggleShuffle();
       } else if (list) {
         followList(list, state);
       } else if (!playing) {
         letGo();
       } // else an older app, playing a song the store doesn't have: leave it alone
+    };
+    /** Do this once the store follows native, and have it do so now. */
+    const onceFollowing = (run: () => void, must = false) => {
+      waiting.push({ run, must });
+      void settle();
     };
     /**
      * The song whose saved position (store currentTime) may be resumed: the one the
@@ -659,20 +710,29 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       // while paused, native still holds the old one until play is pressed.
       const nativeHasCurrent = !!current && loadedIdRef.current === current.id;
       const remoteSkips = optsRef.current.remoteSkipsNative !== false && nativeHasCurrent ? 'native' : 'js';
-      // Another device is the player: native screens say so and offer Play here.
-      const rd = s.remoteDevice?.isPlaying ? s.remoteDevice : null;
+      // Another device is the player: native screens say so and offer Play here. Not while this
+      // phone plays: then it is the player, whatever the other one last said.
+      const rd = !s.isPlaying && s.remoteDevice?.isPlaying ? s.remoteDevice : null;
+      // Native moves that device's position on by itself. It only needs it again when it jumped:
+      // when the song, as that device plays it, would have started at another time.
+      const remoteStart = rd?.updatedAt && rd.currentPositionMs != null ? Math.round((rd.updatedAt - rd.currentPositionMs) / 3000) : null;
+      const followed = followedPosition(rd, current); // null when it plays something else than we show
       const remoteDevice = rd ? rd.deviceName || 'another device' : null;
       const remoteSong = rd?.songName ? [rd.songName, rd.artist].filter(Boolean).join(' · ') : null;
       const rec = usePreferencesStore.getState().preferences?.recommendationSettings;
       const aiDJTopUpAt = rec?.aiDJQueueThreshold ?? 2;
       const aiDJBatch = rec?.aiDJBatchSize ?? 3;
       const aiDJDripEvery = rec?.aiDJDripInterval ?? 3;
+      const aiDJ = s.aiDJEnabled && (rec?.aiEnabled ?? true); // native has no other way to know
       // Native holds only the next NATIVE_QUEUE_LENGTH songs: tell it how many more there are.
       const aheadAll = s.repeatMode === 'all' ? s.playlist.length - 1 : s.playlist.length - s.currentSongIndex - 1;
       const moreAhead = current ? Math.max(0, aheadAll - tracks.length) : 0;
+      // Repeat-all fills native's queue with several laps: Up next shows and counts one.
+      const lapAhead = repeatMode === 'all' && current ? aheadAll : null;
       const { undo, redo } = historyLabels(s);
       const key = JSON.stringify([
-        current?.id ?? null, moreAhead, undo, redo, s.crossfadeDuration, repeatMode, remoteSkips, s.isShuffled, s.aiDJEnabled, aiDJTopUpAt, aiDJBatch, aiDJDripEvery, remoteDevice, remoteSong,
+        current?.id ?? null, moreAhead, lapAhead, undo, redo, s.crossfadeDuration, repeatMode, remoteSkips, s.isShuffled, aiDJ, aiDJTopUpAt, aiDJBatch, aiDJDripEvery, remoteDevice, remoteSong, remoteStart, !!followed,
+        s.isPlaying || followed ? null : Math.round(s.currentTime), // paused: native shows this place, and another device can move it
         tracks.map((t) => [t.id, t.liked, t.source]), previous.map((t) => [t.id, t.liked]),
       ]);
       topUpAIDJ();
@@ -682,6 +742,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       void NativeAudio.setQueue({
         tracks,
         moreAhead,
+        lapAhead,
         undo,
         redo,
         previous,
@@ -689,11 +750,12 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         // Shown paused on the native screens while native has nothing loaded (app
         // relaunched); Play there starts it from here (#620).
         current: current ? nativeTrack(current) : null,
-        currentAtSec: s.currentTime,
+        currentAtSec: (followed?.positionMs ?? s.currentTime * 1000) / 1000,
+        remotePlaysCurrent: !!followed,
         crossfadeSec: s.crossfadeDuration,
         repeatMode,
         shuffle: s.isShuffled,
-        aiDJ: s.aiDJEnabled,
+        aiDJ,
         aiDJTopUpAt,
         aiDJBatch,
         aiDJDripEvery,
@@ -701,7 +763,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         remoteSong,
         remoteSkips,
       })
-        .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: repeatMode, remoteSkips, aiDJ: s.aiDJEnabled, ai: tracks.filter((t) => t.source === 'ai' || t.source === 'drip').length }))
+        .then(() => nativeLog('info', 'queue', { current: current?.id, next: tracks.length, first: tracks[0]?.id, back: previous.length, crossfadeSec: s.crossfadeDuration, repeat: repeatMode, remoteSkips, aiDJ, ai: tracks.filter((t) => t.source === 'ai' || t.source === 'drip').length }))
         .catch((e) => nativeProblem('setQueue failed', { current: current?.id }, e));
     };
     pushQueueRef.current = () => pushQueue();
@@ -928,19 +990,27 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           o.onRemotePrevious();
           break;
         case 'seek':
-          if (c.positionSec != null) s.setCurrentTime(c.positionSec);
+          if (c.positionSec == null) break;
+          s.setCurrentTime(c.positionSec);
+          // Following another device: Play here then starts where you put it.
+          if (!s.isPlaying && s.remoteDevice?.isPlaying) {
+            s.setRemoteDevice({ ...s.remoteDevice, currentPositionMs: c.positionSec * 1000, updatedAt: Date.now(), chosenHere: true });
+          }
           break;
         case 'takeover': {
           // Play here on a native screen while another device plays: the same takeover
           // as the web play button (the newer play wins and the other device pauses),
-          // starting the other device's song where it was.
+          // starting the other device's song where it is now (setIsPlaying works that out).
           const song = s.playlist[s.currentSongIndex] as Song | undefined;
-          nativeLog('info', 'take over playback', { from: s.remoteDevice?.deviceName ?? undefined, songId: song?.id, atSec: Math.round(s.currentTime) });
-          if (!song) break;
-          loadedIdRef.current = null;
-          resumableId = song.id;
-          if (s.isPlaying) { sync(); break; }
-          s.setIsPlaying(true); // as the web play button does with native audio
+          const from = s.remoteDevice?.deviceName ?? undefined;
+          const heardSec = Math.round(s.currentTime);
+          if (song) {
+            loadedIdRef.current = null;
+            resumableId = song.id;
+            if (s.isPlaying) sync();
+            else s.setIsPlaying(true); // as the web play button does with native audio
+          }
+          nativeLog('info', 'take over playback', { from, songId: song?.id, heardSec, atSec: Math.round(useAudioStore.getState().currentTime) });
           break;
         }
       }
@@ -954,7 +1024,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       if (st?.songId && (st.isPlaying || st.queue) && loadedIdRef.current !== st.songId) {
         nativeLog('info', 'native already has a song', { songId: st.songId, playing: st.isPlaying, known: st.queue ? !st.queue.unknown : undefined, count: st.queue?.songs.length });
         holding = true;
-        holdTimer = setTimeout(() => void settle(null, { late: true }), SERVER_QUEUE_WAIT_MS);
+        holdTimer = setTimeout(() => { late = true; void settle(); }, SERVER_QUEUE_WAIT_MS);
         void settle(st);
       }
       sync();
@@ -970,6 +1040,16 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         return;
       }
       const songChanged = s.playlist[s.currentSongIndex]?.id !== prev.playlist[prev.currentSongIndex]?.id;
+      // Another device has just said where this song is, or Play was pressed here while it played
+      // it: the store has the place to go on from. Native may still have a copy of its own, paused
+      // at an old place, so the song is loaded again.
+      const songId = s.playlist[s.currentSongIndex]?.id ?? null;
+      const takesOver = !songChanged && s.isPlaying && !prev.isPlaying && !!prev.remoteDevice?.isPlaying;
+      const toldPlace = !s.isPlaying && s.remoteDevice !== prev.remoteDevice && s.remoteDevice?.songId === songId && s.currentTime !== prev.currentTime;
+      if (songId && (takesOver || toldPlace)) {
+        loadedIdRef.current = null;
+        resumableId = songId;
+      }
       // Skipped or picked while paused: the store still holds the last song's position, and
       // native would show (and Play would start) the new song there. A position that came
       // with the song (another device, a handoff) differs from the old one and is kept.
@@ -1068,6 +1148,16 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         if (s.playlist[s.currentSongIndex]?.id !== e.songId) {
           catchingUp = true;
           try {
+            // It passed songs over: offline they aren't on the phone, or it hadn't heard of them yet.
+            // They stay up next, behind the one it went to, as in its own list.
+            const was = useAudioStore.getState();
+            const to = was.playlist.findIndex((x, i) => i > was.currentSongIndex && x.id === e.songId);
+            if (e.reason !== 'previous' && to > was.currentSongIndex + 1 && was.playlist[was.currentSongIndex]?.id === e.previousSongId) {
+              const playlist = [...was.playlist];
+              playlist.splice(was.currentSongIndex + 1, 0, ...playlist.splice(to, 1));
+              nativeLog('info', 'native passed songs over', { songId: e.songId, count: to - was.currentSongIndex - 1 });
+              useAudioStore.setState({ playlist });
+            }
             const st = useAudioStore.getState();
             const wasPlaying = st.isPlaying;
             // Native counted this song for its own drip (locked phone): undo nextSong's count.
@@ -1118,8 +1208,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         if (c.command === 'pause' || (c.command === 'play' && !c.cued)) return void settle();
         if (c.command === 'next' || c.command === 'previous') {
           // Next or Back from native's song: the store needs its list for that.
-          void settle(null, { force: true }).then(() => { if (holding) letGo(); onRemote(c); });
-          return;
+          return onceFollowing(() => onRemote(c), true);
         }
         letGo();
         onRemote(c);
@@ -1131,7 +1220,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       // (player bar, queue, AI DJ, scrobbles) without asking native to start it again.
       // (A shuffled play is followed by a `shuffle` command with the original order.)
       NativeAudio.addListener('queueReplaced', (r) => {
-        followList(r, { playing: true, positionSec: 0, startedAt: new Date().toISOString() });
+        followList(r, { playing: true, positionSec: 0, startedAt: playStampAfter(useAudioStore.getState().remoteDevice) });
       }),
 
       // Play next / Add to queue / Up next edits made on a native screen. Native already
@@ -1144,9 +1233,9 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           lastQueueKeyRef.current = '';
           pushQueue();
         };
-        if (!holding || c.op === 'aidj') return run();
+        if (!holding || c.op === 'aidj' || c.op === 'settings') return run();
         if (NATIVE_DID.has(c.op)) return; // it's in the list the store will get
-        void settle(null, { force: true }).then(() => { if (!holding) run(); });
+        onceFollowing(run);
       }),
 
       NativeAudio.addListener('audioStateChange', (st) => {
