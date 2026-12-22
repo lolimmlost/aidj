@@ -67,6 +67,7 @@ import { useGlassUi } from '@/lib/hooks/useGlassUi';
 import { useIsPhone } from '@/lib/hooks/useIsPhone';
 import { Waveform } from '@/components/glass/Waveform';
 import { MiniVinyl } from '@/components/glass/MiniVinyl';
+import { isStillDownloading } from '@/lib/utils/deck-download';
 
 /**
  * Spend a user gesture on an idle deck so a later play() isn't refused by
@@ -878,6 +879,13 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   const loadSong = useCallback((song: Song | null) => {
     const audio = getActiveDeck();
     if (audio && song) {
+      // The same song is already downloading on this deck and hasn't started (#422): loading it
+      // again would throw away what has arrived. Keep the download; the deck's canplay still fires.
+      if (audio.getAttribute('src') === song.url && audio.currentTime < 1 && isStillDownloading(audio, song.id)) {
+        currentSongIdRef.current = song.id;
+        console.log(`[XFADE] loadSong skipped on deck ${activeDeckRef.current}: this song is still downloading`);
+        return;
+      }
       clearCrossfade();
       // Outside a crossfade the deck we load onto must be audible and the
       // other silent — backstop for a deck left at gain 0 (#296).
@@ -1309,6 +1317,9 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
           console.log('🌐 [NETWORK] Resuming playback after reconnect');
           ensureGraphInitializedRef.current();
           active.play().catch(console.error);
+        } else if (isStillDownloading(active)) {
+          // Back online with the download still going (#422): a reload would start it over.
+          console.log('🌐 [NETWORK] Online again, deck still downloading - leaving it');
         } else if (active.src && !active.src.startsWith('data:')) {
           const savedTime = active.currentTime;
           console.log(`🌐 [NETWORK] Reloading audio from ${savedTime.toFixed(1)}s`);

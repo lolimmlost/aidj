@@ -19,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Fixed
 
+- **Slow connections restarted the song's download over and over:** on a slow link the player read a deck that was still downloading (nothing playable yet) as empty or stalled, and set its source again or reloaded it, throwing away what had arrived, four times in 18 seconds in one case. The song loader, a second load of the same song, the stall watchdog's reload and the back-online handler now leave a deck alone while it's still fetching its song, and the watchdog counts a growing buffer as progress. A download that stops arriving is still reloaded (#422).
 - **iPhone Next and Back did nothing while locked:** lock-screen, Control Center and headphone Next and Back went to the web app, which iOS pauses while the phone is locked. The native player now moves through its own queue for them (Back past the first 3 seconds restarts the song), and the app catches up when it runs again (#577).
 - **iPhone repeat-all stopped after one pass while locked:** the native player was only given one lap of a repeat-all playlist, so with the phone locked a playlist of fewer than 50 songs stopped at the end of its first pass. The queue sent to native now keeps cycling up to 50 songs.
 

@@ -5,6 +5,7 @@ import { toast } from '@/lib/toast';
 import { Song, type SetActiveDeckOptions } from './useDualDeckAudio';
 import { handleAutoplayBlocked, isAutoplayBlocked } from '@/lib/utils/audio-unlock';
 import { requestHandoffSeek, takePendingHandoffSeek } from '@/lib/services/playback-handoff';
+import { isStillDownloading } from '@/lib/utils/deck-download';
 
 export interface UseSongLoaderOptions {
   playlist: Song[];
@@ -132,6 +133,13 @@ export function useSongLoader({
       if (audio && song && currentSongIdRef.current === song.id) {
         if (audio.readyState > 0) {
           console.log(`[MOBILE] Skipping loadSong - already loaded`);
+          return;
+        }
+
+        // Still downloading on a slow link (#422): readyState stays 0 until enough arrives, but the
+        // deck isn't empty. Setting src again would throw the download away and start over.
+        if (isStillDownloading(audio, song.id)) {
+          console.log(`[NETWORK] Song ID matches and the deck is still downloading - leaving it`);
           return;
         }
 

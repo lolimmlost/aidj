@@ -2,6 +2,7 @@ import { useRef, useCallback, useEffect } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { hasRealSong } from './useDualDeckAudio';
 import { handleAutoplayBlocked, isAutoplayBlocked } from '@/lib/utils/audio-unlock';
+import { BufferGrowth, isStillDownloading } from '@/lib/utils/deck-download';
 
 export interface UseStallRecoveryOptions {
   getActiveDeck: () => HTMLAudioElement | null;
@@ -49,6 +50,8 @@ export function useStallRecovery({
   // little" kept recovery looping on the cheap strategies and the reload in
   // attempt 3 (the one that makes Safari refetch) never ran.
   const stalledAtRef = useRef<number>(0);
+  // When the deck's buffer last grew (#422): a slow download moves the buffer, not the playhead.
+  const bufferGrowthRef = useRef(new BufferGrowth());
 
   // Reactive so the watchdog effect below re-runs when playback starts. Reading
   // this via getState() (and omitting it from the effect deps) left the watchdog
@@ -117,6 +120,12 @@ export function useStallRecovery({
         audio.currentTime = seekTarget;
         await playWithTimeout(audio);
         console.log('🔧 [RECOVERY] Attempt 2 succeeded');
+      } else if (isStillDownloading(audio) && bufferGrowthRef.current.grewRecently(audio, Date.now())) {
+        // Attempt 3 on a deck that's still downloading (#422): a reload would throw away what has
+        // arrived and fetch it again from the start, so on a slow link the song would never play.
+        console.log('🔧 [RECOVERY] Strategy 3 skipped: still downloading, buffer growing - play() instead of reload');
+        await playWithTimeout(audio);
+        console.log('🔧 [RECOVERY] Attempt 3 succeeded');
       } else {
         // Attempt 3: Full reload - load() re-fetches the current src, seek, play.
         // Don't clear src first: `src = ''` fires an error event, and the song
@@ -254,6 +263,12 @@ export function useStallRecovery({
       if (currentProgress > lastProgressValueRef.current + MIN_PROGRESS_DELTA) {
         lastProgressTimeRef.current = now;
         lastProgressValueRef.current = currentProgress;
+        return;
+      }
+
+      // The playhead isn't moving, but the download is (#422): a slow link, not a stall.
+      if (bufferGrowthRef.current.update(audio, now) && isStillDownloading(audio)) {
+        lastProgressTimeRef.current = now;
         return;
       }
 
