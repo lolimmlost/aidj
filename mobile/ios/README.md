@@ -55,3 +55,5 @@ says when. In the plugin that is `forgetPerson`; add there whatever you start to
 cd mobile/ios/AIDJKit && swift test        # the core, on any Mac
 CAP_SERVER_URL='https://aidj.appahouse.com/?debug=true' ~/aidj-build.sh   # the app (osx-2)
 ```
+
+CI runs the core's `swift test` on a GitHub macOS runner for every pull request (`.github/workflows/swift.yml`). The plugin in `mobile/ios-plugin/` still needs an Xcode build of the app.
