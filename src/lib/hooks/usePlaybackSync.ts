@@ -695,7 +695,7 @@ export function usePlaybackSync(): void {
       isShuffled: initialState.isShuffled,
     };
 
-    const unsub = useAudioStore.subscribe((state) => {
+    const unsub = useAudioStore.subscribe((state, before) => {
       // Skip if we're applying state received from a remote device
       // to avoid ping-pong re-broadcasting. Still update prevState
       // so we don't detect a phantom change on the next real update.
@@ -725,6 +725,13 @@ export function usePlaybackSync(): void {
         volume: state.volume,
         isShuffled: state.isShuffled,
       };
+
+      // Another song, still with the last one's position: where the new one is, the player
+      // only says a moment later. Saved like this, it opened there the next time.
+      const songOf = (s: typeof state) => s.playlist[s.currentSongIndex]?.id;
+      if (state.currentTime > 0 && state.currentTime === before.currentTime && songOf(state) !== songOf(before)) {
+        useAudioStore.setState({ currentTime: 0 });
+      }
 
       // Stamp per-field timestamps on change
       const now = new Date().toISOString();

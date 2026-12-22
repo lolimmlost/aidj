@@ -91,6 +91,20 @@ describe('queue edits', () => {
   });
 });
 
+it('sends a song change once, with the new song at its start', () => {
+  const stop = start();
+  open();
+  act(() => { useAudioStore.getState().setIsPlaying(true); useAudioStore.getState().setCurrentTime(109); });
+  socket.sent = [];
+  pushes = [];
+  act(() => useAudioStore.getState().nextSong(true));
+  expect(types()).toEqual(['state_update']);
+  expect(pushes).toHaveLength(1);
+  expect(socket.sent[0].payload).toMatchObject({ currentIndex: 1, currentPositionMs: 0 });
+  expect(pushes[0]).toMatchObject({ currentIndex: 1, currentPositionMs: 0 });
+  stop();
+});
+
 describe('music that started while the socket was down', () => {
   it('is told to the other devices once it opens, after the request that names this page', () => {
     const stop = start();

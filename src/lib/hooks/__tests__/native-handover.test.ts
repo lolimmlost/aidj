@@ -99,6 +99,7 @@ beforeEach(() => {
       const b = JSON.parse(init.body ?? '{}');
       if ((b.queueUpdatedAt || at('23:59:59')) >= (server.queueUpdatedAt as string)) Object.assign(server, { queue: b.queue, currentIndex: b.currentIndex, isShuffled: b.isShuffled, queueUpdatedAt: b.queueUpdatedAt });
       if ((b.playStateUpdatedAt || at('23:59:59')) >= (server.playStateUpdatedAt as string)) Object.assign(server, { isPlaying: b.isPlaying, playStateUpdatedAt: b.playStateUpdatedAt });
+      if ((b.positionUpdatedAt || at('23:59:59')) >= (server.positionUpdatedAt as string)) Object.assign(server, { currentPositionMs: b.currentPositionMs, positionUpdatedAt: b.positionUpdatedAt });
       if (b.isPlaying) server.activeDevice = { id: b.deviceId, name: b.deviceName, type: null };
     }
     return { ok: true, json: async () => structuredClone(server) };
@@ -148,6 +149,41 @@ describe('a song tapped as the app opens (2026-12-21 16:26:18)', () => {
     act(() => handleIncomingMessage({ type: 'state', payload: { deviceId: 'mac', isPlaying: true, queue: [sync('o1')], currentIndex: 0, queueUpdatedAt: at('16:00:00'), positionUpdatedAt: at('16:00:00'), playStateUpdatedAt: at('16:00:00') } }, getDeviceId()));
     expect(useAudioStore.getState().isPlaying).toBe(true);
     expect(ids()[0]).toBe('n1');
+    page.unmount();
+  });
+});
+
+describe('the position saved when the song changes (2026-12-21 19:31:16)', () => {
+  const list = () => {
+    phone.state = {
+      songId: 'n1', isPlaying: true, positionSec: 2,
+      queue: { songs: ['n0', 'n1', 'n2'].map((x) => ref(x)), index: 1, moreAhead: 0, playing: true, repeat: 'off', unknown: true, changedAt: ms('16:26:18'), playingSince: ms('16:26:18') },
+    };
+  };
+  const at109 = () => emit('positionChange', { songId: 'n1', positionSec: 109, durationSec: 200, isPlaying: true, playerState: 'playing' });
+
+  it("is the new song's, not the last one's: closed now, it opened at 1:49", async () => {
+    list();
+    const page = openPage();
+    await signIn(page);
+    at109();
+    vi.setSystemTime(ms('16:28:42'));
+    emit('trackChanged', { songId: 'n2', previousSongId: 'n1', previousPositionSec: 109, previousDurationSec: 200, reason: 'skip' });
+    await settled();
+    expect(server).toMatchObject({ currentIndex: 2, currentPositionMs: 0 });
+    expect(socket.sent.filter((m) => m.type === 'state_update').at(-1)?.payload).toMatchObject({ currentIndex: 2, currentPositionMs: 0 });
+    page.unmount();
+  });
+
+  it('is kept when only its place in the queue changes', async () => {
+    list();
+    const page = openPage();
+    await signIn(page);
+    at109();
+    vi.setSystemTime(ms('16:28:42'));
+    act(() => useAudioStore.setState({ playlist: useAudioStore.getState().playlist.slice(1), currentSongIndex: 0 })); // n0 taken out
+    await settled();
+    expect(server).toMatchObject({ currentIndex: 0, currentPositionMs: 109_000 });
     page.unmount();
   });
 });
