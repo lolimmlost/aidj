@@ -14,6 +14,11 @@ import Network
  */
 /// What the native player is playing, for the native screens.
 struct NowInfo {
+    /// Songs up next in the whole queue (the list shows only the next ones).
+    var upNextTotal = 0
+    /// What undo / redo in Up next would do ("removing “Title”"); nil when there's nothing.
+    var undo: String?
+    var redo: String?
     var id: String?
     var title = ""
     var artist = ""
@@ -81,6 +86,11 @@ enum QueueEdit {
     case move(from: Int, to: Int)
     case clear
     case jump(to: Int)
+    /// The last edit, taken back or done again.
+    case undo
+    case redo
+
+    var isUndo: Bool { if case .undo = self { return true } else { return false } }
 }
 
 /// A song a native screen asks the player to play: stored (file) or streamed.
@@ -132,6 +142,10 @@ protocol OfflinePlayer: AnyObject {
     func offlineNowPlaying() -> NowInfo
     func offlineUpNext() -> [QueuedSong]
     func editQueue(_ edit: QueueEdit)
+    /// Add songs like the one playing to Up next. False when the web app isn't there to do it.
+    func moreLikeThis() -> Bool
+    /// The whole queue, the song playing first.
+    func fullQueue() async -> [LibrarySong]
     /// POST one of the app's own routes.
     func apiPost(_ path: String, _ body: [String: Any]) async throws -> Data
     /// Play a radio the server builds from this song/album/artist/playlist; the song count.
@@ -472,14 +486,14 @@ final class NowModel: ObservableObject {
             do {
                 let n = try await p.startRadio(kind: kind, id: id)
                 if n > 0 { p.playingFrom = "\(name) radio" }
-                radioMessage = n == 0 ? "No songs found for \(name) radio" : "Playing \(name) radio · \(n) songs"
+                radioMessage = n < 0 ? nil : n == 0 ? "No songs found for \(name) radio" : "Playing \(name) radio · \(n) songs"
                 tick()
             } catch {
                 radioMessage = "Radio failed: \(error.localizedDescription)"
             }
-            if radioMessage != nil {
+            if let shown = radioMessage {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
-                radioMessage = nil
+                if radioMessage == shown { radioMessage = nil } // not a newer message
             }
         }
     }
@@ -490,6 +504,22 @@ final class NowModel: ObservableObject {
         p.editQueue(e)
         upNext = p.offlineUpNext()
         tick()
+    }
+
+    /// Songs like the one playing, blended into Up next.
+    func moreLikeThis() {
+        guard let p = player, now.id != nil else { return }
+        guard p.moreLikeThis() else { return flash("AIDJ isn't loaded yet: open the AIDJ tab once", seconds: 3) }
+        flash("Finding songs like \(now.title)…", seconds: 25) // until the web app says what came of it
+    }
+
+    /// Pick a playlist (or make one) for the song playing and everything after it.
+    func saveQueue() {
+        guard let p = player else { return }
+        Task { @MainActor in
+            let songs = await p.fullQueue()
+            if songs.isEmpty { flash("Nothing to save") } else { open(.addToPlaylist(songs)) }
+        }
     }
 
     func toggleLike() {

@@ -11,6 +11,8 @@
 #                   (see mobile/README.md for why)
 #   NATIVE_DIR      checkout to take the Swift from (default: this script's repo,
 #                   normally main)
+#   BUILD_NAME      what Settings > Developer > Diagnostics calls this build, e.g. rev46
+#                   (default: the commit it was made from)
 #   OUT             output folder (default ~/aidj-build); earlier .ipa files are
 #                   moved to $OUT/previous, not deleted
 set -euo pipefail
@@ -87,6 +89,14 @@ PL=ios/App/App/Info.plist
 /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PL" >/dev/null 2>&1 || /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PL"
 /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PL" | grep -qw audio || /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes: string audio" "$PL"
 /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PL"
+
+step "Info.plist: which build this is"
+# Every build is "1.0 (1)" to iOS. Shown in Diagnostics and written to the log.
+COMMIT=$(git -C "$NATIVE_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)
+[ -z "$(git -C "$NATIVE_DIR" status --porcelain 2>/dev/null)" ] || COMMIT="$COMMIT+" # with changes not committed yet
+plutil -replace AIDJBuild -string "${BUILD_NAME:-$COMMIT} · $(date '+%b %-d %H:%M')" "$PL"
+plutil -replace AIDJCommit -string "$COMMIT" "$PL"
+plutil -extract AIDJBuild raw "$PL"
 
 step "cap sync ios"
 npx cap sync ios

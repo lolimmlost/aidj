@@ -82,9 +82,16 @@ final class RootTabController: UITabBarController {
     #if DEBUG
     /// Development only: launch with -vizDemo to open the visualizer on a made-up beat
     /// (and -aidj.vizLook dark|light|auto to pick its look), for simulator screenshots.
+    /// -waveDemo opens Now Playing with a made-up song, queue and beat; add -aidj.wave.on 1
+    /// for the bass wave and -demoPanel upNext | wave to open one of its panels.
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard ProcessInfo.processInfo.arguments.contains("-vizDemo"), presentedViewController == nil else { return }
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-waveDemo"), presentedViewController == nil {
+            present(UIHostingController(rootView: NowPlayingSheet(model: .demo, demo: true)), animated: false)
+            return
+        }
+        guard args.contains("-vizDemo"), presentedViewController == nil else { return }
         let host = UIHostingController(rootView: VisualizerScreen(model: nowModel, onClose: {}, demo: true))
         host.modalPresentationStyle = .fullScreen
         present(host, animated: false)
@@ -138,6 +145,35 @@ extension RootTabController: UITabBarControllerDelegate {
     }
 }
 
+#if DEBUG
+@available(iOS 15.0, *)
+extension NowModel {
+    /// A made-up song and queue for simulator screenshots (-waveDemo).
+    static let demo: NowModel = {
+        let m = NowModel(player: nil)
+        m.now.id = "demo"
+        m.now.title = "Song title"
+        m.now.artist = "Artist"
+        m.now.album = "Album"
+        m.now.playing = true
+        m.now.position = 84
+        m.now.duration = 211
+        m.now.playingFrom = "Liked songs"
+        m.now.undo = "removing “Song 9”"
+        m.now.upNextTotal = 351
+        m.now.image = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 600)).image { c in
+            for (i, color) in [UIColor.systemOrange, .systemTeal, .systemPink, .systemIndigo].enumerated() {
+                color.setFill()
+                c.fill(CGRect(x: i % 2 * 300, y: i / 2 * 300, width: 300, height: 300))
+            }
+        }
+        let from: [String?] = ["next", "queue", "drip", "ai", nil, nil, nil, nil]
+        m.upNext = from.enumerated().map { QueuedSong(id: "\($0.offset)", title: "Song \($0.offset + 2)", artist: "Artist", source: $0.element) }
+        return m
+    }()
+}
+#endif
+
 // MARK: - Now Playing (native sheet)
 
 @available(iOS 15.0, *)
@@ -153,11 +189,15 @@ final class NowPlayingHost: UIHostingController<NowPlayingSheet> {
 @available(iOS 15.0, *)
 struct NowPlayingSheet: View {
     @ObservedObject var model: NowModel
+    /// Development only: the bass wave on a made-up beat.
+    var demo = false
     @State private var scrubbing: Double?
     /// What opens over Now Playing: the queue, full lyrics or the song's details.
     @State private var panel: Panel?
-    enum Panel: String, Identifiable { case upNext, lyrics, info; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case upNext, lyrics, info, wave; var id: String { rawValue } }
     @State private var showViz = false
+    /// The cover as a spinning record with the bass wave around it (⋯ menu).
+    @AppStorage(WaveSettings.onKey) private var waveOn = false
 
     var body: some View {
         GeometryReader { geo in
@@ -188,8 +228,9 @@ struct NowPlayingSheet: View {
                 }
                 Spacer(minLength: 0)
                 // Tap the cover for the full-screen visualizer.
-                NowArt(url: model.now.art, image: model.now.image, size: cover)
-                    .onTapGesture { showViz = true }
+                coverArt(cover)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if panel == nil { showViz = true } } // not under the tuning sheet
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("Open visualizer")
                 lyricsPeek
@@ -201,11 +242,28 @@ struct NowPlayingSheet: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
+        .overlay(alignment: .top) { if panel == nil { FlashBubble(model: model) } }
+        #if DEBUG
+        .onAppear { // -demoPanel upNext | wave | info, -demoFlash "text"
+            guard demo else { return }
+            panel = UserDefaults.standard.string(forKey: "demoPanel").flatMap(Panel.init(rawValue:))
+            if let text = UserDefaults.standard.string(forKey: "demoFlash") { model.flash(text, seconds: 60) }
+        }
+        #endif
         .sheet(item: $panel) { p in
-            panelView(p).halfSheet(p == .upNext)
+            if p == .wave { panelView(p).tunerSheet() } else { panelView(p).halfSheet(p == .upNext) }
         }
         .fullScreenCover(isPresented: $showViz) {
             VisualizerScreen(model: model) { showViz = false }
+        }
+    }
+
+    @ViewBuilder private func coverArt(_ size: CGFloat) -> some View {
+        if waveOn {
+            WaveRecord(art: model.now.art, image: model.now.image, playing: model.playing,
+                       bpm: model.details?.id == model.now.id ? model.details?.bpm : nil, size: size, demo: demo)
+        } else {
+            NowArt(url: model.now.art, image: model.now.image, size: size)
         }
     }
 
@@ -282,7 +340,7 @@ struct NowPlayingSheet: View {
                     }
                     Spacer(minLength: 0)
                     if model.upNext.count > 1 {
-                        Text("+\(model.upNext.count - 1)").font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                        Text("+\(max(model.now.upNextTotal, model.upNext.count) - 1)").font(.caption.monospacedDigit()).foregroundColor(.secondary)
                     }
                 } else {
                     Text(model.keepPlaying ? "Up next is empty: the AI DJ adds songs soon" : "Nothing up next")
@@ -304,7 +362,7 @@ struct NowPlayingSheet: View {
     @ViewBuilder private func panelView(_ p: Panel) -> some View {
         VStack(spacing: 10) {
             HStack {
-                Text(p == .upNext ? "Up next" : p == .lyrics ? model.now.title : "Song info").font(.headline).lineLimit(1)
+                Text(title(of: p)).font(.headline).lineLimit(1)
                 Spacer()
                 Button("Done") { panel = nil }
             }
@@ -313,7 +371,18 @@ struct NowPlayingSheet: View {
             case .upNext: upNext
             case .lyrics: LyricsPane(model: model)
             case .info: info
+            case .wave: WaveTuner()
             }
+        }
+        .overlay(alignment: .bottom) { FlashBubble(model: model).padding(.bottom, 12) }
+    }
+
+    private func title(of p: Panel) -> String {
+        switch p {
+        case .upNext: return "Up next"
+        case .lyrics: return model.now.title
+        case .info: return "Song info"
+        case .wave: return "Tune the bass wave"
         }
     }
 
@@ -338,9 +407,14 @@ struct NowPlayingSheet: View {
                 Button { model.startRadio(kind: "song", id: song.id, name: song.title) } label: {
                     Label("Start radio", systemImage: "dot.radiowaves.left.and.right")
                 }
+                Button { model.moreLikeThis() } label: { Label("More like this", systemImage: "wand.and.stars") }
                 Button { panel = .info } label: { Label("Song info", systemImage: "info.circle") }
                 Button { panel = .lyrics } label: { Label("Lyrics", systemImage: "quote.bubble") }
                 Button { showViz = true } label: { Label("Visualizer", systemImage: "waveform") }
+                Toggle(isOn: $waveOn) { Label("Bass wave", systemImage: "record.circle") }
+                if waveOn {
+                    Button { panel = .wave } label: { Label("Tune the bass wave…", systemImage: "slider.horizontal.3") }
+                }
                 Button { model.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
                 Button(role: .destructive) { model.dislike(song) } label: { Label("Not for me", systemImage: "hand.thumbsdown") }
             }
@@ -401,21 +475,51 @@ struct NowPlayingSheet: View {
 
     @State private var editingQueue = false
 
-    /// Tap a song to play it now, swipe to remove, Edit to drag into a new order.
+    /// Undo and redo appear once there is an edit to take back.
+    @ViewBuilder private var undoButtons: some View {
+        if model.now.undo != nil || model.now.redo != nil {
+            Button { model.edit(.undo) } label: { Image(systemName: "arrow.uturn.backward") }
+                .disabled(model.now.undo == nil)
+                .accessibilityLabel(model.now.undo.map { "Undo \($0)" } ?? "Undo")
+            Button { model.edit(.redo) } label: { Image(systemName: "arrow.uturn.forward") }
+                .disabled(model.now.redo == nil)
+                .accessibilityLabel(model.now.redo.map { "Redo \($0)" } ?? "Redo")
+        }
+    }
+
+    /// Everything that is about the whole queue.
+    private var queueMenu: some View {
+        Menu {
+            Button { model.saveQueue() } label: { Label("Save queue as playlist…", systemImage: "text.badge.plus") }
+            if model.now.id != nil {
+                Button { model.moreLikeThis() } label: { Label("More like \(model.now.title)", systemImage: "wand.and.stars") }
+            }
+            if !model.upNext.isEmpty {
+                Button(role: .destructive) { model.edit(.clear) } label: { Label("Clear Up next", systemImage: "trash") }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.body)
+        }
+        .accessibilityLabel("Queue options")
+    }
+
+    /// Tap a song to play it now, swipe left to remove it or right to add it to a playlist,
+    /// Edit to drag into a new order.
     private var upNext: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(model.upNext.isEmpty ? "Nothing queued" : "\(model.upNext.count) songs")
-                    .font(.caption).foregroundColor(.secondary)
-                Spacer()
+            HStack(spacing: 14) {
+                Text(model.upNext.isEmpty ? "Nothing queued" : "\(max(model.now.upNextTotal, model.upNext.count)) songs")
+                    .font(.caption).foregroundColor(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
                 Toggle(isOn: Binding(get: { model.keepPlaying }, set: { model.keepPlaying = $0 })) {
                     Label("AI DJ", systemImage: "sparkles")
                 }
                 .toggleStyle(.button)
+                undoButtons
                 if !model.upNext.isEmpty {
-                    Button("Clear", role: .destructive) { model.edit(.clear) }.padding(.leading, 12)
-                    Button(editingQueue ? "Done" : "Edit") { editingQueue.toggle() }.padding(.leading, 12)
+                    Button(editingQueue ? "Done" : "Edit") { editingQueue.toggle() }
                 }
+                queueMenu
             }
             .font(.subheadline)
             .padding(.horizontal)
@@ -445,9 +549,18 @@ struct NowPlayingSheet: View {
                     .buttonStyle(.plain)
                     .contextMenu {
                         Button { model.edit(.jump(to: i)) } label: { Label("Play now", systemImage: "play") }
+                        Button { model.open(.addToPlaylist([t.librarySong])) } label: { Label("Add to playlist…", systemImage: "text.badge.plus") }
                         Button { model.goTo(artist: false, song: t.librarySong) } label: { Label("Go to album", systemImage: "square.stack") }
                         Button { model.goTo(artist: true, song: t.librarySong) } label: { Label("Go to artist", systemImage: "music.mic") }
                         Button(role: .destructive) { model.edit(.remove(at: i)) } label: { Label("Remove from Up next", systemImage: "minus.circle") }
+                    }
+                    .swipeActions(edge: .leading) {
+                        Button { model.open(.addToPlaylist([t.librarySong])) } label: { Label("Add to playlist", systemImage: "text.badge.plus") }
+                            .tint(.indigo)
+                    }
+                    // With swipe actions of its own, a row no longer gets the list's Delete.
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) { model.edit(.remove(at: i)) } label: { Label("Remove", systemImage: "trash") }
                     }
                 }
                 .onDelete { idx in idx.sorted(by: >).forEach { model.edit(.remove(at: $0)) } }
@@ -455,6 +568,10 @@ struct NowPlayingSheet: View {
                     guard let f = from.first else { return }
                     // List gives the slot before which it lands; the queue wants the final index.
                     model.edit(.move(from: f, to: to > f ? to - 1 : to))
+                }
+                if model.now.upNextTotal > model.upNext.count {
+                    Text("Showing the next \(model.upNext.count). \(model.now.upNextTotal - model.upNext.count) more follow.")
+                        .font(.caption).foregroundColor(.secondary)
                 }
             }
             .listStyle(.plain)
@@ -564,6 +681,8 @@ struct NowArt: View {
     let url: URL?
     var image: UIImage?
     let size: CGFloat
+    /// A record instead of a square cover.
+    var round = false
     @State private var loaded: UIImage?
 
     var body: some View {
@@ -576,9 +695,27 @@ struct NowArt: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size > 100 ? 14 : 6))
+        .clipShape(RoundedRectangle(cornerRadius: round ? size / 2 : size > 100 ? 14 : 6))
         .task(id: url) {
             loaded = url.flatMap { UIImage(contentsOfFile: $0.path) }
+        }
+    }
+}
+
+/// What just happened ("Added 5 songs like …"), over Now Playing and its panels. The
+/// now-playing bar shows the same message on the other screens.
+@available(iOS 15.0, *)
+struct FlashBubble: View {
+    @ObservedObject var model: NowModel
+
+    var body: some View {
+        if let msg = model.radioMessage {
+            Text(msg).font(.footnote.weight(.medium)).multilineTextAlignment(.center).lineLimit(2)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(Capsule().fill(.regularMaterial))
+                .overlay(Capsule().stroke(Color.secondary.opacity(0.25), lineWidth: 0.5))
+                .padding(.horizontal, 24).padding(.top, 18)
+                .allowsHitTesting(false)
         }
     }
 }
@@ -599,6 +736,19 @@ struct RoutePicker: UIViewRepresentable {
 
 extension View {
     /// Up next opens as a half sheet that pulls up to full (iOS 16+; a full sheet before).
+    /// A short sheet that leaves the record above it in view and in use.
+    @ViewBuilder func tunerSheet() -> some View {
+        if #available(iOS 16.4, *) {
+            presentationDetents([.height(300)]).presentationDragIndicator(.visible)
+                .presentationBackgroundInteraction(.enabled)
+                .presentationBackground(Color(UIColor.secondarySystemBackground)) // its numbers must read clearly
+        } else if #available(iOS 16.0, *) {
+            presentationDetents([.height(300)]).presentationDragIndicator(.visible)
+        } else {
+            self
+        }
+    }
+
     @ViewBuilder func halfSheet(_ half: Bool) -> some View {
         if #available(iOS 16.0, *), half {
             presentationDetents([.medium, .large]).presentationDragIndicator(.visible)

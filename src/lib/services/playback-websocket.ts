@@ -7,7 +7,8 @@
 
 import type { WebSocket, WebSocketServer } from 'ws';
 
-// Connection registry by userId
+// Connection registry by userId. One account's own devices only: a jukebox for guests (planned, see
+// "LATER: a live jukebox" in mobile/ios-plugin/NativeAudioPlugin.swift) needs rooms besides this.
 const connections = new Map<string, Set<WebSocket>>();
 
 // Track last heartbeat per connection

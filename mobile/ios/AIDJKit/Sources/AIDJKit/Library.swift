@@ -20,12 +20,15 @@ public struct LibrarySong: Equatable, Identifiable, Codable {
     public var bitRate: Int?
     /// For "go to artist".
     public var artistId: String?
+    /// The file's tempo tag, when it has one.
+    public var bpm: Double?
 
     public init(id: String, title: String, artist: String = "", album: String? = nil, albumId: String? = nil,
                 durationSec: Double? = nil, starred: Bool = false, track: Int? = nil, year: Int? = nil,
                 genre: String? = nil, playCount: Int? = nil, suffix: String? = nil, bitRate: Int? = nil,
-                artistId: String? = nil) {
+                artistId: String? = nil, bpm: Double? = nil) {
         self.artistId = artistId
+        self.bpm = bpm
         self.id = id
         self.title = title
         self.artist = artist
@@ -130,7 +133,7 @@ public enum Subsonic {
                            track: num(o["track"]).map { Int($0) }, year: num(o["year"]).map { Int($0) },
                            genre: o["genre"] as? String, playCount: num(o["playCount"]).map { Int($0) },
                            suffix: o["suffix"] as? String, bitRate: num(o["bitRate"]).map { Int($0) },
-                           artistId: str(o["artistId"]))
+                           artistId: str(o["artistId"]), bpm: num(o["bpm"]).flatMap { $0 > 0 ? $0 : nil })
     }
 
     public static func songs(_ any: Any?) -> [LibrarySong] {

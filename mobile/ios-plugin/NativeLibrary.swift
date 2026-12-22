@@ -183,10 +183,21 @@ final class LibraryModel: ObservableObject {
         return id
     }
 
-    func addToPlaylist(_ id: String, _ songs: [LibrarySong]) async throws {
-        guard let p = player, !songs.isEmpty else { return }
-        let list = songs.map { ["songId": $0.id, "artistName": $0.artist.isEmpty ? "Unknown" : $0.artist, "songTitle": $0.title] }
-        _ = try await p.apiPost("api/playlists/\(id)/songs", ["songs": list])
+    /// Adds them in order and returns how many were new (the server skips songs already in it).
+    @discardableResult
+    func addToPlaylist(_ id: String, _ songs: [LibrarySong]) async throws -> Int {
+        guard let p = player, !songs.isEmpty else { return 0 }
+        let list = songs.map {
+            ["songId": $0.id, "artistName": $0.artist.isEmpty ? "Unknown" : $0.artist, "songTitle": $0.title.isEmpty ? "Unknown" : $0.title]
+        }
+        var added = 0
+        for from in stride(from: 0, to: list.count, by: 500) { // the server takes 1000 at a time
+            let part = Array(list[from..<min(from + 500, list.count)])
+            let data = try await p.apiPost("api/playlists/\(id)/songs", ["songs": part])
+            let answer = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? [String: Any]
+            added += (answer?["added"] as? NSNumber)?.intValue ?? part.count
+        }
+        return added
     }
 
     func removeFromPlaylist(_ id: String, songId: String) async throws {
@@ -1098,9 +1109,15 @@ struct PlaylistPicker: View {
         Task {
             defer { busy = false }
             do {
-                try await model.addToPlaylist(id, songs)
+                let added = try await model.addToPlaylist(id, songs)
                 await model.loadEditable()
-                model.nowModel.flash("Added \(what) to \(name)")
+                if added == songs.count {
+                    model.nowModel.flash("Added \(what) to \(name)")
+                } else if added == 0 {
+                    model.nowModel.flash(songs.count == 1 ? "\(what) is already in \(name)" : "They're all in \(name) already", seconds: 3)
+                } else {
+                    model.nowModel.flash("Added \(added) to \(name), \(songs.count - added) were already there", seconds: 3)
+                }
                 dismiss()
             } catch {
                 self.error = "Couldn't add: \(error.localizedDescription)"

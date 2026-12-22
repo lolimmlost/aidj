@@ -119,7 +119,13 @@ public class NativeAudioPlugin: CAPPlugin {
     private var currentSongId: String?
     private var currentMeta: (title: String, artist: String, album: String?, durationSec: Double?) = ("", "", nil, nil)
     /// The user's intent. Only play/resume/pause/interruption-ended-without-resume change it.
-    private var wantsToPlay = false
+    private var wantsToPlay = false {
+        didSet {
+            guard wantsToPlay != oldValue else { return }
+            changedAt = Date()
+            if wantsToPlay { playingSince = changedAt }
+        }
+    }
     private var isInterrupted = false
     private var interruptedAt: Date?
     /// Items whose failure was already handled (AVPlayer can post one failure many times).
@@ -189,13 +195,36 @@ public class NativeAudioPlugin: CAPPlugin {
     private var upcoming: [Track] = []
     /// Tracks before the current one, nearest first, for a native Back (rev 5).
     private var behind: [Track] = []
-    private let maxBehind = 100
+    private let maxBehind = 300
+    /// Songs whose file the phone couldn't open since the app started: Back passes over them.
+    private var cantOpen: Set<String> = []
     /// The playing track as native knows it, so Back can put it in front of `upcoming`.
     private var currentTrack: Track?
     /// The web app's song while nothing is loaded here (app relaunched, nothing played
     /// yet): shown paused on the native screens and the lock screen, and Play starts it
     /// where the web app left it (#620).
     private var cued: (track: Track, at: Double)?
+    /// Whether the web app has the list playing here. A native screen can start one before the
+    /// page is there (`missed`), or as it goes away (`told`, but no queue for it comes back).
+    /// `getState(withQueue)` hands such a list over.
+    private enum WebList { case has, told, missed }
+    private var webList = WebList.has
+    /// When the list, the song or play/pause last changed here (not by the web app's setQueue), and
+    /// when the music last started: a page that has just loaded sees by them which is newer, this
+    /// or the server's queue, and which device's play.
+    private var changedAt = Date.distantPast
+    private var playingSince = Date.distantPast
+    /// Goes up when something new is started or the queue is cleared: an answer (radio, AI DJ)
+    /// asked for before that is dropped.
+    private var queueGeneration = 0
+    private var clearedAt: Date?
+    /// Songs in the web app's queue after `upcoming` (it sends only the next 200).
+    private var moreAhead = 0
+    /// What undo / redo in Up next would do, from the web app ("removing “Title”").
+    private var undoLabel: String?
+    private var redoLabel: String?
+    /// Waits for the web app's whole queue (see `fullQueue`).
+    private var queueReply: (([LibrarySong]) -> Void)?
     private var hasCuedSong: Bool { activeDeck.currentItem == nil && cued != nil }
     /// Runs if the web app doesn't answer a play it was asked to start (see `askWebToPlay`).
     private var webPlayFallback: DispatchWorkItem?
@@ -278,11 +307,26 @@ public class NativeAudioPlugin: CAPPlugin {
     private let vizRingA = VizRing()
     private let vizRingB = VizRing()
     private var vizEnabled = false
+    private static let vizUsedKey = "aidj.viz.lastUsed"
+    /// Songs get the visualizers' tap as they load, not only while one is open, if one was
+    /// used in the last week: adding it to a song that is already sounding can click.
+    private var vizLikely: Bool {
+        if vizEnabled || UserDefaults.standard.bool(forKey: "aidj.wave.on") { return true }
+        if UserDefaults.standard.object(forKey: Self.vizUsedKey) == nil {
+            // None opened yet on this phone: count it as used now, so the first one doesn't click either.
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.vizUsedKey)
+        }
+        let used = UserDefaults.standard.double(forKey: Self.vizUsedKey)
+        return used > 0 && Date().timeIntervalSince1970 - used < 7 * 86400
+    }
     /// The web visualizer wants frames (setVisualizer).
     private var vizWeb = false
     private var vizFps = 60.0
     /// The native visualizer screen wants frames: a mono window and its sample rate.
     var vizNative: (([Float], Double) -> Void)? { didSet { applyViz() } }
+    /// The bass wave on Now Playing wants the same frames. A slot of its own: the full-screen
+    /// visualizer opens and closes over it.
+    private var vizWave: (owner: ObjectIdentifier, feed: ([Float], Double) -> Void)?
     private var vizTimer: Timer?
     /// Extra delay on top of the output latency iOS reports (JS can tune it).
     private var vizOffsetSec: Double = 0
@@ -348,6 +392,10 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
+    /// Which build this is, e.g. "rev46 · Dec 21 19:20" (mobile/build-ios.sh writes it): to
+    /// iOS every one of them is version 1.0 (1).
+    static let buildName = Bundle.main.object(forInfoDictionaryKey: "AIDJBuild") as? String ?? "not named"
+
     /// A few facts for Settings → Developer.
     func developerFacts() -> [(String, String)] {
         let info = Bundle.main.infoDictionary
@@ -355,6 +403,7 @@ public class NativeAudioPlugin: CAPPlugin {
         let net: String = { switch networkKind { case .wifi: return "Wi-Fi"; case .cellular: return "Cellular"; case .constrained: return "Low Data Mode"; case .offline: return "Offline" } }()
         return [
             ("App version", version),
+            ("Build", Self.buildName),
             ("Server", serverOrigin?.host ?? "none"),
             ("Network", net),
             ("Playing", currentSongId ?? "nothing"),
@@ -394,6 +443,13 @@ public class NativeAudioPlugin: CAPPlugin {
             })
         }
 
+        // So the log says which build wrote it. Not at once: the web app, which sends the
+        // lines on, only starts listening now.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            let commit = Bundle.main.object(forInfoDictionaryKey: "AIDJCommit") as? String ?? "?"
+            self?.diag("app build: \(Self.buildName) (\(commit))")
+        }
+
         trackCache.log = { [weak self] in self?.diag($0) }
         nc.addObserver(self, selector: #selector(onPowerStateChange(_:)),
                        name: .NSProcessInfoPowerStateDidChange, object: nil)
@@ -431,6 +487,7 @@ public class NativeAudioPlugin: CAPPlugin {
                     call.getString("album"), call.getDouble("durationSec"))
         let liked = call.getBool("liked")
         let artworkUrl = call.getString("artworkUrl").flatMap(URL.init(string:))
+        let atSec = call.getDouble("atSec")
         let track = id.flatMap { $0.isEmpty ? nil : Track(id: $0, url: url, title: meta.0, artist: meta.1,
                                                           album: meta.2, durationSec: meta.3, liked: liked,
                                                           artworkUrl: artworkUrl) }
@@ -444,7 +501,12 @@ public class NativeAudioPlugin: CAPPlugin {
             self.cancelFade(promoteIncoming: false)
             self.inactiveDeck.pause()
             self.inactiveDeck.replaceCurrentItem(with: nil)
+            // A website from before `atSec` starts the song and then seeks: it's the place shown.
+            let shownAt = self.cued.flatMap { $0.track.id == id ? $0.at : nil }
+            let at = atSec ?? shownAt ?? 0
             self.cued = nil
+            self.webList = .has // its own
+            self.queueGeneration += 1
             self.currentSongId = id
             self.currentTrack = track
             self.rememberArtwork(track)
@@ -453,16 +515,26 @@ public class NativeAudioPlugin: CAPPlugin {
             self.retriesLeft = self.retryBudget
             self.lastPlayingPosition = 0
             self.autoAdvancedFrom = nil
-            self.load(url: url, on: self.activeDeck, songId: id, at: nil)
+            self.load(url: url, on: self.activeDeck, songId: id, at: at)
+            self.startedAt = at > 0.5 ? at : nil
             self.refreshCookies { self.refreshCache() }
             self.activeDeck.volume = 1.0
+            self.pausedAt = nil // just loaded: nothing to rebuild after a long pause
             self.userPlay("play()")
-            call.resolve()
+            call.resolve(at > 0.5 ? ["startedAt": at] : [:])
         }
     }
 
     @objc func pause(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { self.userPause("pause()"); call.resolve() }
+        DispatchQueue.main.async {
+            if self.webList == .missed, self.wantsToPlay, !self.reachedEnd {
+                // Its player is still on another list, paused: that is not a wish to stop this one.
+                self.diag("pause() ignored: the web app hasn't caught up with the list playing here")
+            } else {
+                self.userPause("pause()")
+            }
+            call.resolve()
+        }
     }
 
     @objc func resume(_ call: CAPPluginCall) {
@@ -471,7 +543,16 @@ public class NativeAudioPlugin: CAPPlugin {
 
     @objc func seek(_ call: CAPPluginCall) {
         let sec = max(0, call.getDouble("positionSec") ?? 0)
-        DispatchQueue.main.async { self.seek(to: sec); call.resolve() }
+        DispatchQueue.main.async {
+            let there = self.startedAt.map { abs($0 - sec) < 0.05 } ?? false
+            self.startedAt = nil
+            if there { // an older website's jump to where play() already started: it would be heard
+                self.diag(String(format: "seek to %.0fs skipped: the song started there", sec))
+            } else {
+                self.seek(to: sec)
+            }
+            call.resolve()
+        }
     }
 
     @objc func setQueue(_ call: CAPPluginCall) {
@@ -506,6 +587,8 @@ public class NativeAudioPlugin: CAPPlugin {
             }
             self.remoteDevice = device
             self.remoteSong = device == nil ? nil : call.getString("remoteSong")
+            self.undoLabel = call.getString("undo")
+            self.redoLabel = call.getString("redo")
             self.cue(current, at: currentAt)
             // Native skips only when native plays the song this queue follows: after a
             // song is picked while paused, native still holds the old one (JS loads the
@@ -522,25 +605,28 @@ public class NativeAudioPlugin: CAPPlugin {
                 // repeat-all it is in both lists, so go by the nearer match.
                 let ahead = tracks.firstIndex(where: { $0.id == mine })
                 let behindAt = previous.firstIndex(where: { $0.id == mine })
-                if let i = ahead, behindAt.map({ i <= $0 }) ?? true {
+                if self.webList != .missed, let i = ahead, behindAt.map({ i <= $0 }) ?? true {
                     // Ahead: drop what native already played. `behind` stays native's
                     // own: it already holds the songs native moved past.
                     self.upcoming = Array(tracks[(i + 1)...])
                 } else {
                     // Behind (a native Back already put forSong back in front of
-                    // `upcoming`), or not in the queue at all: keep native's queue.
+                    // `upcoming`), not in the queue at all, or the web app missed the
+                    // list playing here: keep native's queue.
                     self.diag("setQueue for \(forSong) while playing \(mine): kept previous queue")
                     return call.resolve()
                 }
             } else {
                 self.upcoming = tracks
                 self.behind = Array(previous.prefix(self.maxBehind))
+                if forSong != nil { self.webList = .has }
             }
             // A web app that doesn't know where a song came from (a radio native started,
             // or one from before tags) keeps the tag native had for it.
             var known: [String: String] = [:]
             for t in old where t.source != nil { known[t.id] = t.source }
             for i in self.upcoming.indices where self.upcoming[i].source == nil { self.upcoming[i].source = known[self.upcoming[i].id] }
+            self.moreAhead = max(0, call.getInt("moreAhead") ?? 0)
             self.trimLiked()
             self.refreshCookies { self.refreshCache() }
             call.resolve()
@@ -551,6 +637,22 @@ public class NativeAudioPlugin: CAPPlugin {
         DispatchQueue.main.async {
             var s = self.stateDict()
             s["pendingLikes"] = self.pendingLikes.map(\.dict)
+            if call.getBool("withQueue") == true, self.activeDeck.currentItem != nil, let cur = self.currentTrack {
+                // A page that has just loaded: what native has, for the store to follow.
+                let before = Array(self.behind.prefix(50).reversed())
+                var q: [String: Any] = [
+                    "songs": (before + [cur] + self.upcoming).map(Self.trackDict),
+                    "index": before.count,
+                    "moreAhead": self.moreAhead,
+                    "playing": self.wantsToPlay, // also during a phone call: it goes on after it
+                    "repeat": self.repeatMode,
+                    "unknown": self.webList != .has,
+                    "changedAt": self.changedAt.timeIntervalSince1970 * 1000,
+                    "playingSince": self.playingSince.timeIntervalSince1970 * 1000,
+                ]
+                if self.shuffleOn, !self.unshuffledOrder.isEmpty { q["original"] = self.unshuffledOrder }
+                s["queue"] = q
+            }
             call.resolve(s)
         }
     }
@@ -561,6 +663,29 @@ public class NativeAudioPlugin: CAPPlugin {
             return call.reject("missing songId/liked")
         }
         DispatchQueue.main.async { self.setLikedFromJS(id, liked); call.resolve() }
+    }
+
+    /// A short message for the native screens (what came of something asked for there).
+    @objc func notice(_ call: CAPPluginCall) {
+        let text = call.getString("text") ?? ""
+        if #available(iOS 15.0, *), !text.isEmpty {
+            Task { @MainActor in
+                NativeShell.tabs?.nowModel.flash(text, seconds: 3)
+                NativeShell.tabs?.nowModel.tick() // the queue it's about, at once
+            }
+        }
+        call.resolve()
+    }
+
+    /// The web app's whole queue, asked for with queueCommand `list`.
+    @objc func queueSongs(_ call: CAPPluginCall) {
+        let songs = (call.getArray("songs", JSObject.self) ?? []).compactMap { o -> LibrarySong? in
+            guard let id = o["id"] as? String, !id.isEmpty else { return nil }
+            return LibrarySong(id: id, title: o["title"] as? String ?? "", artist: o["artist"] as? String ?? "",
+                               album: o["album"] as? String, albumId: o["albumId"] as? String,
+                               durationSec: (o["durationSec"] as? NSNumber)?.doubleValue)
+        }
+        DispatchQueue.main.async { self.queueReply?(songs); call.resolve() }
     }
 
     /// JS saved (or dropped as superseded) these lock-screen likes.
@@ -715,17 +840,28 @@ public class NativeAudioPlugin: CAPPlugin {
         // A new item can reuse a freed one's address: forget any failure recorded under it.
         if failedItems.count > 64 { failedItems.removeAll() }
         failedItems.remove(ObjectIdentifier(item))
+        pendingSeek.removeValue(forKey: ObjectIdentifier(item))
+        if deck === activeDeck { startedAt = nil }
+        let further = (position ?? 0) > 0.5
+        if further {
+            // Seek after the item is ready; an immediate seek right after
+            // replaceCurrentItem is known to wedge some streaming items. Silent until
+            // it's there: the song's first moment was heard, and then the jump.
+            pendingSeek[ObjectIdentifier(item)] = position
+            deck.isMuted = true
+        }
         deck.replaceCurrentItem(with: item)
+        if !further { deck.isMuted = false }
         if deck === activeDeck { reachedEnd = false }
         observe(item: item, on: deck, songId: songId)
-        if let position, position > 0.5 {
-            // Seek after the item is ready; an immediate seek right after
-            // replaceCurrentItem is known to wedge some streaming items.
-            pendingSeek[ObjectIdentifier(item)] = position
-        }
     }
 
+    /// Items on their way to where they start (seconds), silent until then.
     private var pendingSeek: [ObjectIdentifier: Double] = [:]
+    /// Seconds the active deck has played silently (see checkMuted).
+    private var mutedTicks = 0
+    /// Where the web app's last play() started the song, until its next seek.
+    private var startedAt: Double?
 
     private func observe(item: AVPlayerItem, on deck: AVPlayer, songId: String?) {
         let key = ObjectIdentifier(deck)
@@ -737,11 +873,17 @@ public class NativeAudioPlugin: CAPPlugin {
             self.retryWork?.cancel()
             if self.handleEndNatively(songId: songId) { return }
             self.reachedEnd = true
+            if !self.hasListeners("trackEnded") {
+                // No web app to say what's next: that was it, so don't keep showing "playing".
+                self.wantsToPlay = false
+                self.pausedAt = Date()
+                self.refreshNowPlaying()
+            }
             self.notifyListeners("trackEnded", data: ["songId": songId ?? ""])
             self.emitStateIfChanged(force: true)
         }
         itemStatusKVO[key]?.invalidate()
-        itemStatusKVO[key] = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+        itemStatusKVO[key] = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             DispatchQueue.main.async { self?.onItemStatus(item, deck: deck) }
         }
     }
@@ -749,14 +891,19 @@ public class NativeAudioPlugin: CAPPlugin {
     private func onItemStatus(_ item: AVPlayerItem, deck: AVPlayer) {
         switch item.status {
         case .readyToPlay:
-            if let pos = pendingSeek.removeValue(forKey: ObjectIdentifier(item)) {
+            if let pos = pendingSeek[ObjectIdentifier(item)] {
                 deck.seek(to: CMTime(seconds: pos, preferredTimescale: 1000),
-                          toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                    DispatchQueue.main.async { self?.refreshNowPlaying() }
+                          toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item, weak deck] _ in
+                    DispatchQueue.main.async {
+                        guard let self, let item, let deck else { return }
+                        self.pendingSeek.removeValue(forKey: ObjectIdentifier(item))
+                        if deck.currentItem === item { deck.isMuted = false }
+                        self.refreshNowPlaying()
+                    }
                 }
             }
             if deck === activeDeck { refreshNowPlaying() }
-            if vizEnabled { attachViz(item, on: deck) }
+            if vizLikely { attachViz(item, on: deck) }
         case .failed:
             guard deck === activeDeck, item === activeDeck.currentItem,
                   failedItems.insert(ObjectIdentifier(item)).inserted else { return }
@@ -797,6 +944,7 @@ public class NativeAudioPlugin: CAPPlugin {
             return
         }
         guard transient else {
+            if let id = currentSongId { cantOpen.insert(id) }
             if skipFailedTrack(why: "\(reason), non-transient") { return }
             diag("recovery skipped (\(reason)): non-transient error")
             emitStateIfChanged(force: true)
@@ -853,7 +1001,7 @@ public class NativeAudioPlugin: CAPPlugin {
     private func onPath(_ up: Bool) {
         let wasUp = networkUp
         networkUp = up
-        diag("network \(up ? "up" : "down")")
+        if up != wasUp { diag("network \(up ? "up" : "down")") } // it reports every change of signal too
         // Only the down → up edge is a recovery moment.
         guard up, !wasUp, wantsToPlay, !isInterrupted else { return }
         let item = activeDeck.currentItem
@@ -966,16 +1114,16 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Called every second from the position timer: start the crossfade into
     /// the next queued track without waiting for (possibly suspended) JS.
     private func checkAutoAdvance() {
-        skipUnstoredWhileOffline()
         if case .endOfSong = sleepTimer { return } // it pauses at the end instead
         guard wantsToPlay, !isInterrupted, !reachedEnd, fade == nil, !repeatOne,
-              crossfadeSec > 0, let next = upcoming.first,
+              crossfadeSec > 0, !upcoming.isEmpty,
               let current = currentSongId, autoAdvancedFrom != current,
               activeDeck.timeControlStatus == .playing,
               let duration = currentDuration() else { return }
         let pos = currentPosition()
         let remaining = duration - pos
-        guard remaining <= crossfadeSec, remaining > 0.5 else { return }
+        guard remaining <= crossfadeSec, remaining > 0.5, storedSongFirstWhileOffline(),
+              let next = upcoming.first else { return }
         autoAdvancedFrom = current
         upcoming.removeFirst()
         diag(String(format: "auto crossfade %.1fs → %@", remaining, next.id))
@@ -1027,20 +1175,21 @@ public class NativeAudioPlugin: CAPPlugin {
     /// happen while playing; a user skip also moves while paused (and stays paused).
     private func advanceToQueued(reason: String, from songId: String?, position: Double, duration: Double,
                                  userSkip: Bool = false) -> Bool {
-        skipUnstoredWhileOffline()
         guard wantsToPlay || userSkip else { return false }
         var wrapped = false
-        if upcoming.isEmpty, repeatMode == "all", let cur = currentTrack, !behind.isEmpty {
+        // Nothing ahead, or nothing ahead that can play offline.
+        if upcoming.isEmpty || !storedSongFirstWhileOffline(), repeatMode == "all", let cur = currentTrack, !behind.isEmpty {
             // Repeat all with no web app to send the next lap: start over from the top.
             // Each song once, in order (a web app's repeat-all `previous` repeats the list).
             var seen: Set<String> = [cur.id], lap: [Track] = []
             for t in behind where seen.insert(t.id).inserted { lap.append(t) }
-            upcoming = Array(lap.reversed()) + [cur]
+            let rest = upcoming.filter { seen.insert($0.id).inserted } // not stored: they come round again
+            upcoming = Array(lap.reversed()) + [cur] + rest
             behind = []
             wrapped = true
             diag("repeat-all: from the top (\(upcoming.count) songs)")
         }
-        guard let next = upcoming.first else { return false }
+        guard storedSongFirstWhileOffline(), let next = upcoming.first else { return false }
         upcoming.removeFirst()
         diag("\(reason) → \(next.id)")
         // The lap's last song is already at its end: not behind the first one too.
@@ -1099,6 +1248,8 @@ public class NativeAudioPlugin: CAPPlugin {
             notifyListeners("remoteCommand", data: ["command": "seek", "positionSec": 0])
             return true
         }
+        // Not to one the phone can't open (a WMA file): it only bounces forward again.
+        while let b = behind.first, cantOpen.contains(b.id) { behind.removeFirst() }
         if networkKind == .offline {
             while let b = behind.first, !trackCache.has(b.id) { behind.removeFirst() }
         }
@@ -1200,6 +1351,7 @@ public class NativeAudioPlugin: CAPPlugin {
             diag("play saved to send later: \(from) (\(Int(position))s of \(Int(duration))s; \(outbox.items.count) waiting)")
             flushOutbox()
         }
+        changedAt = Date()
         // A song played on (not Back, not an error): counts toward the AI DJ's drip.
         if reason != "previous", reason != "error", reason != "repeat" { playedSinceDrip += 1 }
         defer { refillIfNeeded(); dripIfNeeded() }
@@ -1446,15 +1598,16 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
-    /// Offline: drop the songs ahead that aren't stored, so Next and auto-advance land on one that plays.
-    private func skipUnstoredWhileOffline() {
-        guard networkKind == .offline else { return }
-        var skipped: [String] = []
-        while let f = upcoming.first, !trackCache.has(f.id) {
-            skipped.append(f.id)
-            upcoming.removeFirst()
+    /// Offline, about to move on: bring the first stored song to the front. The ones it passes
+    /// stay queued behind it, for when the signal is back. False when nothing ahead can play.
+    private func storedSongFirstWhileOffline() -> Bool {
+        guard networkKind == .offline, !upcoming.isEmpty else { return true }
+        guard let i = upcoming.firstIndex(where: { trackCache.has($0.id) }) else { return false }
+        if i > 0 {
+            upcoming.insert(upcoming.remove(at: i), at: 0)
+            diag("offline: passed over \(i) songs not stored")
         }
-        if !skipped.isEmpty { diag("offline: skipped \(skipped.count) songs not stored") }
+        return true
     }
 
     // MARK: - Offline mode (rev 9)
@@ -1559,37 +1712,70 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
-    /// Runs the tap and the frame timer while the web or the native visualizer wants it.
+    /// Frames for the bass wave; nil stops them (only for the one that asked last).
+    func setWaveFeed(_ owner: AnyObject, _ feed: (([Float], Double) -> Void)?) {
+        let id = ObjectIdentifier(owner)
+        if let feed { vizWave = (id, feed) } else if vizWave?.owner == id { vizWave = nil } else { return }
+        applyViz()
+    }
+
+    /// Runs the tap and the frame timer while the web or a native visualizer wants it.
     private func applyViz() {
         vizTimer?.invalidate()
         vizTimer = nil
-        vizEnabled = vizWeb || vizNative != nil
+        let native = vizNative != nil || vizWave != nil
+        let was = vizEnabled
+        vizEnabled = vizWeb || native
+        vizRingA.wanted = vizEnabled
+        vizRingB.wanted = vizEnabled
+        if vizEnabled != was {
+            diag("visualizer \(vizEnabled ? "on (\(vizNative != nil ? "paint" : vizWave != nil ? "bass wave" : "web"))" : "off")")
+        }
         guard vizEnabled else { return }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.vizUsedKey)
         // A tap stays on its item until the item is replaced; new items get one only while enabled.
         for deck in [deckA, deckB] {
             if let item = deck.currentItem, item.status == .readyToPlay { attachViz(item, on: deck) }
         }
-        let t = Timer(timeInterval: 1 / (vizNative != nil ? 60 : vizFps), repeats: true) { [weak self] _ in self?.emitVizFrame() }
+        let t = Timer(timeInterval: 1 / (native ? 60 : vizFps), repeats: true) { [weak self] _ in self?.emitVizFrame() }
         RunLoop.main.add(t, forMode: .common)
         vizTimer = t
     }
 
     private func attachViz(_ item: AVPlayerItem, on deck: AVPlayer) {
         guard item.audioMix == nil else { return }
-        guard let mix = VizTap.audioMix(for: item, ring: deck === deckA ? vizRingA : vizRingB) else {
+        // AirPlay plays on the receiver: there is no sound to hand out here.
+        let onAirPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+        guard !onAirPlay || vizEnabled else { return }
+        let ring = deck === deckA ? vizRingA : vizRingB
+        guard let mix = VizTap.audioMix(for: item, ring: ring) else {
             diag("visualizer: no audio track to tap")
             return
         }
+        let at = CMTimeGetSeconds(item.currentTime())
+        let sounding = deck.timeControlStatus == .playing && at > 0.3
+        let clock = item.timebase
+        let t0 = CACurrentMediaTime(), m0 = clock.map { CMTimeGetSeconds(CMTimebaseGetTime($0)) } ?? 0
         item.audioMix = mix
+        guard sounding, let clock else { return }
+        // Mid-song: note how much the song's clock slipped and how long the tap took to get
+        // sound, so a click someone hears can be told from the log.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak item, weak deck] in
+            guard let self, let item, let deck, deck.currentItem === item, deck.timeControlStatus == .playing else { return }
+            let slip = (CACurrentMediaTime() - t0) - (CMTimeGetSeconds(CMTimebaseGetTime(clock)) - m0)
+            let first = ring.firstSound.map { Int(($0 - t0) * 1000) }
+            self.diag(String(format: "visualizer: joined the song at %.1fs, clock slipped %.0f ms, first sound after %@", at, slip * 1000,
+                             first.map { "\($0) ms" } ?? "nothing yet"))
+        }
     }
 
     private func emitVizFrame() {
         // hasListeners: a reloaded page has no listener until its visualizer opens again.
         let toWeb = vizWeb && hasListeners("audioFrame")
-        guard vizEnabled, toWeb || vizNative != nil,
+        guard vizEnabled, toWeb || vizNative != nil || vizWave != nil,
               UIApplication.shared.applicationState == .active else { return }
         // Paused: the native screen still gets silence, so its shapes settle.
-        guard wantsToPlay else { vizNative?([], 0); return }
+        guard wantsToPlay else { vizNative?([], 0); vizWave?.feed([], 0); return }
         let session = AVAudioSession.sharedInstance()
         let delay = session.outputLatency + session.ioBufferDuration + vizOffsetSec
         for i in 0..<vizWindow.count { vizWindow[i] = 0 }
@@ -1600,6 +1786,7 @@ public class NativeAudioPlugin: CAPPlugin {
             }
         }
         vizNative?(sampleRate > 0 ? vizWindow : [], sampleRate)
+        vizWave?.feed(sampleRate > 0 ? vizWindow : [], sampleRate)
         guard sampleRate > 0, toWeb else { return }
         vizFramesSent += 1
         notifyListeners("audioFrame", data: ["sr": sampleRate, "pcm": VizTap.encode(vizWindow)])
@@ -1680,7 +1867,7 @@ public class NativeAudioPlugin: CAPPlugin {
     private func rememberArtwork(_ t: Track?) {
         guard let t, let url = t.artworkUrl else { return }
         artworkUrlById[t.id] = url
-        if artworkUrlById.count > 400 {
+        if artworkUrlById.count > 800 {
             var keep = Set(upcoming.map(\.id) + behind.map(\.id))
             if let id = currentSongId { keep.insert(id) }
             keep.insert(t.id)
@@ -1758,13 +1945,27 @@ public class NativeAudioPlugin: CAPPlugin {
                 }
             }
             self.checkAutoAdvance()
+            self.checkMuted()
             self.refreshCache()
             self.notifyListeners("positionChange", data: self.stateDict())
             self.emitStateIfChanged(force: false)
         }
     }
 
+    /// A song is silent only until it is where it starts. Should that never be reported, it is
+    /// heard after 3 seconds all the same.
+    private func checkMuted() {
+        guard activeDeck.isMuted, activeDeck.timeControlStatus == .playing else { mutedTicks = 0; return }
+        mutedTicks += 1
+        guard mutedTicks >= 3 else { return }
+        mutedTicks = 0
+        activeDeck.isMuted = false
+        if let item = activeDeck.currentItem { pendingSeek.removeValue(forKey: ObjectIdentifier(item)) }
+        diag("start position not confirmed after 3s, sound back on")
+    }
+
     private func currentPosition() -> Double {
+        if let item = activeDeck.currentItem, let at = pendingSeek[ObjectIdentifier(item)] { return at } // on its way there
         let s = activeDeck.currentItem?.currentTime().seconds ?? 0
         return s.isFinite ? max(0, s) : 0
     }
@@ -1874,18 +2075,26 @@ extension NativeAudioPlugin: OfflinePlayer {
         inactiveDeck.replaceCurrentItem(with: nil)
         behind = Array(tracks[..<index].reversed())
         upcoming = Array(tracks[(index + 1)...])
+        moreAhead = 0
+        undoLabel = nil // edits to the list before this one
+        redoLabel = nil
+        queueGeneration += 1
         shuffleOn = false
         unshuffledOrder = []
         skipsNatively = true
         tracks.forEach { rememberArtwork($0) }
         wantsToPlay = true
+        changedAt = Date()
+        playingSince = changedAt
         isInterrupted = false
         activateSession("offline play")
         cut(to: tracks[index])
         startPositionTimer()
         refreshCookies { [weak self] in self?.refreshCache() }
-        // The web app follows native's queue (its player bar, AI DJ, scrobbles).
-        if hasListeners("queueReplaced") {
+        // The web app follows native's queue (its player bar, AI DJ, scrobbles). When its page
+        // isn't there yet (a song tapped as the app opens) it asks for the list once it is.
+        webList = hasListeners("queueReplaced") ? .told : .missed
+        if webList == .told {
             notifyListeners("queueReplaced", data: [
                 "index": index,
                 "songs": songs.map { s -> [String: Any] in
@@ -1897,7 +2106,7 @@ extension NativeAudioPlugin: OfflinePlayer {
                 },
             ])
         }
-        diag("native play: \(tracks[index].id) (\(tracks.count) songs queued\(hasListeners("queueReplaced") ? ", web app follows" : ""))")
+        diag("native play: \(tracks[index].id) (\(tracks.count) songs queued\(webList == .told ? "" : ", web app not loaded yet"))")
     }
 
     func isStored(_ songId: String) -> Bool { trackCache.has(songId) }
@@ -1910,6 +2119,19 @@ extension NativeAudioPlugin: OfflinePlayer {
         let art = s.art ?? (origin.flatMap { o in s.albumId.map { coverURL(origin: o, albumId: $0) } })
         return Track(id: s.id, url: url, title: s.title, artist: s.artist, album: s.album,
                      durationSec: s.durationSec, liked: s.liked, artworkUrl: art, source: s.source)
+    }
+
+    /// A queued song as the web app takes it, with where it came from.
+    private static func trackDict(_ t: Track) -> [String: Any] {
+        var o: [String: Any] = ["id": t.id, "title": t.title, "artist": t.artist]
+        if let a = t.album { o["album"] = a }
+        if let d = t.durationSec { o["durationSec"] = d }
+        if let s = t.source { o["source"] = s }
+        // The cover's address has the album's id in it.
+        if let u = t.artworkUrl, let id = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value {
+            o["albumId"] = id
+        }
+        return o
     }
 
     private static func songDict(_ s: NativeSong) -> [String: Any] {
@@ -1973,7 +2195,7 @@ extension NativeAudioPlugin: OfflinePlayer {
             do {
                 let data = try await apiPost("api/ai-dj/recommendations", body)
                 let songs = Radio.songs(data).filter { s in !exclude.contains(s.id) }
-                await MainActor.run { self.insertDrip(songs.prefix(1).map(NativeSong.init)) }
+                await MainActor.run { if self.stillFollows(cur.id) { self.insertDrip(songs.prefix(1).map(NativeSong.init)) } }
             } catch {
                 diag("ai dj: drip failed: \(error.localizedDescription)")
             }
@@ -1985,12 +2207,22 @@ extension NativeAudioPlugin: OfflinePlayer {
         hasListeners("trackChanged") && UIApplication.shared.applicationState == .active
     }
 
+    /// AI DJ picks were asked for after song `id`: use them only while the AI DJ is on and
+    /// that song is still the one playing or just behind (not a new list, not cleared).
+    private func stillFollows(_ id: String) -> Bool {
+        let ok = keepPlaying && (currentSongId == id || behind.prefix(5).contains { $0.id == id })
+            && !(clearedAt.map { Date().timeIntervalSince($0) < 30 } ?? false)
+        if !ok { diag("ai dj: picks for \(id) dropped, the queue changed meanwhile") }
+        return ok
+    }
+
     private func insertDrip(_ songs: [NativeSong]) {
         guard keepPlaying else { return diag("ai dj: switched off, drip dropped") }
         guard let t = songs.compactMap(track(for:)).first.map({ (x: Track) -> Track in var y = x; y.source = "drip"; return y }),
               !upcoming.contains(where: { $0.id == t.id }) else { return diag("ai dj: drip found nothing") }
         let at = Radio.dripIndex(sources: upcoming.map(\.source))
         upcoming.insert(t, at: at)
+        changedAt = Date()
         playedSinceDrip = 0
         rememberArtwork(t)
         aiPicked.insert(t.id)
@@ -2031,7 +2263,7 @@ extension NativeAudioPlugin: OfflinePlayer {
             do {
                 let data = try await apiPost("api/ai-dj/recommendations", body)
                 let songs = Radio.songs(data).filter { s in !exclude.contains(s.id) }
-                await MainActor.run { self.appendAIDJ(songs.map(NativeSong.init)) }
+                await MainActor.run { if self.stillFollows(cur.id) { self.appendAIDJ(songs.map(NativeSong.init)) } }
             } catch {
                 diag("ai dj: \(error.localizedDescription)")
             }
@@ -2041,12 +2273,14 @@ extension NativeAudioPlugin: OfflinePlayer {
     private func appendAIDJ(_ songs: [NativeSong]) {
         let t = songs.compactMap(track(for:)).map { var x = $0; x.source = "ai"; return x }
         guard !t.isEmpty else { return diag("ai dj: no songs") }
+        let after = upcoming.last?.id ?? currentSongId ?? ""
         upcoming.append(contentsOf: t)
+        changedAt = Date()
         t.forEach { rememberArtwork($0); aiPicked.insert($0.id) }
         diag("ai dj: added \(t.count) (\(upcoming.count) ahead): \(t.map(\.id).joined(separator: ","))")
         // The web app keeps them as AI DJ picks, not songs you queued.
         if hasListeners("queueCommand") {
-            notifyListeners("queueCommand", data: ["op": "ai", "songs": songs.map(Self.songDict)])
+            notifyListeners("queueCommand", data: ["op": "ai", "after": after, "songs": songs.map(Self.songDict)])
         }
         refreshCache()
     }
@@ -2141,17 +2375,40 @@ extension NativeAudioPlugin: OfflinePlayer {
     /// Start a radio from a song, album, artist or playlist: the server picks the list.
     func startRadio(kind: String, id: String) async throws -> Int {
         let key = ["song": "songId", "album": "albumId", "artist": "artistId", "playlist": "playlistId"][kind] ?? "songId"
+        let asked = await MainActor.run { self.queueGeneration }
         let data = try await apiPost("api/radio/seeded", ["seed": ["kind": kind, key: id], "variety": radioVariety])
         let songs = Radio.songs(data)
         guard !songs.isEmpty else { return 0 }
-        await MainActor.run {
+        return await MainActor.run {
+            guard asked == self.queueGeneration else {
+                self.diag("radio: \(kind) \(id) dropped, something else was started meanwhile")
+                return -1
+            }
             self.diag("radio: \(kind) \(id) → \(songs.count) songs")
             self.nativePlay(songs.map { var n = NativeSong($0); n.source = "radio"; return n }, from: 0)
+            return songs.count
         }
-        return songs.count
     }
 
     // MARK: Queue edits (Play next, Add to queue, Up next)
+
+    // LATER: a live jukebox on the local network (asked for 2026-12-21). Other people on the same
+    // Wi-Fi who have the app see live what this phone plays and what's next, and add songs to it.
+    // Only if the owner allows it, with two switches that start off: "Others can see what's
+    // playing" and "Others can add songs". How it would fit in:
+    //  - Finding it: while the first switch is on, this phone announces itself with Bonjour
+    //    (NWListener, `_aidj._tcp`) and other phones look for it (NWBrowser). That needs
+    //    NSLocalNetworkUsageDescription and NSBonjourServices in Info.plist (mobile/build-ios.sh).
+    //    Announce a name and a one-time code only: everyone on the Wi-Fi can read it.
+    //  - Seeing it: the playback socket reaches one account's own devices
+    //    (src/lib/services/playback-websocket.ts). Guests need a room of their own there, opened
+    //    with the code: song, position and Up next as title, artist and cover. Never stream
+    //    addresses, likes, history or the queue edits below.
+    //  - Adding to it: the server checks the switch and a limit per guest, then the song comes in
+    //    here as `.addToQueue` with a new source `guest` and who added it, so Up next shows it
+    //    and the owner can remove or undo it like their own.
+    //  - Switched off, or the music taken to another device: the room closes, the code is dead.
+    // The DJ screen's shared HUD (#406) and song requests (#407) want the same room and rules.
 
     /// Applied here at once (and alone when there's no web app); the web app gets the same
     /// edit as `queueCommand` so its store, and the AI DJ, know what you queued. Its next
@@ -2159,6 +2416,10 @@ extension NativeAudioPlugin: OfflinePlayer {
     func editQueue(_ edit: QueueEdit) {
         let web = hasListeners("queueCommand")
         switch edit {
+        case .undo, .redo:
+            // The web app keeps the history; its next setQueue brings the songs back.
+            if web { notifyListeners("queueCommand", data: ["op": edit.isUndo ? "undo" : "redo"]) }
+            return
         case .playNext(let songs):
             let t = songs.compactMap(track(for:)).map { var x = $0; x.source = "next"; return x }
             upcoming.insert(contentsOf: t, at: 0)
@@ -2181,6 +2442,7 @@ extension NativeAudioPlugin: OfflinePlayer {
             upcoming.insert(t, at: to)
             if web { notifyListeners("queueCommand", data: ["op": "move", "songId": t.id, "from": from, "to": to]) }
         case .clear:
+            queueGeneration += 1
             upcoming.removeAll()
             if web { notifyListeners("queueCommand", data: ["op": "clear"]) }
             diag("queue: cleared")
@@ -2197,9 +2459,50 @@ extension NativeAudioPlugin: OfflinePlayer {
                 _ = skipNext()
             }
         }
+        changedAt = Date()
         refreshCache()
         // Clear means stop after this song: no AI DJ songs straight back in.
-        if case .clear = edit { lastRefillAsk = Date() } else { refillIfNeeded() }
+        if case .clear = edit { lastRefillAsk = Date(); clearedAt = Date() } else { refillIfNeeded() }
+    }
+
+    /// More like the song playing, added to Up next by the web app (it knows what you've heard
+    /// and how many to add). It says what came of it with `notice`. False when it isn't there.
+    func moreLikeThis() -> Bool {
+        guard hasListeners("queueCommand"), currentSongId != nil else { return false }
+        diag("more like this: \(currentSongId ?? "-")")
+        notifyListeners("queueCommand", data: ["op": "more"])
+        return true
+    }
+
+    /// The whole queue, the song playing first, each song once. Native may hold only the next
+    /// 200, so the web app is asked for the rest; without an answer, what native has.
+    func fullQueue() async -> [LibrarySong] {
+        await withCheckedContinuation { (c: CheckedContinuation<[LibrarySong], Never>) in
+            DispatchQueue.main.async {
+                let mine = Self.eachOnce(([self.currentTrack].compactMap { $0 } + self.upcoming).map {
+                    LibrarySong(id: $0.id, title: $0.title, artist: $0.artist, album: $0.album, durationSec: $0.durationSec)
+                })
+                guard self.moreAhead > 0, self.hasListeners("queueCommand") else { return c.resume(returning: mine) }
+                self.queueReply?([]) // an earlier one still waiting gets what native has
+                var answered = false
+                let answer: ([LibrarySong]) -> Void = { songs in
+                    guard !answered else { return }
+                    answered = true
+                    self.queueReply = nil
+                    let all = Self.eachOnce(songs)
+                    self.diag("whole queue: \(all.count) songs from the web app, \(mine.count) here")
+                    c.resume(returning: all.count > mine.count ? all : mine)
+                }
+                self.queueReply = answer
+                self.notifyListeners("queueCommand", data: ["op": "list"])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { answer([]) }
+            }
+        }
+    }
+
+    private static func eachOnce(_ songs: [LibrarySong]) -> [LibrarySong] {
+        var seen = Set<String>()
+        return songs.filter { seen.insert($0.id).inserted }
     }
 
     /// The server the app was opened from, e.g. https://aidj.example.com/
@@ -2314,9 +2617,12 @@ extension NativeAudioPlugin: OfflinePlayer {
         }
     }
 
+    /// Play/Pause on a native screen. The web app hears it like a lock-screen press: a store
+    /// left on "paused" would stop the music at the next song.
     func offlineToggle() {
-        if wantsToPlay { return userPause("offline pause") }
+        if wantsToPlay { emitRemote("pause"); return userPause("offline pause") }
         if takeOver() { return }
+        if !hasCuedSong { emitRemote("play") }
         userPlay("offline play")
     }
 
@@ -2358,6 +2664,9 @@ extension NativeAudioPlugin: OfflinePlayer {
             n.image = artworkCache.object(forKey: id as NSString)
         }
         n.playing = wantsToPlay
+        n.upNextTotal = upcoming.isEmpty ? 0 : upcoming.count + moreAhead
+        n.undo = undoLabel
+        n.redo = redoLabel
         n.shuffle = shuffleOn
         n.repeatMode = repeatMode
         n.sleep = sleepTimer

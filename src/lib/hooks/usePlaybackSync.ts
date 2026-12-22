@@ -37,6 +37,8 @@ const HEARTBEAT_INTERVAL_MS = 30000;
 let applyingRemoteState = false;
 // Module-level WS reference for sending messages from outside the hook
 let _wsRef: WebSocket | null = null;
+/** The last change couldn't be sent, the socket was down: the other devices haven't heard it. */
+let unsent = false;
 
 /** How long the playback socket may go without hearing anything (it acks a heartbeat every 30 s). */
 const SYNC_STALE_MS = 75_000;
@@ -274,7 +276,8 @@ function startTransferredPlayback(opts: {
  * Broadcast state update to other devices via WebSocket
  */
 function broadcastStateViaWS(ws: WebSocket | null, extra?: Record<string, unknown>): void {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) { unsent = true; return; }
+  unsent = false;
 
   const state = useAudioStore.getState();
   const deviceInfo = getDeviceInfo();
@@ -298,6 +301,27 @@ function broadcastStateViaWS(ws: WebSocket | null, extra?: Record<string, unknow
       playStateUpdatedAt: state.playStateUpdatedAt,
     },
   }));
+}
+
+/**
+ * The store catches up with the iOS app's own player (`apply`): that was playing before this
+ * page was there, or a native screen started something. Tells the server and the other
+ * devices, with the time stamps `apply` sets: they say when the music started, so if another
+ * device plays too, the newer play wins. `ask`: one may be, have it say so.
+ */
+export function announcePlayback(apply: () => void, opts: { ask?: boolean } = {}): void {
+  const outer = applyingRemoteState;
+  applyingRemoteState = true; // it has its stamps: not a change to stamp again
+  try {
+    apply();
+  } finally {
+    applyingRemoteState = outer;
+  }
+  broadcastStateViaWS(_wsRef);
+  void pushStateToServer();
+  if (opts.ask && _wsRef?.readyState === WebSocket.OPEN) {
+    _wsRef.send(JSON.stringify({ type: 'sync_request', deviceId: getDeviceInfo().deviceId, pageId: pageId() }));
+  }
 }
 
 /**
@@ -572,7 +596,8 @@ export function usePlaybackSync(): void {
 
   // Track previous state values to detect actual changes
   const prevStateRef = useRef<{
-    playlistLength: number;
+    /** By reference: every edit makes a new list, also a new order or another list as long. */
+    playlist: unknown;
     currentSongIndex: number;
     isPlaying: boolean;
     volume: number;
@@ -633,6 +658,9 @@ export function usePlaybackSync(): void {
           // which copy of the app this socket belongs to, for the server log only (#446)
           pageId: pageId(),
         }));
+        // Music started before this socket was there, or while it was down: tell the others,
+        // one of them may be playing too.
+        if (unsent && useAudioStore.getState().isPlaying && !isReleasedCopy()) broadcastStateViaWS(ws);
         // Also fetch from DB in case no other device is online to respond
         fetchAndReconcileState();
         // A (re)connect can span an out-of-band star change we missed while
@@ -660,7 +688,7 @@ export function usePlaybackSync(): void {
     // doesn't look like a change and stamp a fresh timestamp that blocks server state
     const initialState = useAudioStore.getState();
     prevStateRef.current = {
-      playlistLength: initialState.playlist.length,
+      playlist: initialState.playlist,
       currentSongIndex: initialState.currentSongIndex,
       isPlaying: initialState.isPlaying,
       volume: initialState.volume,
@@ -673,7 +701,7 @@ export function usePlaybackSync(): void {
       // so we don't detect a phantom change on the next real update.
       if (applyingRemoteState) {
         prevStateRef.current = {
-          playlistLength: state.playlist.length,
+          playlist: state.playlist,
           currentSongIndex: state.currentSongIndex,
           isPlaying: state.isPlaying,
           volume: state.volume,
@@ -684,14 +712,14 @@ export function usePlaybackSync(): void {
 
       const prev = prevStateRef.current;
       if (!prev) return; // Not yet initialized
-      const queueChanged = prev.playlistLength !== state.playlist.length
+      const queueChanged = prev.playlist !== state.playlist
         || prev.currentSongIndex !== state.currentSongIndex
         || prev.isShuffled !== state.isShuffled;
       const playStateChanged = prev.isPlaying !== state.isPlaying;
       const volumeChanged = prev.volume !== state.volume;
 
       prevStateRef.current = {
-        playlistLength: state.playlist.length,
+        playlist: state.playlist,
         currentSongIndex: state.currentSongIndex,
         isPlaying: state.isPlaying,
         volume: state.volume,
@@ -709,7 +737,7 @@ export function usePlaybackSync(): void {
 
       // Detect if the current song index changed (skip/next/prev) — these
       // should broadcast immediately so the remote active player switches
-      // tracks without waiting for the 2s debounce. Playlist length and
+      // tracks without waiting for the 2s debounce. Queue edits and
       // shuffle changes are less time-sensitive and can stay debounced.
       const songIndexChanged = prev.currentSongIndex !== state.currentSongIndex;
 
@@ -719,7 +747,7 @@ export function usePlaybackSync(): void {
         broadcastStateViaWS(wsRef.current);
         pushStateToServer();
       } else if (queueChanged || volumeChanged) {
-        // Playlist length, shuffle, and volume changes use debounced sync
+        // Queue edits, shuffle, and volume changes use debounced sync
         // to avoid flooding the server with rapid updates.
         debouncedSync.trigger();
       }

@@ -260,4 +260,11 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(Radio.dripIndex(sources: ["next"]), 1)
         XCTAssertEqual(Radio.dripIndex(sources: []), 0)
     }
+
+    func testTempoTag() throws {
+        let one = { (bpm: String) in Data(#"{"subsonic-response":{"status":"ok","song":{"id":"a","title":"A"\#(bpm)}}}"#.utf8) }
+        XCTAssertEqual(try Subsonic.oneSong(one(#","bpm":128"#))?.bpm, 128)
+        XCTAssertNil(try Subsonic.oneSong(one(#","bpm":0"#))?.bpm) // Navidrome sends 0 for no tag
+        XCTAssertNil(try Subsonic.oneSong(one(""))?.bpm)
+    }
 }

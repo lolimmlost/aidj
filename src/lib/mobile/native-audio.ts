@@ -76,9 +76,14 @@ export interface NativeQueueCommand {
    * `shuffle`: turn shuffle `on` / off; with `original`, native already played the
    * list shuffled and only says from which order. `repeat`: set `mode`.
    * `aidj`: the AI DJ switch was flipped on a native screen (`on`); the app saves it.
+   * `ai`: native's AI DJ topped up with `songs`, after song `after` (the last one it held).
    * `drip`: native's AI DJ dripped `songs` in right after song `after` (a locked phone).
+   * `undo` / `redo`: the last edit to the songs ahead. `more`: More like this for the
+   * song playing (the result comes back through `notice`).
+   * `list`: native wants the whole queue (it holds only the next ones): answer with `queueSongs`.
    */
-  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'drip' | 'shuffle' | 'repeat' | 'aidj';
+  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'drip' | 'shuffle' | 'repeat' | 'aidj'
+    | 'undo' | 'redo' | 'more' | 'list';
   after?: string;
   on?: boolean;
   original?: string[];
@@ -88,6 +93,36 @@ export interface NativeQueueCommand {
   position?: number;
   from?: number;
   to?: number;
+}
+
+/** A lock-screen, headset or native-screen press for the web app. */
+export interface NativeRemoteCommand {
+  /** 'takeover': Play here on a native screen while another device plays: take playback over. */
+  command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover';
+  positionSec?: number;
+  /** On play: native has nothing loaded (it only showed the store's song): load it. */
+  cued?: boolean;
+}
+
+/** The list native has, for a page that has just loaded (`getState` with `withQueue`). */
+export interface NativeList {
+  /** Some of the songs before the current one, that one, and what's next. */
+  songs: Array<NativeSongRef & { source?: NativeTrackSource }>;
+  /** Where the current one is. */
+  index: number;
+  /** Songs the store had after these: native gets only the next ones of a long queue. */
+  moreAhead?: number;
+  /** Playing, or going on by itself after a phone call. */
+  playing: boolean;
+  repeat?: 'off' | 'all' | 'one';
+  /** Native shuffled it: the song ids in their own order. */
+  original?: string[];
+  /** Started on a native screen, and no page has followed it yet, so the server doesn't have it. */
+  unknown?: boolean;
+  /** When the list, the song or play/pause last changed on the phone (ms). */
+  changedAt?: number;
+  /** When the music last started (ms). */
+  playingSince?: number;
 }
 
 export interface NativePlaybackState {
@@ -120,9 +155,12 @@ export interface NativeAudioPlugin {
   /** Configure AVAudioSession category=.playback so audio survives lock/background. */
   prepare(options?: NativePrepareOptions): Promise<void>;
 
-  /** Load + begin playing a track on the primary player. */
-  /** `alreadyPlaying`: native had started this song itself while JS was suspended. */
-  play(track: NativeTrack): Promise<{ alreadyPlaying?: boolean } | void>;
+  /**
+   * Load + begin playing a track on the primary player, from `atSec` (0 when left out).
+   * `startedAt`: it starts there, silent until then (app builds before rev45 ignore `atSec`).
+   * `alreadyPlaying`: native had started this song itself while JS was suspended.
+   */
+  play(track: NativeTrack & { atSec?: number }): Promise<{ alreadyPlaying?: boolean; startedAt?: number } | void>;
 
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -144,6 +182,11 @@ export interface NativeAudioPlugin {
    */
   setQueue(options: {
     tracks: NativeTrack[];
+    /** Songs in the queue after `tracks` (native gets only the next ones), for its count. */
+    moreAhead?: number;
+    /** What undo / redo in Up next would do ("removing “Title”"); null when there's nothing. */
+    undo?: string | null;
+    redo?: string | null;
     /** The songs before the current one, nearest first: where a native Back goes. */
     previous?: NativeTrack[];
     currentSongId: string | null;
@@ -177,8 +220,17 @@ export interface NativeAudioPlugin {
     remoteSkips?: 'native' | 'js';
   }): Promise<void>;
 
-  /** Includes the lock-screen likes not acked yet (a reloaded page applies them). */
-  getState(): Promise<NativePlaybackState & { pendingLikes?: NativeRemoteLike[] }>;
+  /**
+   * Includes the lock-screen likes not acked yet (a reloaded page applies them).
+   * `withQueue`: also the list native has, when it has a song loaded.
+   */
+  getState(options?: { withQueue?: boolean }): Promise<NativePlaybackState & { pendingLikes?: NativeRemoteLike[]; queue?: NativeList }>;
+
+  /** A short message on the native screens (what came of something asked for there). */
+  notice(options: { text: string }): Promise<void>;
+
+  /** The whole queue, the song playing first: the answer to queueCommand `list`. */
+  queueSongs(options: { songs: NativeSongRef[] }): Promise<void>;
 
   /** Tell native whether a song is starred (the playing one, or when its star changes). */
   setNowPlayingLiked(options: { songId: string; liked: boolean }): Promise<void>;
@@ -235,12 +287,7 @@ export interface NativeAudioPlugin {
   ): Promise<PluginListenerHandle>;
 
   /** Lock-screen / headset command → store reacts (Media Session equivalent). */
-  addListener(
-    eventName: 'remoteCommand',
-    /** 'takeover': Play here on a native screen while another device plays: take playback over. */
-    /** `cued` on play: native has nothing loaded (it only showed the store's song): load it. */
-    cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover'; positionSec?: number; cued?: boolean }) => void,
-  ): Promise<PluginListenerHandle>;
+  addListener(eventName: 'remoteCommand', cb: (c: NativeRemoteCommand) => void): Promise<PluginListenerHandle>;
 
   /** Like / Unlike on the lock screen or in Control Center (#617). Ack it once applied. */
   addListener(
@@ -306,6 +353,8 @@ const webShim: NativeAudioPlugin = {
   async setQueue() {},
   async setNowPlayingLiked() {},
   async ackRemoteLikes() {},
+  async notice() {},
+  async queueSongs() {},
   async openDJ() {},
   async setVisualizer() {},
   async openOffline() {},
