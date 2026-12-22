@@ -401,7 +401,7 @@ struct NowPlayingSheet: View {
 
     @State private var editingQueue = false
 
-    /// Tap a song to play it now, swipe left to remove, Edit to drag into a new order.
+    /// Tap a song to play it now, swipe to remove, Edit to drag into a new order.
     private var upNext: some View {
         VStack(spacing: 0) {
             HStack {
