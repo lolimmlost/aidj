@@ -627,8 +627,8 @@ public final class Outbox {
             }
         }
 
-        /// `cookie`: of the account signed in, the same one for the whole round.
-        public func urlRequest(origin: URL, cookie: String?) -> URLRequest {
+        /// Not signed yet: the credential of the account signed in does that, the same one for the whole round.
+        public func urlRequest(origin: URL) -> URLRequest {
             var c = URLComponents(url: origin.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
             if !query.isEmpty { c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) } }
             var r = URLRequest(url: c.url!, timeoutInterval: 20)
@@ -637,8 +637,7 @@ public final class Outbox {
                 r.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 r.httpBody = try? JSONSerialization.data(withJSONObject: body)
             }
-            r.httpShouldHandleCookies = false // this cookie and no other: it says whose it is
-            if let cookie { r.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            r.httpShouldHandleCookies = false // the page's cookie can be somebody else's by now
             return r
         }
     }
@@ -688,7 +687,7 @@ public final class Outbox {
     /// Kinds (routes) that wait for the next round, and those the server took one of in this one.
     private var resting: Set<String> = [], took: Set<String> = []
     private var stopped = false
-    /// Who this round sends as. Its cookie was read when it began: it ends when somebody else signs in.
+    /// Who this round sends as. Its requests are signed as that one: it ends when somebody else signs in.
     private var sendingAs: String?
 
     /// Start a round. Everything waiting is tried once in it, except `leaving`: the likes the web

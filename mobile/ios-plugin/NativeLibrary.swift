@@ -4,7 +4,7 @@ import UIKit
 /**
  * N2-lite: the native Library tab. Liked songs, playlists, recently added
  * albums, artists, and search, read through the app's Subsonic proxy with the
- * web view's sign-in cookie. Tapping a song plays the list natively from it
+ * app's sign-in. Tapping a song plays the list natively from it
  * (native owns that queue; the web app follows, see NativeAudioPlugin.nativePlay).
  *
  * Plain stock SwiftUI on purpose: function first.
@@ -37,20 +37,34 @@ final class LibraryModel: ObservableObject {
     }
 
     func loadIfNeeded() {
-        guard !loadedOnce else { return }
+        guard !loading, !loadedOnce || error != nil else { return }
         Task { await load() }
+    }
+
+    /// Goes up when somebody else signs in: what was asked for the last one isn't shown any more.
+    private var person = 0
+
+    /// Somebody else signed in: nothing of the last one's library stays.
+    func forget() {
+        person += 1
+        searchTask?.cancel()
+        (query, searching, error, loading, loadedOnce) = ("", false, nil, false, false)
+        (liked, playlists, editable, recent, recentPlays, results) = ([], [], [], [], [], SearchResults())
+        likeOverrides = [:]
     }
 
     func load() async {
         guard let p = player else { return }
+        let whose = person
         loading = true
         error = nil
-        defer { loading = false }
+        defer { if whose == person { loading = false } }
         do {
             async let l = p.libraryGet("getStarred2", [:])
             async let pl = p.libraryGet("getPlaylists", [:])
             async let r = p.libraryGet("getAlbumList2", ["type": "newest", "size": "30"])
             let (ld, pld, rd) = try await (l, pl, r)
+            guard whose == person else { return }
             let fresh = try Subsonic.starredSongs(ld)
             likeOverrides = likeOverrides.filter { Date().timeIntervalSince($0.value.at) < Self.overrideKeep }
             // Recent unlikes the server may not have yet stay out of the list.
@@ -61,9 +75,9 @@ final class LibraryModel: ObservableObject {
             loadedOnce = true
             await loadEditable()
             // History is AIDJ's own (not Navidrome): a failure here doesn't hide the rest.
-            if let h = try? await historyPage(before: nil, limit: 20) { recentPlays = h.entries }
+            if let h = try? await historyPage(before: nil, limit: 20), whose == person { recentPlays = h.entries }
         } catch {
-            self.error = "Couldn't load your library: \(error.localizedDescription)"
+            if whose == person { self.error = "Couldn't load your library: \(error.localizedDescription)" }
         }
     }
 
@@ -158,8 +172,9 @@ final class LibraryModel: ObservableObject {
     }
 
     func loadEditable() async {
+        let whose = person
         guard let p = player, let data = try? await p.apiGet("api/playlists", [:]),
-              let list = try? AIDJPlaylists.list(data) else { return }
+              let list = try? AIDJPlaylists.list(data), whose == person else { return }
         editable = list
     }
 
@@ -298,7 +313,11 @@ struct LibraryView: View {
 
     @ViewBuilder private var librarySections: some View {
         if let e = model.error {
-            Section { Text(e).foregroundColor(.secondary); Button("Try again") { Task { await model.load() } } }
+            Section {
+                Text(e).foregroundColor(.secondary)
+                if let p = NativeAudioPlugin.shared, let session = p.signIn, session.credential == nil { Button("Sign in") { p.showSignIn() } }
+                Button("Try again") { Task { await model.load() } }
+            }
         }
         Section("Liked songs") {
             if model.liked.isEmpty && !model.loading { Text("No liked songs yet.").foregroundColor(.secondary) }

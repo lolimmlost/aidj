@@ -13,7 +13,7 @@ import WebKit
  *   decks → main mixer, equal-power crossfader
  *
  * Tracks come from a Navidrome playlist (or Liked songs) through the app's own
- * API with the web view's session cookies; each song is downloaded whole to
+ * API with the app's sign-in; each song is downloaded whole to
  * Caches before it loads (AVAudioFile needs a local file). Beat grids from
  * /api/dj/grids (the Lab's analysis) give BPM, downbeats, drop and mix-out
  * cues, beat-snapped hot cues, bar-aligned starts and bar-long mixes.
@@ -25,10 +25,11 @@ import WebKit
 
 @available(iOS 15.0, *)
 extension AIDJClient {
-    /// Take the signed-in session from the web view's cookie store.
+    /// Take the app's sign-in, or until it has one the web view's cookies.
     @MainActor
-    func loadCookies(from webView: WKWebView?) async {
-        guard let store = webView?.configuration.websiteDataStore.httpCookieStore else { return }
+    func loadSignIn(from webView: WKWebView?) async {
+        credential = NativeAudioPlugin.shared?.signIn?.credential
+        guard credential == nil, let store = webView?.configuration.websiteDataStore.httpCookieStore else { return }
         let host = origin.host ?? ""
         let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
             store.getAllCookies { cont.resume(returning: $0) }
@@ -321,7 +322,7 @@ final class DJModel: ObservableObject {
     }
 
     func start() async {
-        await server.loadCookies(from: webView)
+        await server.loadSignIn(from: webView)
         do {
             playlists = [AIDJPlaylist.liked] + (try await server.playlists())
         } catch {
