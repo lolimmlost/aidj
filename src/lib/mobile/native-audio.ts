@@ -305,10 +305,10 @@ export interface NativeAudioPlugin {
     }) => void,
   ): Promise<PluginListenerHandle>;
 
-  /** Track finished and the native queue was empty (end of the queue). */
+  /** Track finished and the native queue was empty (end of the queue). `at`: when (ms). Builds up to rev49 don't say. */
   addListener(
     eventName: 'trackEnded',
-    cb: (s: { songId: string; counted?: boolean }) => void,
+    cb: (s: { songId: string; counted?: boolean; at?: number }) => void,
   ): Promise<PluginListenerHandle>;
 
   /** The server has this many more plays, just made or kept since there was no signal. */

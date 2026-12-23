@@ -46,6 +46,7 @@ vi.mock('../../utils/websocket', () => ({
 }));
 
 import { useAudioStore } from '@/lib/stores/audio';
+import { usePreferencesStore } from '@/lib/stores/preferences';
 import { getDeviceId } from '@/lib/utils/device';
 import { registerHandoffSeekApplier, resetHandoffState } from '@/lib/services/playback-handoff';
 import { handleIncomingMessage, usePlaybackSync } from '../usePlaybackSync';
@@ -741,6 +742,77 @@ describe('the same song paused on the phone and playing on a computer', () => {
     act(() => st().setIsPlaying(true));
     await settled();
     expect(plays()).toMatchObject([{ id: 'n2', atSec: 120 }]);
+    page.unmount();
+  });
+});
+
+describe('a list that ran out on the locked phone', () => {
+  const tick = (positionSec: number) => emit('positionChange', { songId: 'n1', isPlaying: true, positionSec, durationSec: 200, playerState: 'playing', countsPlays: true });
+  /** A list of one song with the AI DJ on, and the phone locked before it had found anything. */
+  async function lockedOnTheLastSong() {
+    phone.state = { songId: 'n1', isPlaying: true, positionSec: 2, queue: { songs: [ref('n1')], index: 0, moreAhead: 0, playing: true, repeat: 'off', unknown: true, changedAt: ms('16:26:18'), playingSince: ms('16:26:18') } };
+    const others = fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (!String(url).startsWith('/api/ai-dj/recommendations')) return others(url, init);
+      const inQueue = new Set<string>(JSON.parse(String(init?.body)).excludeSongIds);
+      return { ok: true, json: async () => ({ recommendations: Array.from({ length: 30 }, (_, i) => `x${i + 1}`).filter((x) => !inQueue.has(x)).slice(0, 3).map(sync) }) };
+    }));
+    const page = openPage();
+    await signIn(page);
+    tick(3);
+    const p = usePreferencesStore.getState().preferences;
+    usePreferencesStore.setState({ preferences: { ...p, recommendationSettings: { ...p.recommendationSettings, aiEnabled: true, aiDJEnabled: true, aiDJQueueThreshold: 2, aiDJBatchSize: 3 } } });
+    useAudioStore.setState({ playlist: useAudioStore.getState().playlist.slice(0, 1), aiDJEnabled: true, aiDJError: null, aiDJLastQueueTime: 0, aiDJIsLoading: false });
+    phone.calls.length = 0;
+    return page;
+  }
+
+  it('with the page awake it goes on with the AI DJ\'s songs', async () => {
+    const page = await lockedOnTheLastSong();
+    emit('trackEnded', { songId: 'n1', counted: true });
+    await vi.waitFor(() => expect(names()).toContain('play'));
+    expect(ids().slice(0, 4)).toEqual(['n1', 'x1', 'x2', 'x3']);
+    page.unmount();
+  });
+
+  it('does not start to play when you open the app an hour later', async () => {
+    const page = await lockedOnTheLastSong();
+    vi.setSystemTime(ms('17:30:00'));
+    // All of it arrives at once, as the page wakes up.
+    tick(199);
+    emit('trackEnded', { songId: 'n1', counted: true });
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+    expect(names().filter((n) => n === 'play' || n === 'resume')).toEqual([]);
+    expect(useAudioStore.getState().isPlaying).toBe(false);
+    expect(ids().slice(0, 4)).toEqual(['n1', 'x1', 'x2', 'x3']); // it does see to what comes after it
+    expect(new Set(ids()).size).toBe(ids().length);
+    page.unmount();
+  });
+
+  it('nor when the app says when it ended, or that is the first thing the page hears', async () => {
+    let page = await lockedOnTheLastSong();
+    emit('trackEnded', { songId: 'n1', counted: true, at: Date.now() - 60_000 });
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+    expect(names().filter((n) => n === 'play' || n === 'resume')).toEqual([]);
+    page.unmount();
+    page = await lockedOnTheLastSong();
+    vi.setSystemTime(ms('17:30:00'));
+    emit('trackEnded', { songId: 'n1', counted: true });
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+    expect(names().filter((n) => n === 'play' || n === 'resume')).toEqual([]);
+    page.unmount();
+  });
+
+  it('is followed to the songs the phone went on with by itself', async () => {
+    const page = await lockedOnTheLastSong();
+    vi.setSystemTime(ms('16:40:00'));
+    tick(199);
+    emit('queueCommand', { op: 'ai', after: 'n1', songs: [ref('y1'), ref('y2')] });
+    emit('trackChanged', { songId: 'y1', previousSongId: 'n1', previousPositionSec: 200, previousDurationSec: 200, reason: 'ended', counted: true, nativeDrips: true });
+    await act(async () => { await new Promise((r) => setTimeout(r, 400)); });
+    const s = useAudioStore.getState();
+    expect([s.playlist[s.currentSongIndex].id, s.isPlaying, ids().slice(0, 3)]).toEqual(['y1', true, ['n1', 'y1', 'y2']]);
+    expect(names().filter((n) => n === 'play' || n === 'pause' || n === 'resume')).toEqual([]);
     page.unmount();
   });
 });

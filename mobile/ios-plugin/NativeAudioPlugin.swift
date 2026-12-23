@@ -133,7 +133,9 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Interruptions shorter than this, in the foreground with no other audio, resume anyway.
     private let briefInterruptionSec: TimeInterval = 3
     /// The active item played to its end and nothing replaced it yet.
-    private var reachedEnd = false
+    private var reachedEnd = false { didSet { if !reachedEnd { over = nil } } }
+    /// Since when, until it's known what comes now. `counted`: its play is taken care of.
+    private var over: (at: Date, counted: Bool)?
     private var pausedAt: Date?
     private var retriesLeft = 3
     private var isRecovering = false
@@ -242,6 +244,12 @@ public class NativeAudioPlugin: CAPPlugin {
     private var lastDripAsk: Date?
     /// When native last asked the AI DJ for songs (keep playing).
     var lastRefillAsk: Date?
+    /// It hasn't answered yet.
+    private var refilling = false
+    /// Next was pressed on this song, the last one: on with the AI DJ's songs once they are there.
+    private var nextAfter: (id: String, at: Date)?
+    /// Seconds the page hasn't been in front.
+    private var asleepFor = 0
     /// Lock-screen Next/Back are handled natively (JS sends "js" when a speaker or another device plays).
     private var skipsNatively = false
     /// Back later than this restarts the song (keep in step with src/lib/player/previous.ts).
@@ -842,13 +850,7 @@ public class NativeAudioPlugin: CAPPlugin {
     private func askWebToPlay(_ command: [String: Any], why: String) {
         webPlayFallback?.cancel()
         activateSession(why)
-        var task = UIBackgroundTaskIdentifier.invalid
-        let endTask = {
-            guard task != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(task)
-            task = .invalid
-        }
-        task = UIApplication.shared.beginBackgroundTask(withName: "aidj-play") { endTask() }
+        let done = stayAwake("aidj-play")
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.diag("\(why): the web app didn't answer, playing \(self.currentSongId ?? "-") here")
@@ -859,8 +861,20 @@ public class NativeAudioPlugin: CAPPlugin {
         notifyListeners("remoteCommand", data: command)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             if !work.isCancelled { work.perform() }
-            endTask()
+            done()
         }
+    }
+
+    /// Without music iOS stops a locked phone's app within seconds: not before what this returns is called.
+    private func stayAwake(_ name: String) -> () -> Void {
+        var task = UIBackgroundTaskIdentifier.invalid
+        let done = {
+            guard task != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        task = UIApplication.shared.beginBackgroundTask(withName: name) { done() }
+        return done
     }
 
     private func userPause(_ why: String) {
@@ -966,21 +980,31 @@ public class NativeAudioPlugin: CAPPlugin {
             self.retryWork?.cancel()
             if self.handleEndNatively(songId: songId) { return }
             let dur = self.currentDuration() ?? self.currentMeta.durationSec ?? 0
-            let counted = self.songOver(songId ?? "", position: dur, duration: dur, reason: "ended")
             self.reachedEnd = true
-            if !self.hasListeners("trackEnded") {
-                // No web app to say what's next: that was it, so don't keep showing "playing".
-                self.wantsToPlay = false
-                self.pausedAt = Date()
-                self.refreshNowPlaying()
-            }
-            self.notifyListeners("trackEnded", data: ["songId": songId ?? "", "counted": counted])
+            self.over = (Date(), self.songOver(songId ?? "", position: dur, duration: dur, reason: "ended"))
+            // The page sleeps: the AI DJ's answer goes on, or that was it.
+            self.refillIfNeeded(atOnce: true)
+            if !self.refilling { self.listEnded() }
             self.emitStateIfChanged(force: true)
         }
         itemStatusKVO[key]?.invalidate()
         itemStatusKVO[key] = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             DispatchQueue.main.async { self?.onItemStatus(item, deck: deck) }
         }
+    }
+
+    /// The last song is over, and nothing comes from here: the page may know what's next.
+    private func listEnded() {
+        guard let over else { return }
+        self.over = nil
+        if !hasListeners("trackEnded") {
+            // No web app to say so: that was it, so don't keep showing "playing".
+            wantsToPlay = false
+            pausedAt = Date()
+            refreshNowPlaying()
+        }
+        // `at`: a sleeping page hears of it when it wakes, and must not start music then.
+        notifyListeners("trackEnded", data: ["songId": currentSongId ?? "", "counted": over.counted, "at": over.at.timeIntervalSince1970 * 1000])
     }
 
     private func onItemStatus(_ item: AVPlayerItem, deck: AVPlayer) {
@@ -1290,8 +1314,9 @@ public class NativeAudioPlugin: CAPPlugin {
 
     /// Cut to the next queued track on the active deck. Automatic moves only
     /// happen while playing; a user skip also moves while paused (and stays paused).
+    /// `counted`: what became of the play that ends here, when it was over before.
     private func advanceToQueued(reason: String, from songId: String?, position: Double, duration: Double,
-                                 userSkip: Bool = false) -> Bool {
+                                 userSkip: Bool = false, counted: Bool? = nil) -> Bool {
         guard wantsToPlay || userSkip else { return false }
         var wrapped = false
         // Nothing ahead, or nothing ahead that can play.
@@ -1318,7 +1343,7 @@ public class NativeAudioPlugin: CAPPlugin {
         // The lap's last song is already at its end: not behind the first one too.
         if !wrapped { pushBehind(currentTrack) }
         cut(to: next)
-        emitTrackChanged(to: next.id, from: songId ?? "", position: position, duration: duration, reason: reason)
+        emitTrackChanged(to: next.id, from: songId ?? "", position: position, duration: duration, reason: reason, counted: counted)
         return true
     }
 
@@ -1359,6 +1384,16 @@ public class NativeAudioPlugin: CAPPlugin {
         let pos = currentPosition()
         let dur = currentDuration() ?? currentMeta.durationSec ?? 0
         return advanceToQueued(reason: "skip", from: currentSongId, position: pos, duration: dur, userSkip: true)
+    }
+
+    /// Next, and native has nothing to go to. The page knows what comes. While it sleeps the AI DJ is
+    /// asked from here, and the music goes on with its first song (refilled).
+    private func nextWithNothingAhead() {
+        guard skipsNatively, wantsToPlay, let id = currentSongId else { return emitRemote("next") }
+        refillIfNeeded(atOnce: true)
+        guard refilling else { return emitRemote("next") }
+        diag("next on the last song: waiting for the AI DJ")
+        nextAfter = (id, Date())
     }
 
     /// Lock-screen Back: restart the song past its first seconds, else go back a song.
@@ -1458,8 +1493,8 @@ public class NativeAudioPlugin: CAPPlugin {
         return " [http=\(e.errorStatusCode) \(e.errorDomain) \(e.errorComment ?? "") host=\(host)]"
     }
 
-    private func emitTrackChanged(to: String, from: String, position: Double, duration: Double, reason: String) {
-        let counted = songOver(from, position: position, duration: duration, reason: reason)
+    private func emitTrackChanged(to: String, from: String, position: Double, duration: Double, reason: String, counted: Bool? = nil) {
+        let counted = counted ?? songOver(from, position: position, duration: duration, reason: reason)
         changedAt = Date()
         // A song played on (not Back, not an error): counts toward the AI DJ's drip.
         if reason != "previous", reason != "error", reason != "repeat" { playedSinceDrip += 1 }
@@ -1662,7 +1697,7 @@ public class NativeAudioPlugin: CAPPlugin {
         c.nextTrackCommand.addTarget { [weak self] _ in
             if let self, self.djRemote("next") { return .success }
             guard let self else { return .commandFailed }
-            if !(self.skipsNatively && self.skipNext()) { self.emitRemote("next") }
+            if !(self.skipsNatively && self.skipNext()) { self.nextWithNothingAhead() }
             return .success
         }
         c.previousTrackCommand.isEnabled = true
@@ -2122,6 +2157,10 @@ public class NativeAudioPlugin: CAPPlugin {
             }
             self.notePlaying()
             self.checkAutoAdvance()
+            // A short list, and the phone was locked before the page had seen to more: nothing else asks
+            // before the next song, and there is none. (The page asks as it goes: its answer may still come.)
+            self.asleepFor = self.webAppActive ? 0 : self.asleepFor + 1
+            if self.asleepFor >= 10, self.wantsToPlay, self.lastRefillAsk.map({ Date().timeIntervalSince($0) > 60 }) ?? true { self.refillIfNeeded() }
             self.checkMuted()
             self.refreshCache()
             self.notifyListeners("positionChange", data: self.stateDict())
@@ -2205,8 +2244,9 @@ public class NativeAudioPlugin: CAPPlugin {
         notifyListeners("audioStateChange", data: s)
     }
 
+    /// `at`: a sleeping page hears of it only when it wakes, and Next would skip another song then.
     private func emitRemote(_ command: String) {
-        notifyListeners("remoteCommand", data: ["command": command])
+        notifyListeners("remoteCommand", data: ["command": command, "at": Date().timeIntervalSince1970 * 1000])
     }
 
     private func diag(_ message: String) {
@@ -2425,16 +2465,18 @@ extension NativeAudioPlugin: OfflinePlayer {
 
     /// The web app tops up its own queue while it runs; native does it when there's no
     /// web app, or it's paused in the background (a locked phone) and the queue is
-    /// about to run out.
-    func refillIfNeeded() {
+    /// about to run out. `atOnce`: nothing is left, and somebody pressed Next.
+    func refillIfNeeded(atOnce: Bool = false) {
+        guard !refilling else { return }
         let webCanRefill = webAppActive
         // Repeat plays the list again instead.
         guard Radio.shouldRefill(enabled: keepPlaying && repeatMode == "off", upcoming: upcoming.count, at: refillAt,
                                  online: networkKind != .offline,
                                  webCanRefill: webCanRefill,
-                                 lastAskedAgo: lastRefillAsk.map { Date().timeIntervalSince($0) }),
+                                 lastAskedAgo: atOnce ? nil : lastRefillAsk.map { Date().timeIntervalSince($0) }),
               let cur = currentTrack else { return }
         lastRefillAsk = Date()
+        refilling = true
         let exclude = Array(Set([cur.id] + upcoming.map(\.id) + behind.prefix(50).map(\.id)))
         let body: [String: Any] = [
             "currentSong": ["id": cur.id, "name": cur.title, "title": cur.title, "artist": cur.artist,
@@ -2449,15 +2491,35 @@ extension NativeAudioPlugin: OfflinePlayer {
         ]
         diag("ai dj: asking for \(refillBatch) songs after \(cur.id) (\(upcoming.count) left, tops up at \(refillAt))")
         let asked = queueGeneration
-        Task {
+        let done = stayAwake("aidj-refill")
+        Task { @MainActor in
+            defer { done() }
             do {
                 let data = try await apiPost("api/ai-dj/recommendations", body)
                 let songs = Radio.songs(data).filter { s in !exclude.contains(s.id) }
-                await MainActor.run { if self.stillFollows(cur.id, asked: asked) { self.appendAIDJ(songs.map(NativeSong.init)) } }
+                if stillFollows(cur.id, asked: asked) { appendAIDJ(songs.map(NativeSong.init)) }
             } catch {
                 diag("ai dj: \(error.localizedDescription)")
             }
+            refilled(after: cur.id)
         }
+    }
+
+    /// The AI DJ has answered. The last song was left with Next, or has ended meanwhile: on with what came.
+    private func refilled(after asked: String) {
+        refilling = false
+        let next = nextAfter?.id == currentSongId ? nextAfter : nil
+        guard wantsToPlay, let id = currentSongId, let since = over?.at ?? next?.at else { return nextAfter = nil }
+        if upcoming.isEmpty, id != asked { // that was for the song before it
+            refillIfNeeded(atOnce: true)
+            if refilling { return }
+        }
+        nextAfter = nil
+        // After a minute (iOS had stopped the app) nobody expects music any more.
+        guard Date().timeIntervalSince(since) < 60 else { return listEnded() }
+        let end = currentDuration() ?? currentMeta.durationSec ?? 0
+        let went = reachedEnd ? advanceToQueued(reason: "ended", from: id, position: end, duration: end, counted: over?.counted ?? countsPlays) : skipNext()
+        if !went { listEnded() }
     }
 
     private func appendAIDJ(_ songs: [NativeSong]) {
@@ -2835,7 +2897,10 @@ extension NativeAudioPlugin: OfflinePlayer {
         hasListeners("remoteCommand") && !wantsToPlay && (activeDeck.currentItem == nil || remoteDevice != nil)
     }
 
-    func offlineNext() { if playOnTakes(.next) { return }; if webSkips { emitRemote("next") } else { _ = skipNext() } }
+    func offlineNext() {
+        if playOnTakes(.next) { return }
+        if webSkips { emitRemote("next") } else if !skipNext() { nextWithNothingAhead() }
+    }
 
     func offlinePrevious() { if playOnTakes(.back) { return }; if webSkips { emitRemote("previous") } else { _ = skipBack() } }
 
