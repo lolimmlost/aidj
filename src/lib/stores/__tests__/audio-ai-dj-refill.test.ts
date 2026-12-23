@@ -121,6 +121,16 @@ describe('the last song', () => {
     expect(S().isPlaying).toBe(false);
   });
 
+  it('the answer comes much later, to a phone that was locked meanwhile: no music starts by itself', async () => {
+    for (const next of [true, false]) {
+      useAudioStore.setState({ playlist: [song('rumination')], currentSongIndex: 0, isPlaying: true, aiDJLastQueueTime: 0 });
+      S().nextSong(next); await pass(500);
+      vi.setSystemTime(Date.now() + 3_600_000);
+      await pass(1100);
+      expect([playing(), S().isPlaying, ids().length]).toEqual(['rumination', next, 4]); // after Next it was still playing
+    }
+  });
+
   it('something else is started before the answer: that is not skipped, not even the same song again', async () => {
     S().nextSong(true); await pass(500);
     S().playSong('rumination', [song('rumination')]);

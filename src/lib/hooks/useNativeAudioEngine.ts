@@ -947,7 +947,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
 
     /** When this page last woke up while music played: what was pressed meanwhile is heard now. */
     let wokeAt = 0;
-    const heardLate = (c: NativeRemoteCommand) => (c.at != null ? Date.now() - c.at > 5000 : Date.now() - wokeAt < 2000);
+    const heardLate = (e: { at?: number }) => (e.at != null ? Date.now() - e.at > 5000 : Date.now() - wokeAt < 2000);
 
     /** A lock-screen, headset or native-screen press the store has to act on. */
     const onRemote = (c: NativeRemoteCommand) => {
@@ -1211,6 +1211,12 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         if (!o.hasScrobbledRef.current) {
           o.hasScrobbledRef.current = true;
           if (!e.counted) recordPlay(song.id, snap.currentTime, snap.duration);
+        }
+        // It ended on the locked phone, an hour ago perhaps: opening the app must not start the music.
+        const slept = lastTickAtRef.current > 0 && Date.now() - lastTickAtRef.current > JS_SUSPENDED_GAP_MS;
+        if (goesOnWithAIDJ(s) && (slept || heardLate(e))) {
+          useAudioStore.setState({ currentSongIndex: 0, isPlaying: false });
+          return topUpAIDJ();
         }
         s.nextSong();
       }),

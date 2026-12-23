@@ -136,8 +136,8 @@ interface AudioState {
   aiDJArtistFatigueCooldowns: Map<string, number>;
   // Flag to prevent auto-refresh during user actions
   aiDJUserActionInProgress: boolean;
-  /** The last song, left with Next or `ended`, while the AI DJ looks for what comes after it. `start`: startSeq then. */
-  aiDJNext: { songId: string; start: number; ended: boolean } | null;
+  /** The last song, left with Next or `ended` at `at`, while the AI DJ looks for what comes after it. `start`: startSeq then. */
+  aiDJNext: { songId: string; start: number; ended: boolean; at: number } | null;
   // Drip-feed recommendation model: add 1 rec every N songs played
   songsPlayedSinceLastRec: number;
   // Crossfade settings
@@ -630,7 +630,7 @@ export const useAudioStore = create<AudioState>()(
         } else if (goesOnWithAIDJ(state)) {
           // This one plays on until then, or has just ended. The end of monitorQueueForAIDJ goes on.
           if (userSkip && !state.aiDJNext) toast.info('The AI DJ is picking the next song…');
-          set({ aiDJNext: { songId: currentSong.id, start: state.startSeq, ended: !userSkip } });
+          set({ aiDJNext: { songId: currentSong.id, start: state.startSeq, ended: !userSkip, at: Date.now() } });
           void get().monitorQueueForAIDJ();
           return;
         } else {
@@ -1454,8 +1454,10 @@ export const useAudioStore = create<AudioState>()(
           set({ aiDJNext: null });
           const s = get();
           if (s.startSeq === left.start && s.playlist[s.currentSongIndex]?.id === left.songId) {
-            if (s.currentSongIndex + 1 < s.playlist.length) s.nextSong(!left.ended);
-            else if (left.ended) set({ currentSongIndex: 0, isPlaying: false }); // it found nothing: stop at the end
+            // A phone that was locked meanwhile gets the answer when it wakes: too late to start music.
+            const soon = Date.now() - left.at < 60_000;
+            if (soon && s.currentSongIndex + 1 < s.playlist.length) s.nextSong(!left.ended);
+            else if (left.ended) set({ currentSongIndex: 0, isPlaying: false }); // nothing found: stop at the end
           }
         }
       }
