@@ -23,6 +23,7 @@ const native = vi.hoisted(() => {
       ackRemoteLikes: rec('ackRemoteLikes'),
       notice: rec('notice'),
       queueSongs: rec('queueSongs'),
+      songSkipped: vi.fn((_o: { songId: string }) => Promise.resolve({ counted: true })),
       getState: vi.fn(() => Promise.resolve({})),
       addListener: (event: string, cb: Cb) => {
         (listeners[event] ??= []).push(cb);
@@ -127,9 +128,10 @@ const navidrome = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/services/navidrome', () => navidrome);
 
+import { useSpeakerOutput } from '@/lib/stores/speaker-output';
 import {
   useNativeAudioEngine, upcomingForNative, previousForNative, watchWebAudio, toNativeTrack, songsFromNative, applyQueueCommand, trackSource,
-  withNativeQueue, oneLap, NATIVE_AI_DJ_MIN_AHEAD, NATIVE_PREVIOUS_LENGTH, SERVER_QUEUE_WAIT_MS,
+  withNativeQueue, oneLap, nativeRecordsSkip, NATIVE_AI_DJ_MIN_AHEAD, NATIVE_PREVIOUS_LENGTH, SERVER_QUEUE_WAIT_MS,
 } from '../useNativeAudioEngine';
 
 const song = (id: string, duration = 200) => ({ id, url: `/api/navidrome/stream/${id}`, title: `T${id}`, artist: 'A', duration });
@@ -307,6 +309,81 @@ describe('useNativeAudioEngine', () => {
     tick('a', 102);
     expect(navidrome.scrobbleAtThreshold).toHaveBeenCalledTimes(1);
     expect(opts.scrobbleThresholdReachedRef.current).toBe(true);
+  });
+
+  // Native keeps every play and sends it, also when this page is asleep, killed or without signal.
+  describe('an app that counts the plays itself', () => {
+    const over = (extra: Record<string, unknown> = {}) => ({
+      songId: 'b', previousSongId: 'a', previousPositionSec: 191, previousDurationSec: 200, reason: 'crossfade', counted: true, ...extra,
+    });
+    const expectNothingRecorded = (opts: Record<string, unknown>) => {
+      expect(navidrome.scrobbleSong).not.toHaveBeenCalled();
+      expect(navidrome.scrobbleAtThreshold).not.toHaveBeenCalled();
+      expect(opts.recordListeningHistory).not.toHaveBeenCalled();
+    };
+
+    it('hears that this page leaves them to it', async () => {
+      setup();
+      await flush();
+      expect(native.calls.find((c) => c.name === 'prepare')?.arg).toEqual({ nativePlays: true });
+    });
+
+    it.each(['crossfade', 'ended', 'skip', 'sleep', 'previous', 'repeat', 'error'])('is followed (%s) without recording the play again', async (reason) => {
+      const { opts } = setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      act(() => native.emit('positionChange', { songId: 'a', positionSec: 191, durationSec: 200, isPlaying: true, playerState: 'playing', countsPlays: true }));
+      act(() => native.emit('trackChanged', over({ reason, songId: reason === 'repeat' ? 'a' : reason === 'previous' ? 'c' : 'b' })));
+      expect(store.get().currentSongIndex).toBe(reason === 'repeat' ? 0 : reason === 'previous' ? 2 : 1);
+      expectNothingRecorded(opts);
+    });
+
+    it('keeps the last song of the queue too', async () => {
+      store.set({ currentSongIndex: 2 });
+      const { opts } = setup();
+      await flush();
+      act(() => store.set({ isPlaying: true }));
+      act(() => native.emit('trackEnded', { songId: 'c', counted: true }));
+      expect(store.get().nextSong).toHaveBeenCalledTimes(1);
+      expectNothingRecorded(opts);
+    });
+
+    it('also counts the songs that ended while this page was loading', async () => {
+      store.reset({ playlist: [], currentSongIndex: -1 });
+      native.plugin.getState.mockImplementation(() => Promise.resolve({ songId: 'b', isPlaying: true, positionSec: 3, playerState: 'playing' }));
+      const { opts } = setup();
+      await flush();
+      act(() => native.emit('trackChanged', over()));
+      act(() => store.set({ playlist: [song('a'), song('b')], currentSongIndex: 1, queueUpdatedAt: '2026-12-22T10:00:00.000Z' } as never));
+      await flush();
+      expect(store.get().isPlaying).toBe(true); // it follows native now
+      expectNothingRecorded(opts);
+    });
+
+    it('says when plays are saved, and what shows them is read again', async () => {
+      const recordPlayForProfileTrigger = vi.fn();
+      store.set({ recordPlayForProfileTrigger } as never);
+      const { opts } = setup();
+      await flush();
+      act(() => native.emit('playsSaved', { count: 3 }));
+      const keys = opts.queryClient.invalidateQueries.mock.calls.map((c: [{ queryKey: string[] }]) => c[0].queryKey[0]);
+      expect(keys).toEqual(['most-played-songs', 'top-artists', 'listening-history']);
+      expect(recordPlayForProfileTrigger).toHaveBeenCalledTimes(3);
+    });
+
+    it('hears of Next pressed in the page; when it does not count that song, the page does', async () => {
+      expect(await nativeRecordsSkip('a')).toBe(true);
+      expect(native.plugin.songSkipped).toHaveBeenCalledWith({ songId: 'a' });
+      native.plugin.songSkipped.mockResolvedValueOnce({ counted: false });
+      expect(await nativeRecordsSkip('a')).toBe(false);
+      native.plugin.songSkipped.mockRejectedValueOnce(new Error('"NativeAudio.songSkipped()" is not implemented on ios'));
+      expect(await nativeRecordsSkip('a')).toBe(false);
+    });
+
+    it('gets the genre for the listening history', () => {
+      expect(toNativeTrack({ ...song('a'), genre: 'Jazz' } as never).genre).toBe('Jazz');
+      expect(toNativeTrack(song('a') as never).genre).toBeUndefined();
+    });
   });
 
   it('pushes the upcoming songs, crossfade length and repeat mode to native', async () => {
@@ -1083,6 +1160,18 @@ describe('useNativeAudioEngine', () => {
     const plays = native.calls.filter((c) => c.name === 'play').map((c) => (c.arg as { id: string }).id);
     expect(plays).toEqual(['c']);
     expect(native.calls.filter((c) => c.name === 'seek').map((c) => c.arg)).toEqual([{ positionSec: 61 }]);
+  });
+
+  it('a speaker picked on a native screen: the page is its remote, also while it is still loading', async () => {
+    store.reset({ playlist: [], currentSongIndex: -1 });
+    native.plugin.getState.mockImplementation(() => Promise.resolve({ songId: 'b', isPlaying: true, positionSec: 3, playerState: 'playing' }));
+    setup();
+    await flush();
+    act(() => native.emit('remoteCommand', { command: 'speaker', speaker: { id: 'k', name: 'Kitchen' } }));
+    expect(useSpeakerOutput.getState().active).toEqual({ id: 'k', name: 'Kitchen' });
+    expect(native.calls.map((c) => c.name)).not.toContain('play');
+    act(() => native.emit('remoteCommand', { command: 'speaker' }));
+    expect(useSpeakerOutput.getState().active).toBeNull();
   });
 
   describe('queue edits from native screens', () => {

@@ -188,15 +188,6 @@ export function takeOverAt(heard: HeardDevice | null | undefined, song: PlayedSo
   return positionSec;
 }
 
-/**
- * When music started here, as the other devices compare it: now, or just after the play it takes
- * over from when that device's clock runs ahead. Theirs would still look newer otherwise, and win.
- */
-export function playStampAfter(heard: HeardDevice | null | undefined, now = Date.now()): string {
-  const theirs = heard?.playStateUpdatedAt ? Date.parse(heard.playStateUpdatedAt) : NaN;
-  return new Date(theirs >= now ? theirs + 1 : now).toISOString();
-}
-
 // --- Deck seek bridge -------------------------------------------------------
 // The sync hook knows the position; PlayerBar owns the decks. PlayerBar
 // registers an applier that seeks the active deck when it already has the

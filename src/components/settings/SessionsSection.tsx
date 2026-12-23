@@ -16,7 +16,7 @@ interface SessionRow {
 export function describeDevice(ua: string | null | undefined): { name: string; kind: 'phone' | 'tablet' | 'desktop' } {
   const s = ua ?? '';
   const os = /iPhone/.test(s) ? 'iPhone' : /iPad/.test(s) ? 'iPad' : /Android/.test(s) ? 'Android' : /Mac OS X|Macintosh/.test(s) ? 'Mac' : /Windows/.test(s) ? 'Windows' : /Linux|X11/.test(s) ? 'Linux' : 'Unknown device';
-  const browser = /Edg\//.test(s) ? 'Edge' : /OPR\/|Opera|OPT\//.test(s) ? 'Opera' : /Firefox\/|FxiOS/.test(s) ? 'Firefox' : /CriOS|Chrome\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : 'Browser';
+  const browser = /^AIDJ\//.test(s) ? 'AIDJ app' : /Edg\//.test(s) ? 'Edge' : /OPR\/|Opera|OPT\//.test(s) ? 'Opera' : /Firefox\/|FxiOS/.test(s) ? 'Firefox' : /CriOS|Chrome\//.test(s) ? 'Chrome' : /Safari\//.test(s) ? 'Safari' : 'Browser';
   const kind = os === 'iPhone' || (os === 'Android' && /Mobile/.test(s)) ? 'phone' : os === 'iPad' || os === 'Android' ? 'tablet' : 'desktop';
   return { name: `${browser} · ${os}`, kind };
 }

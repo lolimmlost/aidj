@@ -14,6 +14,7 @@ import { useAudioStore } from '../stores/audio';
 import { createReconnectingWebSocket, type ReconnectingWebSocket } from '../utils/websocket';
 import authClient from '../auth/auth-client';
 import { getDeviceInfo } from '../utils/device';
+import { noteServerTime, serverIso, serverTime, stampAfter } from '../utils/server-clock';
 import { labLog, pageId } from '../dj-lab/log';
 import { isReleasedCopy, releaseReplacedCopy } from '../services/replaced-copy';
 import { toSyncSong } from '../types/sync';
@@ -22,7 +23,6 @@ import {
   markTransferStarted,
   noteSourceHandoff,
   parseHandoff,
-  playStampAfter,
   requestHandoffSeek,
   resolveTransferPosition,
   takeRecentHandoff,
@@ -165,7 +165,7 @@ function positionStamp(state: ReturnType<typeof useAudioStore.getState>, now: st
 async function pushStateToServer(): Promise<void> {
   const state = useAudioStore.getState();
   const deviceInfo = getDeviceInfo();
-  const now = new Date().toISOString();
+  const now = serverIso();
   const positionUpdatedAt = positionStamp(state, now);
 
   placeSavedAt = Date.now();
@@ -203,7 +203,7 @@ async function savePlace(): Promise<void> {
   const state = useAudioStore.getState();
   const songId = state.playlist[state.currentSongIndex]?.id;
   if (!songId) return;
-  const positionUpdatedAt = new Date().toISOString();
+  const positionUpdatedAt = serverIso();
   placeSavedAt = Date.now();
   placeSavedOf = songId;
   useAudioStore.setState({ positionUpdatedAt });
@@ -256,7 +256,7 @@ function pushStateViaBeacon(): void {
   if (state.playlist.length === 0) return;
 
   const deviceInfo = getDeviceInfo();
-  const now = new Date().toISOString();
+  const now = serverIso();
 
   const body = JSON.stringify({
     queue: state.playlist.map(toSyncSong),
@@ -278,6 +278,20 @@ function pushStateViaBeacon(): void {
 }
 
 /**
+ * The server says nobody plays, since `closedAt`: a connection of ours closed (another network, or the
+ * page slept) and it took us off. We do play: say so, as of just after that. With our older play the
+ * server would refuse it until we pause; as of now it would win from a device that started meanwhile.
+ */
+function sayStillPlaying(closedAt: string | null | undefined): void {
+  const { isPlaying, playStateUpdatedAt } = useAudioStore.getState();
+  if (!isPlaying || isReleasedCopy()) return;
+  const at = Date.parse(closedAt ?? '');
+  if (at >= Date.parse(playStateUpdatedAt || '1970')) useAudioStore.setState({ playStateUpdatedAt: new Date(at + 1).toISOString() });
+  broadcastStateViaWS(_wsRef);
+  void pushStateToServer();
+}
+
+/**
  * Fetch server state and reconcile with local state
  */
 async function fetchAndReconcileState(): Promise<PlaybackStateResponse | null> {
@@ -296,11 +310,27 @@ async function fetchAndReconcileState(): Promise<PlaybackStateResponse | null> {
       store.applyServerState(server);
       applyingRemoteState = false;
     }
+    if (!server.isPlaying && !server.activeDevice?.id) sayStillPlaying(server.playStateUpdatedAt);
     return server;
   } catch (err) {
     console.warn('[PlaybackSync] Failed to fetch state:', err);
     return null;
   }
+}
+
+/**
+ * Say that this device is here, for the device picker. The answer has the server's time: asked every
+ * time, because a computer can put its clock right while the page is open.
+ */
+async function registerDevice(): Promise<void> {
+  const askedAt = Date.now();
+  const res = await fetch('/api/playback/devices', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify(getDeviceInfo()),
+  });
+  noteServerTime((await res.json())?.device?.lastSeenAt, askedAt);
 }
 
 /** This device's song and position right now, for a transfer handoff (#584). */
@@ -335,7 +365,7 @@ function startTransferredPlayback(opts: {
       serverPositionMs: serverOnSong && opts.server ? opts.server.currentPositionMs : Math.round((s.currentTime ?? 0) * 1000),
       serverPositionUpdatedAt: serverOnSong ? opts.server?.positionUpdatedAt : null,
       sourceWasPlaying: serverOnSong && opts.sourceWasPlaying,
-      now,
+      now: serverTime(),
     });
     const positionSec = position.positionMs / 1000;
     console.log(`[PlaybackSync] Transfer to this device — starting at ${positionSec.toFixed(1)}s (${position.source})`);
@@ -374,7 +404,7 @@ function broadcastStateViaWS(ws: WebSocket | null, extra?: Record<string, unknow
       deviceId: deviceInfo.deviceId,
       deviceName: deviceInfo.deviceName,
       queueUpdatedAt: state.queueUpdatedAt,
-      positionUpdatedAt: positionStamp(state, new Date().toISOString()),
+      positionUpdatedAt: positionStamp(state, serverIso()),
       playStateUpdatedAt: state.playStateUpdatedAt,
     },
   }));
@@ -492,6 +522,17 @@ export function handleIncomingMessage(
           break;
         }
 
+        if (remoteDeviceId === null && !remoteIsPlaying && store.isPlaying) {
+          sayStillPlaying(payload.playStateUpdatedAt as string | undefined);
+          break;
+        }
+
+        // Of the others, the one that started last has the music. A third device that is paused, or has
+        // just stopped for that one, doesn't hide it.
+        const holder = store.remoteDevice;
+        const hasIt = remoteDeviceId === null || !holder?.isPlaying || holder.deviceId === remoteDeviceId
+          || (remoteIsPlaying && ((payload.playStateUpdatedAt as string) ?? '') >= (holder.playStateUpdatedAt ?? ''));
+
         // The device we took playback from, sending its exact position as it
         // paused (#584). If we already started on an estimate, fix the deck.
         const handoffMsg = payload.handoff as { targetDeviceId?: unknown } | undefined;
@@ -508,7 +549,7 @@ export function handleIncomingMessage(
 
         // Update the remote device indicator (green bubble)
         const heardAt = Date.now(); // its position is from now, whatever stamp comes with it
-        if (store.setRemoteDevice) {
+        if (store.setRemoteDevice && hasIt) {
           store.setRemoteDevice({
             deviceId: (payload.deviceId as string) ?? null,
             deviceName: (payload.deviceName as string) ?? null,
@@ -540,10 +581,11 @@ export function handleIncomingMessage(
               type: null,
             },
             queueUpdatedAt: (payload.queueUpdatedAt as string) ?? '',
-            positionUpdatedAt: (payload.positionUpdatedAt as string) ?? '',
+            positionUpdatedAt: hasIt ? (payload.positionUpdatedAt as string) ?? '' : '',
             playStateUpdatedAt: (payload.playStateUpdatedAt as string) ?? '',
             updatedAt: new Date().toISOString(),
           }, heardAt);
+          if (!hasIt) store.setRemoteDevice(holder); // it set the one that spoke
         }
       } finally {
         applyingRemoteState = false;
@@ -582,7 +624,9 @@ export function handleIncomingMessage(
           break;
         case 'seek':
           if (typeof payload.value === 'number') {
-            store.setCurrentTime(payload.value);
+            store.setCurrentTime(payload.value); // a jump: it is saved, and the others hear of it
+            const song = store.playlist[store.currentSongIndex];
+            if (song) requestHandoffSeek({ songId: song.id, positionSec: payload.value }); // the player too
           }
           break;
         case 'volume':
@@ -626,7 +670,7 @@ export function handleIncomingMessage(
         if (handoff) {
           useAudioStore.setState({
             currentTime: handoff.positionMs / 1000,
-            positionUpdatedAt: new Date().toISOString(),
+            positionUpdatedAt: serverIso(),
           });
         }
         store.markUserPause();
@@ -734,12 +778,7 @@ export function usePlaybackSync(): void {
     };
 
     // 1. Register device
-    fetch('/api/playback/devices', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(deviceInfo),
-    }).catch(err => console.warn('[PlaybackSync] Device registration failed:', err));
+    registerDevice().catch(err => console.warn('[PlaybackSync] Device registration failed:', err));
 
     // 2. Connect WebSocket
     const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/playback`;
@@ -831,12 +870,12 @@ export function usePlaybackSync(): void {
       }
 
       // Stamp per-field timestamps on change
-      const now = new Date().toISOString();
       const tsUpdate: Record<string, string> = {};
-      if (queueChanged) tsUpdate.queueUpdatedAt = now;
-      if (playStateChanged) tsUpdate.playStateUpdatedAt = state.isPlaying ? playStampAfter(state.remoteDevice) : now;
+      if (queueChanged) tsUpdate.queueUpdatedAt = stampAfter(state.queueUpdatedAt);
+      // Play takes over from the device we follow; pause only ends our own play.
+      if (playStateChanged) tsUpdate.playStateUpdatedAt = stampAfter(state.playStateUpdatedAt, state.isPlaying ? state.remoteDevice?.playStateUpdatedAt : null);
       // Started, stopped or went to another song here: the position is from now.
-      if (playStateChanged || songChanged) tsUpdate.positionUpdatedAt = now;
+      if (playStateChanged || songChanged) tsUpdate.positionUpdatedAt = serverIso();
       if (Object.keys(tsUpdate).length > 0) {
         useAudioStore.setState(tsUpdate);
       }
@@ -890,14 +929,7 @@ export function usePlaybackSync(): void {
     }, HEARTBEAT_INTERVAL_MS);
 
     // 8. Device presence heartbeat — keep lastSeenAt fresh for device picker
-    const deviceHeartbeat = setInterval(() => {
-      fetch('/api/playback/devices', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(deviceInfo),
-      }).catch(() => {});
-    }, 2 * 60 * 1000); // Every 2 minutes
+    const deviceHeartbeat = setInterval(() => { registerDevice().catch(() => {}); }, 2 * 60 * 1000); // Every 2 minutes
 
     return () => {
       unsub();

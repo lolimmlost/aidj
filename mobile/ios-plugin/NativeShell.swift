@@ -210,13 +210,13 @@ struct NowPlayingSheet: View {
                     HStack(spacing: 10) {
                         Image(systemName: "hifispeaker.fill").foregroundColor(.green)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("Playing on \(device)").font(.subheadline.weight(.semibold))
+                            Text("\(model.playing ? "Playing" : "Paused") on \(device)").font(.subheadline.weight(.semibold))
                             if let song = model.now.playingOnSong {
                                 Text(song).font(.caption).foregroundColor(.secondary).lineLimit(1)
                             }
                         }
                         Spacer(minLength: 0)
-                        Button("Play here") { model.player?.offlineToggle() }
+                        Button("Play here") { PlayOnModel.shared.play(on: .phone) }
                             .buttonStyle(.borderedProminent).controlSize(.small)
                     }
                     .padding(10)
@@ -325,7 +325,7 @@ struct NowPlayingSheet: View {
                 }
                 .accessibilityLabel("Repeat \(model.now.repeatMode)")
                 sleepMenu
-                RoutePicker().frame(width: 28, height: 28)
+                PlayOnButton(elsewhere: model.now.playingOn != nil)
                 Button { panel = .upNext } label: { Image(systemName: "list.bullet").foregroundColor(.secondary) }
                     .accessibilityLabel("Up next")
             }
@@ -481,7 +481,7 @@ struct NowPlayingSheet: View {
     }
 
     /// Where the finger holds the scrubber, else where the song is.
-    private var shownAt: Double { model.now.following ? model.position : scrubbing ?? model.position }
+    private var shownAt: Double { scrubbing ?? model.position }
 
     private var scrubber: some View {
         VStack(spacing: 2) {
@@ -493,9 +493,6 @@ struct NowPlayingSheet: View {
                            scrubbing = nil
                        }
                    })
-                // It moves with another device's song, but can't move that: no dragging then.
-                .disabled(model.now.following)
-                .onChange(of: model.now.following) { _ in scrubbing = nil }
             HStack {
                 Text(clock(shownAt))
                 Spacer()

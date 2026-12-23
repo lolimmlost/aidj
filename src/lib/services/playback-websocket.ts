@@ -262,8 +262,11 @@ export function setupPlaybackWebSocket(
 
       // If the closing device was the active player, clear server-side state
       // so other devices drop out of remote-control mode with a dead target.
+      // Not when the same page already has a newer connection: its network changed, and it plays on.
       const deviceId = wsDeviceIds.get(ws);
-      if (deviceId && clearActiveDevice) {
+      const page = wsPageIds.get(ws);
+      const stillHere = !!page && [...(connections.get(userId) ?? [])].some((other) => wsPageIds.get(other) === page && wsDeviceIds.get(other) === deviceId);
+      if (deviceId && !stillHere && clearActiveDevice) {
         try {
           const { cleared, playStateUpdatedAt } = await clearActiveDevice(userId, deviceId);
           if (cleared && playStateUpdatedAt) {

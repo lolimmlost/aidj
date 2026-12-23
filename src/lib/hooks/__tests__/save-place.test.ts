@@ -25,7 +25,8 @@ vi.mock('../../utils/websocket', () => ({
 }));
 
 import { useAudioStore } from '@/lib/stores/audio';
-import { placePicked, usePlaybackSync } from '../usePlaybackSync';
+import { registerHandoffSeekApplier } from '@/lib/services/playback-handoff';
+import { handleIncomingMessage, placePicked, usePlaybackSync } from '../usePlaybackSync';
 import { Route } from '@/routes/api/playback/state';
 
 const { GET, POST } = (Route.options as unknown as { server: { handlers: Record<'GET' | 'POST', (a: { request: Request }) => Promise<Response>> } }).server.handlers;
@@ -103,6 +104,22 @@ describe('the app closed while a song plays', () => {
     app.swipeAway();
     await open();
     expect(S().currentTime).toBe(200);
+  });
+
+  it('opens where another device moved it to, and the player here went there', async () => {
+    const seeks: unknown[] = [];
+    const off = registerHandoffSeekApplier((r) => { seeks.push(r); return true; });
+    const app = await start();
+    await plays(3);
+    sent.length = 0;
+    act(() => handleIncomingMessage({ type: 'remote_command', payload: { action: 'seek', value: 180 } }, 'this-one'));
+    await settled();
+    expect(seeks).toEqual([{ songId: 's1', positionSec: 180 }]);
+    expect(sent.filter((m) => m.type === 'state_update').at(-1)?.payload?.currentPositionMs).toBe(180_000);
+    off();
+    app.swipeAway();
+    await open();
+    expect(S().currentTime).toBe(180);
   });
 
   it('opens at the place it was moved to while paused', async () => {

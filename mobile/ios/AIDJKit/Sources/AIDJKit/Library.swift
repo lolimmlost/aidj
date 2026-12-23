@@ -335,14 +335,23 @@ public enum PlayRule {
     }
 }
 
-/// Plays and likes made while the web app isn't there (offline, or before it loads),
-/// kept on disk and sent to the server when it can be reached.
+/// Plays and likes on their way to the server. Each is kept on disk until the server has it, so none
+/// is lost while the phone is offline or signed out, or when the app is killed.
+///
+/// Every item belongs to an account and is only sent as that account. What the server is asked and
+/// what its answer means is decided here; the caller only carries the requests:
+///
+///     box.startSending()
+///     while let r = box.next() { box.answered(r, Outbox.answer(status: …, data: …)) }
+///
+/// Main thread only.
 public final class Outbox {
     public enum Action: Codable, Equatable {
         case scrobble(songId: String, at: Date)
         case star(songId: String)
         case unstar(songId: String)
-        /// AIDJ's own listening history (stats, recommendations), next to the scrobble.
+        /// A play for AIDJ's own listening history (stats, recommendations). When it `counts`
+        /// (see Details) the server passes it on to Navidrome too: no scrobble of its own is needed.
         case history(songId: String, title: String, artist: String, album: String?, durationSec: Double, playedSec: Double, at: Date)
 
         public var songId: String {
@@ -360,35 +369,395 @@ public final class Outbox {
         }
     }
 
+    /// What else is known about a play in the history.
+    public struct Details: Codable, Equatable {
+        /// Heard enough to count as a play (PlayRule).
+        public var counts: Bool
+        /// Left with Next.
+        public var skipped: Bool
+        public var genre: String?
+        /// Who picked it, in the history's words: ai_dj, autoplay, radio or manual.
+        public var source: String?
+
+        public init(counts: Bool = false, skipped: Bool = false, genre: String? = nil, source: String? = nil) {
+            self.counts = counts; self.skipped = skipped; self.genre = genre; self.source = source
+        }
+    }
+
+    // The file is an array of these, as it always was. New fields are optional: files from before
+    // them load, and an app from before them can read a newer file.
     public struct Item: Codable, Equatable {
         public let seq: Int
         public let action: Action
         public var attempts: Int
+        /// Whose it is. nil: made before any account was known.
+        public var account: String?
+        public var details: Details?
     }
 
     public private(set) var items: [Item] = []
     public let cap: Int
     private let file: URL?
     private var nextSeq = 1
+    /// Items from a newer app that this one can't read: kept as they are, for that app.
+    private var unread: [Any] = []
+    /// The account last signed in here: it outlives the session.
+    private var owner: String?
 
     /// `file` nil keeps it in memory only (tests).
     public init(file: URL?, cap: Int = 1000) {
         self.file = file
         self.cap = cap
-        if let file, let data = try? Data(contentsOf: file),
-           let saved = try? JSONDecoder().decode([Item].self, from: data) {
-            items = saved
-            nextSeq = (saved.map(\.seq).max() ?? 0) + 1
+        load()
+    }
+
+    // MARK: Whose
+
+    /// Who is signed in, said from outside; nil while nobody is or it isn't known yet. Nothing is
+    /// sent then, and what is added belongs to the one signed in last: a session ends by itself
+    /// after a day, and it is still the same person listening.
+    public var account: String? {
+        didSet {
+            if account?.isEmpty == true { account = nil }
+            guard let account else { return }
+            if owner != account { owner = account; saveState() }
+            claimUnowned(for: account)
         }
     }
 
+    /// Items no account is known for go to the first one that is: files from before items had an
+    /// account, and anything added before the first sign-in. The app that wrote those files sent them
+    /// as whoever was signed in, at every start, song and change of network, so what is left was made
+    /// since that account was last online, and signing in as someone else needs a connection.
+    private func claimUnowned(for account: String) {
+        guard items.contains(where: { $0.account == nil }) else { return }
+        for i in items.indices where items[i].account == nil { items[i].account = account }
+        // It may have liked the same song again since: only the last tap counts.
+        var last: [String: Int] = [:]
+        for i in items where i.account == account && i.action.isLike { last[i.action.songId] = max(i.seq, last[i.action.songId] ?? 0) }
+        items.removeAll { $0.account == account && $0.action.isLike && $0.seq != last[$0.action.songId] }
+        save()
+    }
+
+    // MARK: Adding
+
     /// A like replaces an earlier, unsent like of the same song: only the last state is sent.
-    public func add(_ action: Action) {
-        if action.isLike { items.removeAll { $0.action.isLike && $0.action.songId == action.songId } }
-        items.append(Item(seq: nextSeq, action: action, attempts: 0))
+    /// Returns its number, to `remove` it by, or to leave it out of a round.
+    @discardableResult
+    public func add(_ action: Action) -> Int {
+        append(action, nil, for: account ?? owner)
+        save()
+        return nextSeq - 1
+    }
+
+    /// What a like of this song that is still to be sent will make it: liked, or not. nil: none is waiting.
+    public func waitingLike(_ songId: String) -> Bool? {
+        items.last { $0.action.isLike && $0.action.songId == songId && $0.account == account ?? owner }.map { $0.action == .star(songId: songId) }
+    }
+
+    private func append(_ action: Action, _ details: Details?, for whose: String?) {
+        // Not somebody else's like: theirs is still to be sent, as them.
+        if action.isLike { items.removeAll { $0.action.isLike && $0.action.songId == action.songId && $0.account == whose } }
+        items.append(Item(seq: nextSeq, action: action, attempts: 0, account: whose, details: details))
         nextSeq += 1
         if items.count > cap { items.removeFirst(items.count - cap) }
+    }
+
+    // MARK: Plays
+
+    /// A song as it is being heard, or was.
+    public struct Listen: Equatable {
+        public var songId: String, title: String, artist: String, album: String?
+        public var positionSec: Double, durationSec: Double
+        /// Heard enough to count as a play (PlayRule).
+        public var counts: Bool
+        /// Left with Next.
+        public var skipped: Bool
+        public var genre: String?
+        /// Where the queue had it from: next, queue, drip, ai, autoplay, radio; nil = the list played.
+        public var source: String?
+
+        public init(songId: String, title: String, artist: String, album: String? = nil, positionSec: Double, durationSec: Double,
+                    counts: Bool, skipped: Bool = false, genre: String? = nil, source: String? = nil) {
+            self.songId = songId; self.title = title; self.artist = artist; self.album = album
+            self.positionSec = positionSec; self.durationSec = durationSec
+            self.counts = counts; self.skipped = skipped; self.genre = genre; self.source = source
+        }
+    }
+
+    /// The song heard last that counted as a play. Heard again from before the point where a song
+    /// counts, it is a new play. Past that point it is still this one: it goes on where it was when
+    /// the app was killed, or it has just ended and the next song isn't here yet.
+    private struct Play: Codable, Equatable {
+        enum State: String, Codable { case goingOn, left, over }
+        let songId: String
+        /// When it began, in whole milliseconds, as it is sent. Worked out once: after a pause
+        /// `now - position` is another time, and the server knows a play by its start.
+        let at: Date
+        var state: State
+
+        init(_ s: Listen, _ state: State, now: Date) {
+            songId = s.songId
+            at = Date(timeIntervalSince1970: ((now.timeIntervalSince1970 - Outbox.finite(s.positionSec)) * 1000).rounded() / 1000)
+            self.state = state
+        }
+
+        func isIn(_ item: Item) -> Bool {
+            if case .history(songId, _, _, _, _, _, at) = item.action { return true }
+            return false
+        }
+    }
+    private var play: Play?
+
+    /// Call it every second while a song plays. From the moment the song counts as a play it is kept
+    /// on disk, so it isn't lost when the app is killed or another song is picked; it is sent once
+    /// it's over.
+    public func playing(_ s: Listen, now: Date = Date()) {
+        switch play?.songId == s.songId ? play?.state : nil {
+        case .goingOn?: // also after going back to before it counted
+            keep(s) // on disk when it ends: not every second
+            return
+        case .left? where s.counts:
+            play?.state = .goingOn
+        case .over? where s.counts:
+            return
+        default:
+            if play?.songId == s.songId { play = nil } // from its start again
+            guard s.counts else { return }
+            play = Play(s, .goingOn, now: now)
+        }
+        keep(s)
         save()
+        saveState()
+    }
+
+    /// The song is over, this far in.
+    public func played(_ s: Listen, now: Date = Date()) {
+        if play?.songId == s.songId, play?.state != .over { play?.state = .over } else { play = Play(s, .over, now: now) }
+        keep(s)
+        save()
+        saveState()
+    }
+
+    /// Something else was started: the song that was playing is over, as far as it was heard.
+    public func playOver() {
+        guard play?.state == .goingOn else { return }
+        play?.state = .left
+        save()
+        saveState()
+    }
+
+    /// The song playing goes on on another device, which counts it: forget it here.
+    public func playMoved() {
+        guard let play, play.state == .goingOn else { return }
+        items.removeAll(where: play.isIn)
+        self.play = nil
+        save()
+        saveState()
+    }
+
+    /// Put `play` in `items`, or bring it up to date there.
+    private func keep(_ s: Listen) {
+        guard let play else { return }
+        let action = Action.history(songId: s.songId, title: s.title, artist: s.artist, album: s.album,
+                                    durationSec: Self.finite(s.durationSec), playedSec: Self.finite(s.positionSec), at: play.at)
+        if let i = items.firstIndex(where: play.isIn) {
+            // Once it counted it counts, also when you go back to its start and leave it there.
+            items[i] = Item(seq: items[i].seq, action: action, attempts: items[i].attempts, account: items[i].account,
+                            details: details(s, counted: s.counts || items[i].details?.counts == true))
+        } else {
+            append(action, details(s, counted: s.counts), for: account ?? owner)
+        }
+    }
+
+    private func details(_ s: Listen, counted: Bool) -> Details {
+        let source: String
+        switch s.source {
+        case "ai", "drip": source = "ai_dj"
+        case "autoplay", "radio": source = s.source!
+        default: source = "manual"
+        }
+        return Details(counts: counted, skipped: s.skipped, genre: s.genre, source: source)
+    }
+
+    /// JSON can't hold the others: one such number, and nothing would be saved any more.
+    private static func finite(_ x: Double) -> Double { x.isFinite ? max(0, x) : 0 }
+
+    private func index(of seq: Int) -> Int? { items.firstIndex { $0.seq == seq } }
+
+    // MARK: Sending
+
+    /// One item as the app's server takes it.
+    public struct Request {
+        public let seq: Int
+        public let songId: String
+        /// The app's route, e.g. api/navidrome/rest/star.
+        public let path: String
+        public var query: [String: String] = [:]
+        /// JSON to POST; nil: a GET.
+        public var body: [String: Any]?
+
+        init(_ item: Item) {
+            seq = item.seq
+            songId = item.action.songId
+            let ms = { (d: Date) in Int64((d.timeIntervalSince1970 * 1000).rounded()) }
+            switch item.action {
+            case .scrobble(let id, let at):
+                path = "api/navidrome/rest/scrobble"
+                query = ["id": id, "f": "json", "time": String(ms(at)), "submission": "true"]
+            case .star(let id):
+                path = "api/navidrome/rest/star"
+                query = ["id": id, "f": "json"]
+            case .unstar(let id):
+                path = "api/navidrome/rest/unstar"
+                query = ["id": id, "f": "json"]
+            case let .history(id, title, artist, album, duration, played, at):
+                path = "api/listening-history/record"
+                // The server wants a title and an artist; a song without a tag has none ("Unknown", as the web app says).
+                var b: [String: Any] = ["songId": id, "title": title.isEmpty ? "Unknown" : title,
+                                        "artist": artist.isEmpty ? "Unknown" : artist, "duration": duration,
+                                        "playDuration": played, "playedAt": ms(at), "source": item.details?.source ?? "native-offline"]
+                if let album { b["album"] = album }
+                if let d = item.details {
+                    if let g = d.genre { b["genre"] = g }
+                    b["userInitiatedSkip"] = d.skipped
+                    b["scrobble"] = d.counts
+                }
+                body = b
+            }
+        }
+
+        /// `cookie`: of the account signed in, the same one for the whole round.
+        public func urlRequest(origin: URL, cookie: String?) -> URLRequest {
+            var c = URLComponents(url: origin.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+            if !query.isEmpty { c.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) } }
+            var r = URLRequest(url: c.url!, timeoutInterval: 20)
+            if let body {
+                r.httpMethod = "POST"
+                r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                r.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            }
+            r.httpShouldHandleCookies = false // this cookie and no other: it says whose it is
+            if let cookie { r.setValue(cookie, forHTTPHeaderField: "Cookie") }
+            return r
+        }
+    }
+
+    /// What became of a request.
+    public enum Answer: Equatable {
+        /// `scrobbled`: Navidrome has the play too.
+        case saved(scrobbled: Bool)
+        case signedOut
+        /// It never left the phone.
+        case noSignal
+        /// It left, and no answer came back: the server may have it.
+        case lost
+        /// The server can't just now, or something else answered (the login page of a Wi-Fi, a proxy).
+        case trouble(String)
+        /// The server won't have this item.
+        case refused(String)
+    }
+
+    public static func answer(status: Int, data: Data) -> Answer {
+        if status == 401 { return .signedOut }
+        // Every route used here answers a JSON object. Anything else didn't come from AIDJ.
+        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .trouble("HTTP \(status), not from AIDJ") }
+        let why = o["error"] as? String ?? o["message"] as? String ?? "HTTP \(status)"
+        if status >= 500 || status == 408 || status == 429 { return .trouble(why) }
+        guard (200..<300).contains(status) else { return .refused(why) }
+        if let s = o["subsonic-response"] as? [String: Any] {
+            if s["status"] as? String == "ok" { return .saved(scrobbled: true) }
+            return .refused((s["error"] as? [String: Any])?["message"] as? String ?? "failed")
+        }
+        return o["success"] as? Bool == true ? .saved(scrobbled: o["scrobbled"] as? Bool ?? false) : .trouble("unexpected answer")
+    }
+
+    public static func answer(error: Error) -> Answer {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet?, .cannotFindHost?, .cannotConnectToHost?, .dnsLookupFailed?, .dataNotAllowed?,
+             .internationalRoamingOff?, .callIsActive?, .secureConnectionFailed?, .serverCertificateUntrusted?,
+             .serverCertificateHasBadDate?, .serverCertificateHasUnknownRoot?, .serverCertificateNotYetValid?:
+            return .noSignal
+        default:
+            return .lost
+        }
+    }
+
+    /// Tried in this round: each item once.
+    private var tried: Set<Int> = []
+    /// Kinds (routes) that wait for the next round, and those the server took one of in this one.
+    private var resting: Set<String> = [], took: Set<String> = []
+    private var stopped = false
+    /// Who this round sends as. Its cookie was read when it began: it ends when somebody else signs in.
+    private var sendingAs: String?
+
+    /// Start a round. Everything waiting is tried once in it, except `leaving`: the likes the web
+    /// page is saving.
+    public func startSending(leaving: Set<Int> = []) {
+        tried = leaving; resting = []; took = []; stopped = false
+        sendingAs = account
+    }
+
+    /// The next one to send, oldest first: only those of the account signed in, and not the play
+    /// still going on. nil: the round is over.
+    public func next() -> Request? {
+        guard !stopped, let account, account == sendingAs else { return nil }
+        for item in items where item.account == account && !tried.contains(item.seq) {
+            if let play, play.state == .goingOn, play.isIn(item) { continue }
+            let r = Request(item)
+            if resting.contains(r.path) { continue }
+            tried.insert(item.seq)
+            return r
+        }
+        return nil
+    }
+
+    /// What came back for `r`. Returns a line for the log when it wasn't simply saved.
+    @discardableResult
+    public func answered(_ r: Request, _ answer: Answer) -> String? {
+        let name = "\(r.path.split(separator: "/").last ?? "") \(r.songId)"
+        switch answer {
+        case .noSignal, .lost: stopped = true
+        case .signedOut: resting.insert(r.path)
+        case .saved: took.insert(r.path)
+        case .trouble, .refused: break
+        }
+        guard let i = index(of: r.seq) else { return nil } // replaced by a newer like on its way
+        switch answer {
+        case .saved(let scrobbled):
+            let item = items.remove(at: i)
+            defer { save() }
+            // Navidrome was down, or the server is from before it passed plays on.
+            guard case let .history(id, _, _, _, _, _, at) = item.action, item.details?.counts == true, !scrobbled else { return nil }
+            append(.scrobble(songId: id, at: at), nil, for: item.account)
+            return "\(name) saved, still to be counted in Navidrome"
+        case .signedOut:
+            return "\(name): not signed in, kept" // says nothing about the item
+        case .noSignal:
+            return "\(name): no connection, kept"
+        case .lost:
+            // Sent again in a later round: the server knows a play by its start, and a like is the same
+            // twice. Not a bare scrobble (one without a history record): Navidrome counts every one it gets.
+            guard case .scrobble = items[i].action else { return "\(name): no answer, kept" }
+            items.remove(at: i)
+            save()
+            return "\(name): no answer, not sent again: it would count twice if the first one got there"
+        case .trouble(let why):
+            // To the back of the line, so an item the server chokes on doesn't hold up the others. It
+            // only counts against the item when the server did take another of its kind.
+            resting.insert(r.path)
+            items.append(items.remove(at: i))
+            guard took.contains(r.path) else { save(); return "\(name): \(why), kept" }
+            return failedOnce(items.count - 1, name, why)
+        case .refused(let why):
+            return failedOnce(i, name, why)
+        }
+    }
+
+    private func failedOnce(_ i: Int, _ name: String, _ why: String) -> String {
+        let seq = items[i].seq
+        failed(seqs: [seq])
+        return index(of: seq) == nil ? "\(name): \(why), given up" : "\(name): \(why), kept (\(items[i].attempts))"
     }
 
     public func remove(seqs: Set<Int>) {
@@ -405,9 +774,43 @@ public final class Outbox {
         save()
     }
 
+    // MARK: On disk
+
+    /// What isn't an item, in a file of its own: the items' file stays as older apps know it.
+    private struct State: Codable { var owner: String?; var play: Play? }
+    private var stateFile: URL? { file?.appendingPathExtension("state") }
+
+    private func saveState() {
+        guard let stateFile, let data = try? JSONEncoder().encode(State(owner: owner, play: play)) else { return }
+        try? data.write(to: stateFile, options: .atomic)
+    }
+
+    private func load() {
+        if let stateFile, let data = try? Data(contentsOf: stateFile), let state = try? JSONDecoder().decode(State.self, from: data) {
+            owner = state.owner
+            play = state.play
+            if play?.state == .goingOn { play?.state = .left } // the app was killed
+        }
+        guard let file, let data = try? Data(contentsOf: file) else { return }
+        guard let raw = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
+            // Damaged, or a newer app keeps it differently: put aside, not written over.
+            let aside = file.appendingPathExtension("unreadable")
+            try? FileManager.default.removeItem(at: aside)
+            try? FileManager.default.moveItem(at: file, to: aside)
+            return
+        }
+        for o in raw {
+            if o is [String: Any], let d = try? JSONSerialization.data(withJSONObject: o),
+               let item = try? JSONDecoder().decode(Item.self, from: d) { items.append(item) } else { unread.append(o) }
+        }
+        nextSeq = (raw.compactMap { ($0 as? [String: Any])?["seq"] as? Int }.max() ?? 0) + 1
+    }
+
     private func save() {
-        guard let file else { return }
-        try? JSONEncoder().encode(items).write(to: file, options: .atomic)
+        guard let file, var data = try? JSONEncoder().encode(items) else { return }
+        if !unread.isEmpty, let mine = try? JSONSerialization.jsonObject(with: data) as? [Any],
+           let all = try? JSONSerialization.data(withJSONObject: mine + unread) { data = all }
+        try? data.write(to: file, options: .atomic)
     }
 }
 

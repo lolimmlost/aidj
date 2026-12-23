@@ -182,20 +182,19 @@ export const Route = createFileRoute("/api/playback/state")({
             if (clientPlayTs >= serverPlayTs) {
               update.isPlaying = body.isPlaying;
               update.playStateUpdatedAt = clientPlayTs;
+              // Who plays: only with a play that counts. A device that hadn't heard yet that another one took
+              // over was named here for a play that was refused.
+              if (body.deviceId && body.isPlaying) {
+                update.activeDeviceId = body.deviceId;
+                update.activeDeviceName = body.deviceName ?? null;
+                update.activeDeviceType = body.deviceType ?? null;
+              }
             }
           }
 
           // Volume: always accept (no conflict concern)
           if (body.volume !== undefined) {
             update.volume = body.volume;
-          }
-
-          // Device info: only update when the device is actively playing.
-          // A paused device should not overwrite the active player.
-          if (body.deviceId && body.isPlaying) {
-            update.activeDeviceId = body.deviceId;
-            update.activeDeviceName = body.deviceName ?? null;
-            update.activeDeviceType = body.deviceType ?? null;
           }
 
           let result;

@@ -45,6 +45,8 @@ export interface NativeTrack {
    * Omitted for the list you played.
    */
   source?: NativeTrackSource;
+  /** For the listening history: native records the plays. */
+  genre?: string;
 }
 
 export type NativeTrackSource = 'next' | 'queue' | 'drip' | 'ai' | 'autoplay' | 'radio';
@@ -99,7 +101,9 @@ export interface NativeQueueCommand {
 /** A lock-screen, headset or native-screen press for the web app. */
 export interface NativeRemoteCommand {
   /** 'takeover': Play here on a native screen while another device plays: take playback over. */
-  command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover';
+  command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover' | 'speaker';
+  /** On speaker: the house speaker a native screen moved the music to; left out when it left one. */
+  speaker?: { id: string; name: string };
   positionSec?: number;
   /** On play: native has nothing loaded (it only showed the store's song): load it. */
   cued?: boolean;
@@ -142,6 +146,8 @@ export interface NativePlaybackState {
   audioState: 'running' | 'suspended' | 'interrupted' | 'ended' | 'idle';
   /** Automatic stream rebuilds left for the current track. */
   retriesLeft?: number;
+  /** Native counts the plays (history and scrobble): the page must not. Older builds leave it out. */
+  countsPlays?: boolean;
 }
 
 /** Optional tuning for prepare(); all have native defaults. */
@@ -152,6 +158,8 @@ export interface NativePrepareOptions {
   stuckTimeoutSec?: number;
   /** Automatic rebuilds per track. Default 3, max 10. */
   retryBudget?: number;
+  /** This page leaves counting the plays to native, where it says `counted` / `countsPlays`. */
+  nativePlays?: boolean;
 }
 
 export interface NativeAudioPlugin {
@@ -262,6 +270,12 @@ export interface NativeAudioPlugin {
   /** The web app saved these lock-screen likes (or dropped them for a newer tap); native forgets them. */
   ackRemoteLikes(options: { seqs: number[] }): Promise<void>;
 
+  /**
+   * Next was pressed in the page, about to `play` another song. Native records the play of this one,
+   * and only the page knows that it was skipped. `counted` false: native isn't playing it, record it here.
+   */
+  songSkipped(options: { songId: string }): Promise<{ counted: boolean }>;
+
   /** Position ticks (~1Hz) for the scrubber + MPNowPlayingInfo. */
   addListener(
     eventName: 'positionChange',
@@ -284,14 +298,19 @@ export interface NativeAudioPlugin {
       reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous' | 'sleep';
       /** Native counted this song toward its own AI DJ drip (app not in front). */
       nativeDrips?: boolean;
+      /** Native keeps the previous song's play and sends it, also later without signal: don't record it. */
+      counted?: boolean;
     }) => void,
   ): Promise<PluginListenerHandle>;
 
   /** Track finished and the native queue was empty (end of the queue). */
   addListener(
     eventName: 'trackEnded',
-    cb: (s: { songId: string }) => void,
+    cb: (s: { songId: string; counted?: boolean }) => void,
   ): Promise<PluginListenerHandle>;
+
+  /** The server has this many more plays, just made or kept since there was no signal. */
+  addListener(eventName: 'playsSaved', cb: (p: { count: number }) => void): Promise<PluginListenerHandle>;
 
   /** Lock-screen / headset command → store reacts (Media Session equivalent). */
   addListener(eventName: 'remoteCommand', cb: (c: NativeRemoteCommand) => void): Promise<PluginListenerHandle>;
@@ -360,6 +379,7 @@ const webShim: NativeAudioPlugin = {
   async setQueue() {},
   async setNowPlayingLiked() {},
   async ackRemoteLikes() {},
+  async songSkipped() { return { counted: false }; },
   async notice() {},
   async queueSongs() {},
   async openDJ() {},
