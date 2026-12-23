@@ -104,6 +104,11 @@ beforeEach(() => {
     if (!String(url).startsWith('/api/playback/state')) return { ok: true, json: async () => ({}) };
     if (init?.method === 'POST') { // as src/routes/api/playback/state.ts merges it
       const b = JSON.parse(init.body ?? '{}');
+      if (b.positionSongId !== undefined) { // only the place
+        const otherSong = queueOnServer()[server.currentIndex as number] !== b.positionSongId;
+        if (!otherSong && b.positionUpdatedAt >= (server.positionUpdatedAt as string)) Object.assign(server, { currentPositionMs: b.currentPositionMs, positionUpdatedAt: b.positionUpdatedAt });
+        return { ok: true, json: async () => ({ otherSong }) };
+      }
       if ((b.queueUpdatedAt || at('23:59:59')) >= (server.queueUpdatedAt as string)) Object.assign(server, { queue: b.queue, currentIndex: b.currentIndex, isShuffled: b.isShuffled, queueUpdatedAt: b.queueUpdatedAt });
       if ((b.playStateUpdatedAt || at('23:59:59')) >= (server.playStateUpdatedAt as string)) Object.assign(server, { isPlaying: b.isPlaying, playStateUpdatedAt: b.playStateUpdatedAt });
       if ((b.positionUpdatedAt || at('23:59:59')) >= (server.positionUpdatedAt as string)) Object.assign(server, { currentPositionMs: b.currentPositionMs, positionUpdatedAt: b.positionUpdatedAt });

@@ -33,7 +33,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { queryKeys } from '@/lib/query';
-import { usePlaybackSync, sendRemoteCommand } from '@/lib/hooks/usePlaybackSync';
+import { usePlaybackSync, sendRemoteCommand, placePicked } from '@/lib/hooks/usePlaybackSync';
 import { useSpeakerSync, controlSpeaker } from '@/lib/hooks/useSpeakerSync';
 import { refreshRecentlyPlayedIds } from '@/lib/utils/recently-played';
 import { useSpeakerOutput } from '@/lib/stores/speaker-output';
@@ -1013,12 +1013,14 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       if (isNaN(time) || !isFinite(time)) return;
       void NativeAudio.seek({ positionSec: Math.max(0, time) });
       setCurrentTime(time);
+      placePicked();
       return;
     }
     const audio = getActiveDeck();
     if (audio && !isNaN(time) && isFinite(time)) {
       audio.currentTime = time;
       setCurrentTime(time);
+      placePicked();
       // A user seek fetches the new range itself, so recovery starts fresh —
       // otherwise a stale count (it only resets past the old stall point)
       // would make the next stall jump straight to a reload or a skip.

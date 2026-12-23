@@ -45,6 +45,19 @@ let unsent = false;
 const TELL_AGAIN_MS = 3000;
 let toldAgainAt = 0;
 
+/**
+ * While a song plays its place is saved this often, and at once when it jumps (a seek). Closing the
+ * app gives no time for it: on 2026-12-22 at 12:40 a song closed a minute in opened at 0:01.
+ */
+const SAVE_PLACE_EVERY_MS = 10_000;
+/** Further than this between two ticks isn't playing on: somebody moved it, or the page slept. */
+const JUMP_SEC = 2;
+/** Dragging along a song is one jump, not thirty. */
+const JUMP_PAUSE_MS = 1000;
+let placeSavedAt = 0;
+let placeSavedOf: string | undefined;
+let placeTimer: ReturnType<typeof setTimeout> | null = null;
+
 /** How long the playback socket may go without hearing anything (it acks a heartbeat every 30 s). */
 const SYNC_STALE_MS = 75_000;
 
@@ -155,6 +168,8 @@ async function pushStateToServer(): Promise<void> {
   const now = new Date().toISOString();
   const positionUpdatedAt = positionStamp(state, now);
 
+  placeSavedAt = Date.now();
+  placeSavedOf = state.playlist[state.currentSongIndex]?.id;
   if (state.isPlaying) useAudioStore.setState({ positionUpdatedAt });
 
   try {
@@ -181,6 +196,53 @@ async function pushStateToServer(): Promise<void> {
   } catch (err) {
     console.warn('[PlaybackSync] Failed to push state:', err);
   }
+}
+
+/** Save only where the song is: the queue is long and hasn't changed. */
+async function savePlace(): Promise<void> {
+  const state = useAudioStore.getState();
+  const songId = state.playlist[state.currentSongIndex]?.id;
+  if (!songId) return;
+  const positionUpdatedAt = new Date().toISOString();
+  placeSavedAt = Date.now();
+  placeSavedOf = songId;
+  useAudioStore.setState({ positionUpdatedAt });
+  try {
+    const res = await fetch('/api/playback/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      keepalive: true, // small enough to go out while the page closes
+      body: JSON.stringify({ positionSongId: songId, currentPositionMs: Math.floor((state.currentTime ?? 0) * 1000), positionUpdatedAt }),
+    });
+    // The server has another song: our last full save never got there.
+    if (res.ok && (await res.json())?.otherSong && useAudioStore.getState().isPlaying) await pushStateToServer();
+  } catch (err) {
+    console.warn('[PlaybackSync] Failed to save the place:', err);
+  }
+}
+
+/** The song jumped here: save that now, and tell the devices that follow it. */
+function placeJumped(): void {
+  if (placeTimer) return; // the last place of a drag is the one that counts
+  const go = () => {
+    placeTimer = null;
+    void savePlace();
+    if (useAudioStore.getState().isPlaying) broadcastStateViaWS(_wsRef);
+  };
+  const wait = placeSavedAt + JUMP_PAUSE_MS - Date.now();
+  if (wait <= 0) go();
+  else placeTimer = setTimeout(go, wait);
+}
+
+/**
+ * You moved the song while it is paused: call this, a changed place says nothing by itself then (it
+ * can be an old one, just read back). While it plays the jump is seen; while another device plays
+ * the place is that device's.
+ */
+export function placePicked(): void {
+  const { isPlaying, remoteDevice } = useAudioStore.getState();
+  if (!isPlaying && !remoteDevice?.isPlaying) placeJumped();
 }
 
 /**
@@ -795,6 +857,14 @@ export function usePlaybackSync(): void {
         // to avoid flooding the server with rapid updates.
         debouncedSync.trigger();
       }
+
+      // Where the song is, while it plays here (paused: see placePicked).
+      if (state.isPlaying && !songChanged && state.currentTime !== before.currentTime) {
+        // A song that has just started goes to 0:00: it is being saved with the queue, or just was.
+        const justStarted = state.currentTime <= JUMP_SEC && (placeSavedOf !== songOf(state) || Date.now() - placeSavedAt < JUMP_PAUSE_MS);
+        if (Math.abs(state.currentTime - before.currentTime) > JUMP_SEC) { if (!justStarted) placeJumped(); }
+        else if (Date.now() - placeSavedAt >= SAVE_PLACE_EVERY_MS) void savePlace();
+      }
     });
 
     // 5. Visibility change handler
@@ -832,6 +902,7 @@ export function usePlaybackSync(): void {
     return () => {
       unsub();
       debouncedSync.cancel();
+      if (placeTimer) { clearTimeout(placeTimer); placeTimer = null; }
       clearInterval(heartbeat);
       clearInterval(deviceHeartbeat);
       document.removeEventListener('visibilitychange', handleVisibilityChange);

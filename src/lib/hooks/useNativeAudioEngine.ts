@@ -8,7 +8,7 @@ import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
 import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef, type NativeQueueCommand, type NativeTrackSource, type NativeList, type NativeRemoteCommand } from '@/lib/mobile/native-audio';
 import { nativeLog, nativeProblem, isProblemDiagnostic, tagNativeSession } from '@/lib/mobile/native-telemetry';
 import { followedPosition, playStampAfter } from '@/lib/services/playback-handoff';
-import { announcePlayback } from './usePlaybackSync';
+import { announcePlayback, placePicked } from './usePlaybackSync';
 import type { Song } from './useDualDeckAudio';
 import type { Song as StoreSong } from '@/lib/types/song';
 
@@ -992,6 +992,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         case 'seek':
           if (c.positionSec == null) break;
           s.setCurrentTime(c.positionSec);
+          placePicked();
           // Following another device: Play here then starts where you put it.
           if (!s.isPlaying && s.remoteDevice?.isPlaying) {
             s.setRemoteDevice({ ...s.remoteDevice, currentPositionMs: c.positionSec * 1000, updatedAt: Date.now(), chosenHere: true });

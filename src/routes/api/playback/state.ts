@@ -109,6 +109,25 @@ export const Route = createFileRoute("/api/playback/state")({
             .where(eq(playbackSessions.userId, session.user.id))
             .limit(1);
 
+          // Only the place in the song, after a seek and every few seconds while it plays. Neither
+          // side sends the queue then: it is long, and it hasn't changed.
+          if (body.queue === undefined && body.positionSongId !== undefined) {
+            const at = new Date(body.positionUpdatedAt);
+            const ms = body.currentPositionMs;
+            if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || Number.isNaN(at.getTime())) {
+              return new Response(JSON.stringify({ error: 'Invalid position' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+            }
+            const song = ((existing?.queue ?? []) as SyncSong[])[existing?.currentIndex ?? 0];
+            const otherSong = song?.id !== body.positionSongId;
+            if (existing && !otherSong && at >= existing.positionUpdatedAt) {
+              await db
+                .update(playbackSessions)
+                .set({ currentPositionMs: Math.floor(ms), positionUpdatedAt: at, updatedAt: now })
+                .where(eq(playbackSessions.userId, session.user.id));
+            }
+            return new Response(JSON.stringify({ otherSong }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+
           // Build update with per-field conflict resolution
           const update: Record<string, unknown> = {
             updatedAt: now,
