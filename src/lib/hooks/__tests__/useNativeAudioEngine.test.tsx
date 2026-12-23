@@ -100,7 +100,7 @@ vi.mock('@/lib/stores/audio', () => ({
   },
 }));
 // The sync hook has its own tests: here it only applies the change and is remembered.
-const sync = vi.hoisted(() => ({ announcePlayback: vi.fn((apply: () => void, _opts?: { ask?: boolean }) => apply()) }));
+const sync = vi.hoisted(() => ({ placePicked: vi.fn(), announcePlayback: vi.fn((apply: () => void, _opts?: { ask?: boolean }) => apply()) }));
 vi.mock('../usePlaybackSync', () => sync);
 const prefs = vi.hoisted(() => {
   type P = { preferences: { playbackSettings: { scrobbleThreshold: number }; recommendationSettings?: Record<string, unknown> } };
