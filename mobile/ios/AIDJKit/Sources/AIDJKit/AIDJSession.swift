@@ -96,6 +96,8 @@ public final class AIDJSession: @unchecked Sendable {
     private var connected = true
     /// The Keychain could be read. Until then "nobody" means nothing.
     private var known = false
+    /// It never can: this build isn't signed for one. Then the page's session is taken at each start.
+    private var noKeychain = false
     private var listeners: [(State) -> Void] = []
     private var told: (state: State, by: Credential?) = (.signedOut, nil)
     private var owners: [(name: String, run: (Change) -> Void)] = []
@@ -115,11 +117,14 @@ public final class AIDJSession: @unchecked Sendable {
     /// Read the Keychain. Again when the phone is unlocked for the first time (UIKit's
     /// protectedDataDidBecomeAvailable), for an app that was started before that.
     public func load() {
-        guard !known else { return }
+        guard !known, !noKeychain else { return }
         do {
             let kept = try secrets.load().flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
             known = true
             become(kept)
+        } catch let e as Keychain.Failure where e.status != errSecInteractionNotAllowed {
+            noKeychain = true
+            log("sign-in: not kept over a restart (\(e))")
         } catch { log("sign-in: can't be read yet (\(error))") }
     }
 
@@ -280,16 +285,17 @@ extension AIDJSession {
 
     private func settleNow(_ web: WebCookieJar?) async -> Settled {
         load()
-        guard known else { return .unreachable }
+        guard known || noKeychain else { return .unreachable }
         await leaving?.value
-        let ours = credential?.token
-        let theirs = await web?.cookies().first(where: isOurs).map(Self.token)
+        let ours = credential?.token, theirs = await pageToken(web)
         var found: SignInClient.Session?
         do {
             if let ours { found = try await client.session(ours) }
             if let theirs, theirs != ours, let page = try await client.session(theirs), page.began > found?.began ?? .distantPast { found = page }
         } catch { return .unreachable }
-        guard credential?.token == ours else { return await settleNow(web) } // signed in or out meanwhile
+        // Signed in or out meanwhile, on the page or here: the answer is about the one before.
+        let page = await pageToken(web)
+        guard page == theirs, credential?.token == ours else { return await settleNow(web) }
         if let found {
             take(found)
         } else if ours != nil, var s = saved {
@@ -313,6 +319,16 @@ extension AIDJSession {
         let same = there.map(Self.token) == Self.token(cookie)
         if !same || (there?.expiresDate ?? .distantPast) < ends.addingTimeInterval(-24 * 3600) { await web.set(cookie) }
         return !same
+    }
+
+    /// The page is signed in with this very session: it is the same person, without asking the server.
+    public func isShared(with web: WebCookieJar?) async -> Bool {
+        let page = await pageToken(web)
+        return page != nil && page == credential?.token
+    }
+
+    private func pageToken(_ web: WebCookieJar?) async -> String? {
+        await web?.cookies().first(where: isOurs).map(Self.token)
     }
 
     /// The web view has other sites' cookies too, and may have another AIDJ server's.

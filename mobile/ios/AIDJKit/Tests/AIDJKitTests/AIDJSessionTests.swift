@@ -6,9 +6,10 @@ import XCTest
 final class AIDJSessionTests: XCTestCase {
     final class Secrets: SecretStore {
         var kept: Data?
-        var locked = false
-        func load() throws -> Data? { if locked { throw AIDJSession.Keychain.Failure(status: errSecInteractionNotAllowed) }; return kept }
-        func save(_ secret: Data?) throws { if locked { throw AIDJSession.Keychain.Failure(status: errSecInteractionNotAllowed) }; kept = secret }
+        var locked = false { didSet { fails = locked ? errSecInteractionNotAllowed : nil } }
+        var fails: OSStatus?
+        func load() throws -> Data? { if let fails { throw AIDJSession.Keychain.Failure(status: fails) }; return kept }
+        func save(_ secret: Data?) throws { if let fails { throw AIDJSession.Keychain.Failure(status: fails) }; kept = secret }
     }
 
     /// The web view's cookies, by name, as one server's page has them.
@@ -93,6 +94,29 @@ final class AIDJSessionTests: XCTestCase {
         XCTAssertEqual(s.state, .signedIn(account("ana")))
     }
 
+    /// A build that isn't signed for the Keychain: nothing is kept, but the app is signed in all the same, with the
+    /// page's session at each start. That isn't "not unlocked yet", and nobody's things are cleared for it.
+    func testWithoutAKeychain() async {
+        secrets.fails = errSecMissingEntitlement
+        signIn("ana", "page.1")
+        pageHas("page.1")
+        var changes: [AIDJSession.Change] = []
+        for start in 1...2 {
+            let s = session()
+            s.join("queue") { changes.append($0) }
+            XCTAssertEqual(s.state, .signedOut, "start \(start)")
+            await s.settle(web: jar)
+            XCTAssertEqual(s.state, .signedIn(account("ana")), "start \(start)")
+        }
+        XCTAssertEqual(changes, [.init(from: nil, to: "ana")])
+        signIn("bob", "page.2")
+        pageHas("page.2")
+        let s = session()
+        s.join("queue") { changes.append($0) }
+        await s.settle(web: jar)
+        XCTAssertEqual(changes.last, .init(from: "ana", to: "bob"))
+    }
+
     // MARK: Only our server
 
     func testTheSignInGoesToOurServerOnly() async throws {
@@ -163,6 +187,25 @@ final class AIDJSessionTests: XCTestCase {
         let settled = await s.settle(web: jar)
         XCTAssertEqual(settled, .pageChanged)
         XCTAssertEqual(pageToken, "t+/.1=")
+    }
+
+    /// What the app keeps for a person goes to a page only when it is signed in as that one.
+    func testWhetherThePageHasThisSession() async {
+        let s = session()
+        func shared() async -> Bool { await s.isShared(with: jar) }
+        var same = await shared()
+        XCTAssertFalse(same, "nobody here, nobody there: not the same one")
+        await s.signedIn(signIn("ana", "t+/.1=", ago: 60), web: jar)
+        same = await shared()
+        XCTAssertTrue(same)
+        signIn("bob", "page.1")
+        pageHas("page.1")
+        same = await shared()
+        XCTAssertFalse(same)
+        await s.settle(web: jar)
+        same = await shared()
+        XCTAssertTrue(same, "bob on both now")
+        XCTAssertEqual(FakeAuthServer.paths(), ["get-session", "get-session"], "the server is only asked to settle")
     }
 
     /// Another AIDJ server's session in the same web view isn't shown to this one, or taken for its own.
@@ -283,6 +326,35 @@ final class AIDJSessionTests: XCTestCase {
         await s.settle(web: jar)
         XCTAssertEqual(s.state, .signedIn(account("bob")))
         XCTAssertEqual(pageToken, "new.1")
+    }
+
+    /// The page's sign-in form was sent while the server was still asked about the one before.
+    func testSignedInOnThePageWhileTheServerWasAsked() async {
+        let s = session()
+        await s.signedIn(signIn("ana", "app.1", ago: 60), web: jar)
+        signIn("bob", "page.1")
+        FakeAuthServer.before = {
+            FakeAuthServer.before = {}
+            DispatchQueue.main.sync { MainActor.assumeIsolated { self.pageHas("page.1") } }
+        }
+        let settled = await s.settle(web: jar)
+        XCTAssertEqual(pageToken, "page.1", "not put back to ana's")
+        XCTAssertEqual(settled, .same)
+        XCTAssertEqual(s.state, .signedIn(account("bob")))
+    }
+
+    /// The page's own Sign out: the server still knew the session when it was asked, the page's cookie is gone when it answers.
+    func testSignedOutOnThePageWhileTheServerWasAsked() async {
+        let s = session()
+        await s.signedIn(signIn("ana", "t.1"), web: jar)
+        FakeAuthServer.before = {
+            FakeAuthServer.before = { FakeAuthServer.rows = [:] }
+            DispatchQueue.main.sync { MainActor.assumeIsolated { self.jar.all = [] } }
+        }
+        let settled = await s.settle(web: jar)
+        XCTAssertNil(pageToken, "not signed in again")
+        XCTAssertEqual(settled, .same)
+        XCTAssertEqual(s.state, .needsSignIn(account("ana")))
     }
 
     /// The server still knew the session when it was asked, a moment before it was ended, and the page still has it.

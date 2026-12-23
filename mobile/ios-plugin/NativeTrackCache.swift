@@ -108,7 +108,7 @@ final class NativeTrackCache {
         cfg.httpMaximumConnectionsPerHost = 1
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
-        cfg.httpShouldSetCookies = false // the web view's session goes in the Cookie header
+        cfg.httpShouldSetCookies = false // the sign-in goes in the Cookie header
         let delegateQueue = OperationQueue()
         delegateQueue.underlyingQueue = queue
         delegateQueue.maxConcurrentOperationCount = 1
@@ -262,10 +262,11 @@ final class NativeTrackCache {
 
     func setCookieHeader(_ header: String?) {
         queue.async {
+            let first = !self.cookieReady, new = header != self.cookieHeader
             self.cookieHeader = header
-            let first = !self.cookieReady
             self.cookieReady = true
-            if first { self.replan() }
+            if new { self.authBlocked = false } // it was the last sign-in that was refused
+            if first || new { self.replan() }
         }
     }
 

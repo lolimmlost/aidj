@@ -434,12 +434,11 @@ final class OutboxTests: XCTestCase {
                                                     "userInitiatedSkip": false, "scrobble": true])
 
         let origin = URL(string: "https://aidj.example.com/")!
-        let get = r[1].urlRequest(origin: origin, cookie: "s=1")
+        let get = r[1].urlRequest(origin: origin)
         XCTAssertEqual(get.url?.absoluteString, "https://aidj.example.com/api/navidrome/rest/star?f=json&id=b")
         XCTAssertEqual(get.httpMethod, "GET")
-        XCTAssertEqual(get.value(forHTTPHeaderField: "Cookie"), "s=1")
         XCTAssertFalse(get.httpShouldHandleCookies)
-        let post = r[4].urlRequest(origin: origin, cookie: nil)
+        let post = r[4].urlRequest(origin: origin)
         XCTAssertEqual(post.httpMethod, "POST")
         XCTAssertEqual(post.url?.absoluteString, "https://aidj.example.com/api/listening-history/record")
         XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(post.httpBody)) as? NSDictionary, r[4].body as NSDictionary?)

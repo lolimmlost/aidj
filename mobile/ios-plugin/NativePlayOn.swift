@@ -134,6 +134,19 @@ final class PlayOnModel: ObservableObject {
         return true
     }
 
+    /// Somebody else signed in: their devices from now on. The line was the last one's.
+    func forget() {
+        work?.cancel()
+        (move, note, offline, pressed) = (nil, nil, nil, nil)
+        let phone = board.phoneId
+        board = PlayTargets.Board()
+        board.phoneId = phone
+        UserDefaults.standard.removeObject(forKey: "aidj.playOn.speaker")
+        (polledAt, saidHelloAt) = (.distantPast, .distantPast)
+        let link = link, on = loop != nil
+        Task { await link.close(); if on { await link.open() } }
+    }
+
     // MARK: Looking and listening
 
     private func turn() {
@@ -575,7 +588,7 @@ extension NativeAudioPlugin {
         }
     }
 
-    /// The playback socket, with the sign-in of the web view.
+    /// The playback socket, signed in.
     @available(iOS 15.0, *)
     @MainActor
     func playOnSocket() async -> URLRequest? {
@@ -583,12 +596,8 @@ extension NativeAudioPlugin {
         c.scheme = c.scheme == "http" ? "ws" : "wss"
         c.path = "/ws/playback"
         let client = AIDJClient(origin: origin)
-        await client.loadCookies(from: bridge?.webView)
-        return c.url.map { url in
-            var r = URLRequest(url: url)
-            r.setValue(client.cookieHeader, forHTTPHeaderField: "Cookie")
-            return r
-        }
+        await client.loadSignIn(from: bridge?.webView)
+        return c.url.map(client.request(url:))
     }
 
     /// Something the web page keeps in its localStorage.

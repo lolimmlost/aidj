@@ -273,13 +273,22 @@ public class NativeAudioPlugin: CAPPlugin {
         return Outbox(file: dir.appendingPathComponent("aidj-outbox.json"))
     }()
     private var flushingOutbox = false
-    /// Asked for while it was at it: a page that has loaded meanwhile can be somebody else's.
+    /// Asked for while it was at it: somebody else may have signed in meanwhile.
     private var flushAgain = false
-    /// Asked since the web page loaded: signing in or out always loads it anew (see learnAccount).
-    private var accountKnown = false
     /// A page from before native counted the plays: it does that itself while it listens (see prepare).
     private var pageCounts = false
-    /// The web view's sign-in cookie for the server, as last read (refreshCookies).
+    /// Who is signed in: the app's own sign-in, kept the same as the web page's (settleSignIn).
+    private(set) lazy var signIn: AIDJSession? = serverOrigin.map { AIDJSession(server: $0, secrets: AIDJSession.Keychain(server: $0)) }
+    /// When the page was last loaded again because it wasn't signed in as the app is.
+    private var signedPageInAt = Date.distantPast
+    /// For requests to the server: no cookie but the one we set, and a redirect to another address
+    /// goes without the sign-in.
+    private let requests: URLSession = {
+        let c = URLSessionConfiguration.default
+        c.httpShouldSetCookies = false
+        return URLSession(configuration: c, delegate: AIDJSession.Redirects(), delegateQueue: nil)
+    }()
+    /// The sign-in as a cookie for the server, as last read (refreshCookies).
     private var lastCookieHeader: String?
     /// From the web app's queue or the Settings page, whichever was last.
     private var crossfadeSec: Double {
@@ -370,6 +379,7 @@ public class NativeAudioPlugin: CAPPlugin {
     /// play on when the phone is locked, with its lock-screen buttons, and what waits in the outbox goes out.
     public override func load() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        if #available(iOS 15.0, *) { setUpSignIn() }
         setUp()
     }
 
@@ -381,7 +391,6 @@ public class NativeAudioPlugin: CAPPlugin {
         let pageCounts = call.getBool("nativePlays") != true
         DispatchQueue.main.async {
             self.pageCounts = pageCounts
-            self.accountKnown = false
             self.flushOutbox()
             do {
                 try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
@@ -481,11 +490,15 @@ public class NativeAudioPlugin: CAPPlugin {
             let kind: DownloadPlan.Network = path.status != .satisfied ? .offline
                 : path.isConstrained ? .constrained : path.isExpensive ? .cellular : .wifi
             DispatchQueue.main.async {
-                self?.onPath(path.status == .satisfied)
-                self?.networkKind = kind
-                self?.pushCacheConditions()
+                guard let self else { return }
+                let back = self.networkKind == .offline && kind != .offline
+                self.onPath(path.status == .satisfied)
+                self.networkKind = kind
+                self.signIn?.online = kind != .offline
+                self.pushCacheConditions()
                 // Also right after launch: plays and likes left from a previous offline session.
-                if kind != .offline { self?.flushOutbox() }
+                if kind != .offline { self.flushOutbox() }
+                if back, #available(iOS 15.0, *) { Task { await self.settleSignIn() } }
             }
         }
         pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
@@ -663,11 +676,13 @@ public class NativeAudioPlugin: CAPPlugin {
     }
 
     @objc func getState(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
+        Task { @MainActor in
+            // Only what is this person's own: the page would save it as whoever is signed in there.
+            var theirs = true
+            if #available(iOS 15.0, *) { theirs = await self.pageIsTheirs() }
             var s = self.stateDict()
-            // Not before it's known who is signed in now: the page would save them as that one.
-            s["pendingLikes"] = self.accountKnown ? self.pendingLikes.map(\.dict) : []
-            if call.getBool("withQueue") == true, self.activeDeck.currentItem != nil, let cur = self.currentTrack {
+            s["pendingLikes"] = theirs ? self.pendingLikes.map(\.dict) : []
+            if call.getBool("withQueue") == true, theirs, self.activeDeck.currentItem != nil, let cur = self.currentTrack {
                 // A page that has just loaded: what native has, for the store to follow.
                 let before = Array(self.behind.prefix(50).reversed())
                 var q: [String: Any] = [
@@ -894,7 +909,10 @@ public class NativeAudioPlugin: CAPPlugin {
             if url.isFileURL, let t = currentTrack, t.id == songId { source = t.url } // stored file was removed
             if let songId { diag("cache: streaming \(songId) (not stored yet)") }
         }
-        let item = AVPlayerItem(url: source)
+        // The app's sign-in goes with it: the web view's cookie gets to the player when iOS sees fit.
+        let own = source.isFileURL ? nil : signIn?.cookie
+        openedWith = own?.value
+        let item = AVPlayerItem(asset: AVURLAsset(url: source, options: own.map { [AVURLAssetHTTPCookiesKey: [$0]] }))
         // A new item can reuse a freed one's address: forget any failure recorded under it.
         if failedItems.count > 64 { failedItems.removeAll() }
         failedItems.remove(ObjectIdentifier(item))
@@ -929,6 +947,8 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
+    /// The sign-in the last song loaded was asked for with.
+    private var openedWith: String?
     /// Items on their way to where they start (seconds), silent until then.
     private var pendingSeek: [ObjectIdentifier: Double] = [:]
     /// Seconds the active deck has played silently (see checkMuted).
@@ -974,6 +994,7 @@ public class NativeAudioPlugin: CAPPlugin {
                   failedItems.insert(ObjectIdentifier(item)).inserted else { return }
             let err = item.error as NSError?
             diag("item failed: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")\(Self.errorLogSummary(item))")
+            if #available(iOS 15.0, *), Self.isRefused(err) { return songRefused(item) }
             let fromFile = discardStoredFileIfPlaying(item, why: "item failed")
             scheduleRecovery(reason: "item failed", transient: fromFile || Self.isTransient(err))
         default:
@@ -1058,8 +1079,38 @@ public class NativeAudioPlugin: CAPPlugin {
                   self.failedItems.insert(ObjectIdentifier(item)).inserted else { return }
             let err = n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
             self.diag("failed to play to end: \(err?.domain ?? "?") \(err?.code ?? 0) \(err?.localizedDescription ?? "")\(Self.errorLogSummary(item))")
+            if #available(iOS 15.0, *), Self.isRefused(err) { return self.songRefused(item) }
             let fromFile = self.discardStoredFileIfPlaying(item, why: "failed to play to end")
             self.scheduleRecovery(reason: "failed to play to end", transient: fromFile || Self.isTransient(err))
+        }
+    }
+
+    /// HTTP 401: the server doesn't take the sign-in the song was asked for with.
+    private static func isRefused(_ err: NSError?) -> Bool {
+        [err, err?.userInfo[NSUnderlyingErrorKey] as? NSError].contains { $0?.domain == NSURLErrorDomain && $0?.code == NSURLErrorUserAuthenticationRequired }
+    }
+
+    /// The page may have a newer sign-in: then the song is asked for again. Without one it isn't the
+    /// song's fault, and the next one would be refused too: only stored songs play until somebody signs in.
+    @available(iOS 15.0, *)
+    private func songRefused(_ item: AVPlayerItem) {
+        let with = openedWith
+        Task { @MainActor in
+            await settleSignIn()
+            guard wantsToPlay, item === activeDeck.currentItem else { return }
+            if let now = signIn?.cookie?.value, now != with {
+                diag("signed in again, asking for the song once more")
+                rebuildActiveItem(reason: "signed in again")
+                activeDeck.play()
+                armStuckTimer()
+            } else if needsSignIn {
+                NativeShell.tabs?.nowModel.flash("You're not signed in. Only songs on this iPhone can play.", seconds: 5)
+                if skipFailedTrack(why: "not signed in") { return }
+                userPause("not signed in")
+                emitRemote("pause")
+            } else { // signed in, and refused all the same
+                scheduleRecovery(reason: "refused", transient: false)
+            }
         }
     }
 
@@ -1187,7 +1238,7 @@ public class NativeAudioPlugin: CAPPlugin {
               let duration = currentDuration() else { return }
         let pos = currentPosition()
         let remaining = duration - pos
-        guard remaining <= crossfadeSec, remaining > 0.5, storedSongFirstWhileOffline(),
+        guard remaining <= crossfadeSec, remaining > 0.5, storedSongFirst(),
               let next = upcoming.first else { return }
         autoAdvancedFrom = current
         upcoming.removeFirst()
@@ -1243,8 +1294,8 @@ public class NativeAudioPlugin: CAPPlugin {
                                  userSkip: Bool = false) -> Bool {
         guard wantsToPlay || userSkip else { return false }
         var wrapped = false
-        // Nothing ahead, or nothing ahead that can play offline.
-        if upcoming.isEmpty || !storedSongFirstWhileOffline(), repeatMode == "all", let cur = currentTrack, !behind.isEmpty {
+        // Nothing ahead, or nothing ahead that can play.
+        if upcoming.isEmpty || !storedSongFirst(), repeatMode == "all", let cur = currentTrack, !behind.isEmpty {
             // Repeat all with no web app to send the next lap: start over from the top.
             // Each song once, in order (a web app's repeat-all `previous` repeats the list).
             var seen: Set<String> = [cur.id], lap: [Track] = []
@@ -1252,8 +1303,8 @@ public class NativeAudioPlugin: CAPPlugin {
             let rest = upcoming.filter { seen.insert($0.id).inserted } // not stored: they come round again
             let next = Array(lap.reversed()) + [cur] + rest
             // Nothing in it is on the phone either: stay here, with Back and Up next as they are.
-            guard networkKind != .offline || next.contains(where: { trackCache.has($0.id) }) else {
-                diag("repeat-all: offline, and no song of it is stored")
+            guard !storedOnly || next.contains(where: { trackCache.has($0.id) }) else {
+                diag("repeat-all: only stored songs can play, and none of it is")
                 return false
             }
             upcoming = next
@@ -1261,7 +1312,7 @@ public class NativeAudioPlugin: CAPPlugin {
             wrapped = true
             diag("repeat-all: from the top (\(upcoming.count) songs)")
         }
-        guard storedSongFirstWhileOffline(), let next = upcoming.first else { return false }
+        guard storedSongFirst(), let next = upcoming.first else { return false }
         upcoming.removeFirst()
         diag("\(reason) → \(next.id)")
         // The lap's last song is already at its end: not behind the first one too.
@@ -1322,7 +1373,7 @@ public class NativeAudioPlugin: CAPPlugin {
         }
         // Not to one the phone can't open (a WMA file): it only bounces forward again.
         while let b = behind.first, cantOpen.contains(b.id) { behind.removeFirst() }
-        if networkKind == .offline {
+        if storedOnly {
             while let b = behind.first, !trackCache.has(b.id) { behind.removeFirst() }
         }
         guard let prev = behind.first, let cur = currentTrack else {
@@ -1430,7 +1481,10 @@ public class NativeAudioPlugin: CAPPlugin {
 
     /// Native counts the plays and the outbox sends them. Not the web page: on a locked phone it
     /// sleeps, or is killed with what it hadn't read yet, and without signal its requests are lost.
-    private var countsPlays: Bool { !(pageCounts && hasListeners("trackChanged")) }
+    private var countsPlays: Bool {
+        guard #available(iOS 15.0, *) else { return false } // no sign-in of its own there, to send them with
+        return !(pageCounts && hasListeners("trackChanged"))
+    }
 
     /// `over`: why it ended, when it has.
     private func listen(_ t: Track, position: Double, duration: Double, over reason: String? = nil) -> Outbox.Listen {
@@ -1688,9 +1742,16 @@ public class NativeAudioPlugin: CAPPlugin {
         DispatchQueue.main.async { self.pushCacheConditions() }
     }
 
-    /// Downloads use the web view's session cookie, like the stream requests.
+    /// Downloads use the session's cookie, like the stream requests: the app's own, or until it is
+    /// signed in the web view's.
     /// `then` runs on the main thread once the cookie is handed to the downloader.
     private func refreshCookies(then: @escaping () -> Void = {}) {
+        if let own = signIn?.cookie {
+            let header = HTTPCookie.requestHeaderFields(with: [own])["Cookie"]
+            lastCookieHeader = header
+            trackCache.setCookieHeader(header)
+            return DispatchQueue.main.async(execute: then)
+        }
         // Before anything is queued (the native tab at launch) the app's own server is the host.
         // A stored song's URL is a file (no host): use the first web URL, else the app's own server.
         let web = ([currentTrack?.url] + upcoming.prefix(5).map { Optional($0.url) } + [bridge?.config.appStartServerURL])
@@ -1715,14 +1776,19 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
-    /// Offline, about to move on: bring the first stored song to the front. The ones it passes
-    /// stay queued behind it, for when the signal is back. False when nothing ahead can play.
-    private func storedSongFirstWhileOffline() -> Bool {
-        guard networkKind == .offline, !upcoming.isEmpty else { return true }
+    /// The server doesn't take the app's sign-in any more: somebody has to sign in again.
+    private var needsSignIn: Bool { if case .needsSignIn? = signIn?.state { return true }; return false }
+    /// Only stored songs can play.
+    private var storedOnly: Bool { networkKind == .offline || needsSignIn }
+
+    /// About to move on while only stored songs can play: bring the first one to the front. The ones it
+    /// passes stay queued behind it, for when the signal is back. False when nothing ahead can play.
+    private func storedSongFirst() -> Bool {
+        guard storedOnly, !upcoming.isEmpty else { return true }
         guard let i = upcoming.firstIndex(where: { trackCache.has($0.id) }) else { return false }
         if i > 0 {
             upcoming.insert(upcoming.remove(at: i), at: 0)
-            diag("offline: passed over \(i) songs not stored")
+            diag("\(networkKind == .offline ? "offline" : "not signed in"): passed over \(i) songs not stored")
         }
         return true
     }
@@ -2659,7 +2725,7 @@ extension NativeAudioPlugin: OfflinePlayer {
         return try await apiGet("api/navidrome/rest/\(endpoint)", p)
     }
 
-    /// GET one of the app's routes (e.g. api/lyrics) with the web view's sign-in cookie.
+    /// GET one of the app's routes (e.g. api/lyrics), signed in.
     func apiGet(_ path: String, _ params: [String: String]) async throws -> Data {
         guard let origin = serverOrigin else { throw SubsonicError.failed("no server address") }
         var c = URLComponents(url: origin.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
@@ -2667,7 +2733,7 @@ extension NativeAudioPlugin: OfflinePlayer {
         return try await send(URLRequest(url: c.url!, timeoutInterval: 20))
     }
 
-    /// POST JSON to one of the app's routes with the sign-in cookie.
+    /// POST JSON to one of the app's routes, signed in.
     func apiPost(_ path: String, _ body: [String: Any]) async throws -> Data {
         guard let origin = serverOrigin else { throw SubsonicError.failed("no server address") }
         var req = URLRequest(url: origin.appendingPathComponent(path), timeoutInterval: 20)
@@ -2689,15 +2755,23 @@ extension NativeAudioPlugin: OfflinePlayer {
         return try await send(req)
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
-        let cookie: String? = await withCheckedContinuation { cont in
-            DispatchQueue.main.async { self.refreshCookies { cont.resume(returning: self.lastCookieHeader) } }
-        }
+    private func send(_ request: URLRequest, again: Bool = true) async throws -> Data {
         var req = request
-        if let cookie { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let who = signIn?.credential
+        if let who { who.sign(&req) } else {
+            let cookie: String? = await withCheckedContinuation { cont in
+                DispatchQueue.main.async { self.refreshCookies { cont.resume(returning: self.lastCookieHeader) } }
+            }
+            if let cookie { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        }
+        let (data, resp) = try await requests.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 401 { throw SubsonicError.failed("not signed in: open the AIDJ tab and sign in") }
+        if code == 401 {
+            // The page may have a newer sign-in, or the server ended this one.
+            if #available(iOS 15.0, *) { await settleSignIn() }
+            if again, let now = signIn?.credential, now != who { return try await send(request, again: false) }
+            throw SubsonicError.failed("you're not signed in")
+        }
         guard (200..<300).contains(code) else { throw SubsonicError.failed("server answered \(code)") }
         return data
     }
@@ -2705,50 +2779,32 @@ extension NativeAudioPlugin: OfflinePlayer {
     /// Send what waits in the outbox, each thing as the account it belongs to.
     func flushOutbox() {
         guard !flushingOutbox else { flushAgain = true; return }
-        guard networkKind != .offline, !outbox.items.isEmpty || !accountKnown, let origin = serverOrigin else { return }
+        guard networkKind != .offline, !outbox.items.isEmpty, let who = signIn?.credential, let origin = serverOrigin else { return }
         flushingOutbox = true
         Task { @MainActor in
             defer {
                 self.flushingOutbox = false
                 if self.flushAgain { self.flushAgain = false; self.flushOutbox() }
             }
-            // One cookie for the whole round, the account's own: the round ends if someone else signs in.
-            let cookie: String? = await withCheckedContinuation { c in self.refreshCookies { c.resume(returning: self.lastCookieHeader) } }
-            guard await self.learnAccount(origin: origin, cookie: cookie) else { return }
-            var sent = 0, plays = 0
+            var sent = 0, plays = 0, refused = false
             self.outbox.startSending(leaving: self.hasListeners("remoteLike") ? Set(self.pendingLikes.map(\.seq)) : [])
             while let r = self.outbox.next() {
+                var req = r.urlRequest(origin: origin)
+                who.sign(&req)
                 let answer: Outbox.Answer
                 do {
-                    let (data, resp) = try await URLSession.shared.data(for: r.urlRequest(origin: origin, cookie: cookie))
+                    let (data, resp) = try await self.requests.data(for: req)
                     answer = Outbox.answer(status: (resp as? HTTPURLResponse)?.statusCode ?? 0, data: data)
                 } catch { answer = Outbox.answer(error: error) }
                 if case .saved = answer { sent += 1; plays += r.body == nil ? 0 : 1 }
+                if answer == .signedOut { refused = true }
                 if let line = self.outbox.answered(r, answer) { self.diag("outbox: \(line)") }
             }
             if sent > 0 { self.diag("outbox: sent \(sent) (\(self.outbox.items.count) waiting)") }
             if plays > 0 { self.notifyListeners("playsSaved", data: ["count": plays]) }
+            // With another sign-in than this one, what is left goes out (signInChanged).
+            if refused, #available(iOS 15.0, *) { await self.settleSignIn() }
         }
-    }
-
-    /// Until the native sign-in says who it is, with a cookie of its own: ask the server whose cookie
-    /// this is. False without an answer: it may be somebody else's by now, so nothing may be sent.
-    @MainActor private func learnAccount(origin: URL, cookie: String?) async -> Bool {
-        // disableRefresh: an answer that renews the session renews its cookie too, and the web view wouldn't get that.
-        guard let url = URL(string: "/api/auth/get-session?disableRefresh=true", relativeTo: origin) else { return false }
-        var r = URLRequest(url: url, timeoutInterval: 20)
-        r.httpShouldHandleCookies = false
-        if let cookie { r.setValue(cookie, forHTTPHeaderField: "Cookie") }
-        guard let (data, resp) = try? await URLSession.shared.data(for: r), (resp as? HTTPURLResponse)?.statusCode == 200,
-              let answer = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed),
-              !flushAgain else { return false }
-        let who = ((answer as? [String: Any])?["user"] as? [String: Any])?["id"] as? String // `null`: nobody
-        if who != outbox.account { pendingLikes = [] } // not for the next one's page: they wait in the outbox
-        outbox.account = who
-        // The page asked for these before this was known.
-        if !accountKnown { for l in pendingLikes { notifyListeners("remoteLike", data: l.dict) } }
-        accountKnown = true
-        return true
     }
 
     /// Play/Pause on a native screen. The web app hears it like a lock-screen press: a store
@@ -2841,5 +2897,105 @@ extension NativeAudioPlugin: OfflinePlayer {
 
     func offlineUpNext() -> [QueuedSong] {
         upcoming.prefix(min(100, shownAhead)).map { QueuedSong(id: $0.id, title: $0.title, artist: $0.artist, source: $0.source) }
+    }
+}
+
+// MARK: - Signing in
+
+@available(iOS 15.0, *)
+extension NativeAudioPlugin {
+    @MainActor private var webCookies: NativeSignIn.WebCookies? { bridge?.webView.map { NativeSignIn.WebCookies($0) } }
+
+    /// Before the page loads, and without one.
+    private func setUpSignIn() {
+        guard let signIn else { return }
+        signIn.log = { [weak self] in self?.diag($0) }
+        signIn.join("player") { [weak self] in if $0.from != nil { self?.forgetPerson() } }
+        signIn.onChange { [weak self] _ in self?.signInChanged() }
+        signInChanged() // signed in since an earlier start: that is no change
+        for name in [UIApplication.willEnterForegroundNotification, UIApplication.protectedDataDidBecomeAvailableNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { await self?.settleSignIn() }
+            }
+        }
+        // After each page load, the first one too: signing in and out there end with one. Not before
+        // it: the web view's cookies may not be there yet.
+        guard let web = bridge?.webView else { return }
+        kvo.append(web.observe(\.isLoading) { [weak self] web, _ in
+            if !web.isLoading { Task { await self?.settleSignIn() } }
+        })
+    }
+
+    /// Signed in, out, or online again.
+    private func signInChanged() {
+        outbox.account = signIn?.credential?.account
+        guard let cookie = signIn?.cookie else { return }
+        HTTPCookieStorage.shared.setCookie(cookie) // covers take it from there
+        refreshCookies()
+        flushOutbox()
+        Task { @MainActor in NativeShell.tabs?.libraryModel.loadIfNeeded() }
+    }
+
+    /// Make the app's sign-in and the page's the same (AIDJSession.settle).
+    @MainActor private func settleSignIn() async {
+        guard let signIn, await signIn.settle(web: webCookies) == .pageChanged else { return }
+        // Should the web view not keep the cookie, it would be loaded over and over.
+        guard Date().timeIntervalSince(signedPageInAt) > 30 else { return diag("sign-in: the page doesn't keep it") }
+        signedPageInAt = Date()
+        diag("sign-in: the page has the app's now, loading it again")
+        reloadWebApp()
+    }
+
+    /// The page is signed in as the person whose queue and likes are kept here. Without an answer
+    /// from the server in 3 s it isn't: the page's player waits for this.
+    @MainActor private func pageIsTheirs() async -> Bool {
+        guard let signIn, let web = webCookies else { return true }
+        if await signIn.isShared(with: web) { return true }
+        var settled = false
+        Task { await settleSignIn(); settled = true }
+        for _ in 0..<30 where !settled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        return await signIn.isShared(with: web)
+    }
+
+    /// The sign-in sheet, over whatever is showing.
+    @MainActor func showSignIn() {
+        guard let signIn, var top: UIViewController = NativeShell.tabs ?? bridge?.viewController else { return }
+        while let p = top.presentedViewController { top = p }
+        top.present(NativeSignIn.sheet(signIn, web: webCookies) { [weak self] in self?.reloadWebApp() }, animated: true)
+    }
+
+    /// Somebody else signs in: nothing of the last one stays in the player. Their plays and likes
+    /// wait in the outbox, for them; the songs stored are the server's, the same for everyone.
+    private func forgetPerson() {
+        diag("sign-in: somebody else, the queue, likes and settings kept here are cleared")
+        outbox.playOver()
+        webPlayFallback?.cancel()
+        webPlayFallback = nil
+        playedWithoutWeb = nil
+        for t in [positionTimer, stuckTimer] { t?.invalidate() }
+        retryWork?.cancel()
+        isRecovering = false
+        cancelFade(promoteIncoming: false)
+        wantsToPlay = false
+        for deck in [deckA, deckB] { deck.pause(); deck.replaceCurrentItem(with: nil) }
+        (currentSongId, currentTrack, cued, currentMeta) = (nil, nil, nil, ("", "", nil, nil))
+        (reachedEnd, pausedAt, startedAt, autoAdvancedFrom, lastPlayingPosition) = (false, nil, nil, nil, 0)
+        queueGeneration += 1 // songs asked for the last one don't come in any more
+        (upcoming, behind, moreAhead, lapAhead) = ([], [], 0, nil)
+        (undoLabel, redoLabel, shuffleOn, unshuffledOrder, repeatMode) = (nil, nil, false, [], "off")
+        (playingFrom, playingFromIds, aiPicked, playedSinceDrip) = (nil, [], [], 0)
+        (remoteDevice, remoteSong, skipsNatively, sleepTimer) = (nil, nil, false, nil)
+        (webList, changedAt, playingSince) = (.has, .distantPast, .distantPast)
+        (pendingLikes, likedById, userLiked) = ([], [:], nil)
+        AIDJPreferences.onThisPhone = nil
+        for key in ["webAIDJ", "crossfadeSec", "dripEvery", "refillAt", "refillBatch"] { UserDefaults.standard.removeObject(forKey: "aidj." + key) }
+        URLCache.shared.removeAllCachedResponses()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        refreshCache()
+        emitStateIfChanged(force: true)
+        Task { @MainActor in
+            PlayOnModel.shared.forget()
+            NativeShell.tabs?.libraryModel.forget()
+        }
     }
 }

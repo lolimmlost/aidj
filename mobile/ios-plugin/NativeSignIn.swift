@@ -49,6 +49,13 @@ struct NativeSignIn: View {
         .interactiveDismissDisabled(model.busy)
         .onAppear { typing = model.email.isEmpty ? .email : .password }
         .onChange(of: model.isPassword) { typing = $0 ? .password : .code } // VoiceOver goes along
+        .onChange(of: model.busy) { busy in
+            // A field that can't be used loses the cursor, and SwiftUI doesn't notice: let go of it first.
+            typing = nil
+            // With VoiceOver what went wrong is read first.
+            guard !busy, model.problem == nil || !UIAccessibility.isVoiceOverRunning else { return }
+            DispatchQueue.main.async { typing = model.isPassword ? .password : .code }
+        }
         .onChange(of: model.problem) { onProblem = $0 != nil } // and reads what went wrong
     }
 
