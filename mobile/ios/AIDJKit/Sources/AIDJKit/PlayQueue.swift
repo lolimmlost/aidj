@@ -724,6 +724,17 @@ extension PlayQueue {
 // MARK: - Reading a saved one
 
 extension PlayQueue {
+    /// The list as the app's player still holds it itself: its songs, each with where it came from, and
+    /// the one playing. `original`: shuffle is on, and these are the song ids in their own order.
+    public init(_ songs: [(song: LibrarySong, source: Source?)], at index: Int, original: [String]? = nil, repeatMode: Repeat = .off) {
+        self.repeatMode = repeatMode
+        guard songs.indices.contains(index) else { return }
+        list = songs.enumerated().map { Entry(id: $0.offset + 1, song: $0.element.song, source: $0.element.source, addedBy: nil) }
+        lastId = list.count
+        at = index
+        own = original.map(ids(inOrder:))
+    }
+
     /// A damaged file can still read well: a queue whose numbers don't fit together is refused, so
     /// that one that was read never crashes.
     public init(from decoder: Decoder) throws {

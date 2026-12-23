@@ -9,7 +9,7 @@ import { scrobbleSong, scrobbleAtThreshold } from '@/lib/services/navidrome';
 import { NativeAudio, isNativeAudioAvailable, type NativeTrack, type NativeRemoteLike, type NativeSongRef, type NativeQueueCommand, type NativeTrackSource, type NativeList, type NativeRemoteCommand } from '@/lib/mobile/native-audio';
 import { nativeLog, nativeProblem, isProblemDiagnostic, tagNativeSession } from '@/lib/mobile/native-telemetry';
 import { followedPosition } from '@/lib/services/playback-handoff';
-import { serverIso, stampAfter } from '@/lib/utils/server-clock';
+import { deviceTime, serverIso, stampAfter } from '@/lib/utils/server-clock';
 import { announcePlayback, placePicked } from './usePlaybackSync';
 import { useSpeakerOutput } from '@/lib/stores/speaker-output';
 import type { Song } from './useDualDeckAudio';
@@ -341,6 +341,23 @@ export function withNativeQueue(playlist: StoreSong[], at: number, list: NativeL
   return { playlist: next, index: head.length };
 }
 
+/**
+ * The AI DJ's picks from while the page slept, put into the store's list: each behind the song it followed there.
+ * They are no edit of yours, so they don't make the phone's list newer than one you changed on another device.
+ */
+export function withPicks(playlist: StoreSong[], songs: NativeList['songs']): StoreSong[] {
+  const have = new Set(playlist.map((x) => x.id));
+  let out = playlist;
+  songs.forEach((x, i) => {
+    if ((x.source !== 'ai' && x.source !== 'drip') || i === 0 || have.has(x.id)) return;
+    const at = out.findIndex((y) => y.id === songs[i - 1].id);
+    if (at < 0) return;
+    out = [...out.slice(0, at + 1), ...songsFromNative([x]), ...out.slice(at + 1)];
+    have.add(x.id);
+  });
+  return out;
+}
+
 /** Native's repeat-all queue goes round several times, for a locked phone: once around it. */
 export function oneLap({ songs, index }: Pick<NativeList, 'songs' | 'index'>): Pick<NativeList, 'songs' | 'index'> {
   const current = songs[index];
@@ -556,13 +573,22 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
     /** Holding: what does native have now, and can the store follow it yet? */
     const settle = async (known?: NativeState | null) => {
       const ask = ++asks;
-      const st = known ?? await NativeAudio.getState({ withQueue: true }).catch(() => null);
+      const st = known ?? await NativeAudio.getState({ withQueue: true, kept: true }).catch(() => null);
       if (disposed || !holding || ask !== asks) return; // asked again since: that answer decides
       if (st) followOrWait(st);
       if (!holding || waiting.length === 0) return;
       // Something was pressed and the store can't follow: no answer, or an old app with a song it doesn't have.
       if (waiting.some((w) => w.must)) letGo();
       else waiting.length = 0;
+    };
+
+    /** Native has a song, or has just started one: the store follows, as soon as it can. */
+    const hold = (known?: NativeState) => {
+      release();
+      holding = true;
+      late = false;
+      holdTimer = setTimeout(() => { late = true; void settle(); }, SERVER_QUEUE_WAIT_MS);
+      void settle(known);
     };
 
     /** Follow native, or go on without it, unless it is too early to tell. */
@@ -590,11 +616,19 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         if (playing || force) followList(list, state);
         return;
       }
-      // The server has this queue, with what native doesn't hold. Wait until it's back.
-      if (!s.queueUpdatedAt && s.playlist.length === 0 && !force && !late) return;
-      const newer = !!list?.changedAt && serverIso(list.changedAt) > (s.queueUpdatedAt ?? '');
+      // The server has this queue, with what native doesn't hold (a long list's start, the order shuffle goes back
+      // to), or a newer one. Wait until it's back, however long that takes: native plays on by itself. Only for an
+      // app that needs the page for that (up to rev50) its own list has to do after a while.
+      if (!s.queueUpdatedAt && s.playlist.length === 0 && !force && !(late && playing && !list?.listAt)) return;
+      const isNewer = (ms?: number) => !!ms && serverIso(ms) > (s.queueUpdatedAt ?? '');
+      // The list has its own time: the phone going on to its next song, or a pause, doesn't undo what
+      // another device has done to the list since.
+      const newer = isNewer(list?.listAt ?? list?.changedAt);
+      const playlist = list ? withPicks(s.playlist, list.songs) : s.playlist;
+      const at = same ? playlist.indexOf(s.playlist[s.currentSongIndex]) : playlist.findIndex((x) => x.id === st.songId);
+      const songIsNewer = at >= 0 && isNewer(list?.changedAt);
       // Paused here, and played on elsewhere or changed in the page since: the store is right.
-      if (!playing && (s.remoteDevice?.isPlaying || (!newer && !same))) return letGo();
+      if (!playing && (s.remoteDevice?.isPlaying || (!newer && !same && !songIsNewer))) return letGo();
       if (!playing) {
         state.positionAt = list?.changedAt ? serverIso(list.changedAt) : undefined;
         // Paused here, and the store's place for the song is newer: another device played it on.
@@ -607,12 +641,11 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           }
         }
       }
-      const at = same ? s.currentSongIndex : s.playlist.findIndex((x) => x.id === st.songId);
       if (at >= 0) {
         // Shuffled on a native screen without the page: that order is the one. A build that doesn't
         // say when (up to rev46, it leaves `shuffle` out) is believed.
         const shuffledThere = !!list?.original?.length && !s.isShuffled && (newer || list.shuffle === undefined);
-        const q = list && (newer || shuffledThere) ? withNativeQueue(s.playlist, at, list) : { playlist: s.playlist, index: at };
+        const q = list && (newer || shuffledThere) ? withNativeQueue(playlist, at, list) : { playlist, index: at };
         const byId = new Map(q.playlist.map((x) => [x.id, x]));
         const originalQueue = (list?.original ?? []).map((id) => byId.get(id)).filter((x): x is StoreSong => !!x);
         follow(q.playlist, q.index, state, list ? {
@@ -723,6 +756,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const key = JSON.stringify([
         current?.id ?? null, moreAhead, lapAhead, undo, redo, s.crossfadeDuration, repeatMode, remoteSkips, s.isShuffled, aiDJ, aiDJTopUpAt, aiDJBatch, aiDJDripEvery, remoteDevice, remoteSong, remoteStart, !!followed,
         s.isPlaying || followed ? null : Math.round(s.currentTime), // paused: native shows this place, and another device can move it
+        s.queueUpdatedAt, // stamped a moment after the change itself
         tracks.map((t) => [t.id, t.liked, t.source]), previous.map((t) => [t.id, t.liked]),
       ]);
       topUpAIDJ();
@@ -737,6 +771,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         redo,
         previous,
         currentSongId: current?.id ?? null,
+        ...(s.queueUpdatedAt ? { listAt: deviceTime(s.queueUpdatedAt) } : {}),
         // Shown paused on the native screens while native has nothing loaded (app
         // relaunched); Play there starts it from here (#620).
         current: current ? nativeTrack(current) : null,
@@ -1023,16 +1058,14 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       }
     };
 
-    void NativeAudio.prepare({ nativePlays: true }).then(() => NativeAudio.getState({ withQueue: true }).catch(() => null)).then((st) => {
+    void NativeAudio.prepare({ nativePlays: true }).then(() => NativeAudio.getState({ withQueue: true, kept: true }).catch(() => null)).then((st) => {
       if (disposed) return;
       ready = true;
       tagNativeSession();
       nativeLog('info', 'prepared');
-      if (st?.songId && (st.isPlaying || st.queue) && loadedIdRef.current !== st.songId) {
+      if (!holding && st?.songId && (st.isPlaying || st.queue) && loadedIdRef.current !== st.songId) {
         nativeLog('info', 'native already has a song', { songId: st.songId, playing: st.isPlaying, known: st.queue ? !st.queue.unknown : undefined, count: st.queue?.songs.length });
-        holding = true;
-        holdTimer = setTimeout(() => { late = true; void settle(); }, SERVER_QUEUE_WAIT_MS);
-        void settle(st);
+        hold(st);
       }
       sync();
       pushQueue();
@@ -1067,7 +1100,8 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       if (songChanged || s.playlist !== prev.playlist || s.currentSongIndex !== prev.currentSongIndex
           || s.crossfadeDuration !== prev.crossfadeDuration || s.repeatMode !== prev.repeatMode
           || s.isShuffled !== prev.isShuffled || s.remoteDevice !== prev.remoteDevice
-          || s.aiDJEnabled !== prev.aiDJEnabled) {
+          || s.aiDJEnabled !== prev.aiDJEnabled
+          || s.queueUpdatedAt !== prev.queueUpdatedAt) { // the time of a change comes a moment after it
         pushQueue();
       }
     });
@@ -1248,6 +1282,10 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       // (player bar, queue, AI DJ, scrobbles) without asking native to start it again.
       // (A shuffled play is followed by a `shuffle` command with the original order.)
       NativeAudio.addListener('queueReplaced', (r) => {
+        // The queue the phone kept, started before this page has one. The server has it too, with what the
+        // phone doesn't hold (a long list's start, the order shuffle goes back to): wait for it, as for a song
+        // that was playing already.
+        if (r.unknown === false) return hold();
         followList(r, { playing: true, positionSec: 0, startedAt: stampAfter(useAudioStore.getState().remoteDevice?.playStateUpdatedAt) });
       }),
 

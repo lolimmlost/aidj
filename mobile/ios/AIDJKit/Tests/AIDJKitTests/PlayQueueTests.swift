@@ -1401,6 +1401,39 @@ final class PlayQueueStoreTests: XCTestCase {
         XCTAssertEqual(store.load(), .init())
     }
 
+    /// The list as the app's player holds it, until it uses PlayQueue itself.
+    func testKeepsTheListOfThePlayer() {
+        let store = PlayQueueStore(file: file) { XCTFail($0) }
+        let list = zip(songs("abcab"), [nil, .next, .ai, .drip, nil] as [PlayQueue.Source?]).map { (song: $0, source: $1) }
+        for mode in PlayQueue.Repeat.allCases {
+            let q = PlayQueue(list, at: 2, original: ["b", "a", "c"], repeatMode: mode)
+            XCTAssertTrue(store.save(.init(queue: q, changedAt: noon, listAt: noon - 60, owner: "me", more: 154)))
+            let read = store.load()
+            XCTAssertEqual(read, .init(queue: q, changedAt: noon, listAt: noon - 60, owner: "me", more: 154))
+            XCTAssertEqual(read.queue.text, "ab[c]ab")
+            XCTAssertEqual(read.queue.sources, [nil, "next", "ai", "drip", nil])
+            XCTAssertEqual(read.queue.rows, mode == .all ? "abab" : "ab")
+            XCTAssertEqual(read.queue.original?.map(\.song.id), ["b", "a", "c"])
+            XCTAssertEqual(read.queue.repeatMode, mode)
+            use(read.queue)
+        }
+        XCTAssertFalse(PlayQueue(list, at: 2).isShuffled)
+        XCTAssertTrue(PlayQueue(list, at: 2, original: []).isShuffled) // the page keeps the order itself
+        for none in [PlayQueue([], at: 0), PlayQueue(list, at: 5), PlayQueue(list, at: -1)] { XCTAssertNil(none.current) }
+    }
+
+    /// What a later version adds may be missing.
+    func testReadsAFileWithoutTheNewerFields() throws {
+        let store = PlayQueueStore(file: file) { XCTFail($0) }
+        store.save(.init(queue: queue("a[b]"), changedAt: noon, listAt: noon, owner: "me", more: 1))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        var inner = try XCTUnwrap(json["saved"] as? [String: Any])
+        for key in ["listAt", "owner", "more"] { XCTAssertNotNil(inner.removeValue(forKey: key)) }
+        json["saved"] = inner
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        XCTAssertEqual(store.load(), .init(queue: queue("a[b]"), changedAt: noon))
+    }
+
     /// Bug 2: an old position got a new time on the way, and won from where another device was.
     func testThePositionKeepsItsTimeAndItsSong() {
         let store = PlayQueueStore(file: file)

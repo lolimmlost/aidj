@@ -31,7 +31,7 @@ Rules for `Sources/AIDJKit`:
 | Signing in (`AIDJSession`: who is signed in, `SignInClient`: Better Auth's routes) | AIDJKit; the sheet and the web view's cookies in `NativeSignIn.swift` | the queue and device sync `join` it too, once they are wired in |
 | Server client (`AIDJClient`) | AIDJKit, used by the DJ and Play on | also the plugin's artwork, scrobbles, likes, AI DJ top-ups |
 | Mix math (`MixMath`: sync, crossfader, bar mixes, next picks) | AIDJKit | |
-| Queue rules (upcoming, previous, repeat, end of queue) | JS (`useNativeAudioEngine.ts`) + plugin | `PlayQueue` in AIDJKit, checked against shared JSON fixtures that the JS tests use too |
+| Queue rules (upcoming, previous, repeat, end of queue) | JS (`useNativeAudioEngine.ts`) + plugin | `PlayQueue` in AIDJKit, checked against shared JSON fixtures that the JS tests use too. Its file (`PlayQueueStore`) is in use already: the plugin keeps its own list in it over a restart |
 | Player engine (two AVPlayer decks, crossfade, recovery) | `NativeAudioPlugin.swift` | `PlayerEngine` in AIDJKit, with a delegate for events |
 | Now Playing + remote commands + artwork | plugin | `NowPlayingCenter` with one owner at a time (player or DJ), replacing the DJ's hand-off hook |
 | Audio session, interruptions, routes | plugin | `AudioSessionMonitor` |

@@ -32,13 +32,23 @@ public struct PlayQueueStore {
     public struct Saved: Codable, Equatable {
         public var queue: PlayQueue
         public var position: Position?
-        /// When the queue last changed here: tells whether this one or the server's is newer.
+        /// When the queue last changed here, also by going to another song.
         public var changedAt: Date?
+        /// When the list itself did: tells whether this one or the server's is newer.
+        public var listAt: Date?
+        /// Whose it is: an account's id.
+        public var owner: String?
+        /// Songs that come after these, which the app never got.
+        public var more: Int?
 
-        public init(queue: PlayQueue = PlayQueue(), position: Position? = nil, changedAt: Date? = nil) {
+        public init(queue: PlayQueue = PlayQueue(), position: Position? = nil, changedAt: Date? = nil,
+                    listAt: Date? = nil, owner: String? = nil, more: Int? = nil) {
             self.queue = queue
             self.position = position
             self.changedAt = changedAt
+            self.listAt = listAt
+            self.owner = owner
+            self.more = more
         }
     }
 

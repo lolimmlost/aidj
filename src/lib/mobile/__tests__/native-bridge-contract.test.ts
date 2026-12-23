@@ -57,8 +57,9 @@ const swiftQueueOps = uniqueSorted([
   ...all(/"op": edit\.isUndo \? "(\w+)"/g, swift),
   ...all(/"op": edit\.isUndo \? "\w+" : "(\w+)"/g, swift),
 ]);
-/** What getState puts in `queue`. */
-const swiftList = swift.slice(swift.indexOf('var q: [String: Any] = ['), swift.indexOf('s["queue"] = q'));
+/** What getState puts in `queue` (listDict). */
+const swiftListStart = swift.indexOf('var q: [String: Any] = [');
+const swiftList = swift.slice(swiftListStart, swift.indexOf('return q\n', swiftListStart));
 const swiftListFields = uniqueSorted([...all(/^\s+"(\w+)":/gm, swiftList), ...all(/q\["(\w+)"\]/g, swiftList)]);
 
 describe('NativeAudio bridge contract (TS ↔ ObjC ↔ Swift)', () => {
