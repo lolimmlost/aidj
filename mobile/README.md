@@ -47,10 +47,14 @@ server; a standalone build is tracked in #553 and #558.
   `setNowPlayingLiked`); a tap is queued in native with its song id, sent as
   `remoteLike`, and acked with `ackRemoteLikes` once the server saved it (a
   failed save stays in native and is retried). Native only handles skips while
-  it plays the store's song (#577, #617).
+  it plays the store's song (#577, #617). With the AI DJ on it also keeps the
+  queue filled, and after the last song, or Next on it, it goes on with the AI
+  DJ's songs as soon as they are there.
 - **Native reports back** with `positionChange` (about once a second),
   `audioStateChange` (transitions only), `trackEnded` (the native queue ran
   out), `remoteCommand` (lock screen and headset), `recovery` and `diagnostic`.
+  A sleeping page hears of all this when it wakes, so the end and the presses
+  say when (`at`): what is too late must not start or skip anything.
 
 ### Adding a method or event to the bridge
 
