@@ -1,10 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { scrobbleSong } from '@/lib/services/navidrome';
 import { toast } from '@/lib/toast';
 import { Song, type SetActiveDeckOptions } from './useDualDeckAudio';
 import { handleAutoplayBlocked, isAutoplayBlocked } from '@/lib/utils/audio-unlock';
-import { takePendingHandoffSeek } from '@/lib/services/playback-handoff';
+import { requestHandoffSeek, takePendingHandoffSeek } from '@/lib/services/playback-handoff';
 
 export interface UseSongLoaderOptions {
   playlist: Song[];
@@ -33,6 +33,23 @@ export interface UseSongLoaderOptions {
   clearCrossfade: () => void;
   /** false = this engine is off (the iOS native player owns playback). Default true. */
   enabled?: boolean;
+}
+
+/**
+ * Why a song didn't load: an <audio> doesn't say. Only `song` is a reason to pass over it; without a
+ * sign-in or a connection the next one won't load either.
+ */
+export async function whyNotLoaded(url: string): Promise<'song' | 'signed out' | 'no connection'> {
+  try {
+    const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, credentials: 'include', cache: 'no-store' });
+    void res.body?.cancel().catch(() => {});
+    if (res.status === 401) return 'signed out';
+    // A proxy's own page: the server is just starting again.
+    if (res.status >= 502 && res.headers.get('content-type')?.includes('html')) return 'no connection';
+    return 'song';
+  } catch {
+    return 'no connection';
+  }
 }
 
 /**
@@ -77,6 +94,21 @@ export function useSongLoader({
   // usually mean the library/network is slow, not that songs are unavailable —
   // so we pause playback rather than nuking the queue.
   const consecutiveTimeoutsRef = useRef(0);
+
+  // A song that didn't load while this device was paused: Play loads it once more.
+  const notLoadedRef = useRef<string | null>(null);
+  const [again, setAgain] = useState(0);
+  const isPlaying = useAudioStore((s) => s.isPlaying);
+  useEffect(() => {
+    const id = notLoadedRef.current;
+    if (!enabled || !isPlaying || !id) return;
+    notLoadedRef.current = null;
+    const { playlist: queue, currentSongIndex: at, currentTime } = useAudioStore.getState();
+    if (queue[at]?.id !== id) return;
+    if (currentTime > 1) requestHandoffSeek({ songId: id, positionSec: currentTime });
+    currentSongIdRef.current = null;
+    setAgain((n) => n + 1);
+  }, [enabled, isPlaying, currentSongIdRef]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -268,11 +300,28 @@ export function useSongLoader({
 
         // Shared skip logic for hard errors only (not timeouts).
         // Hard errors mean the file is genuinely unavailable.
-        const skipUnavailableSong = (reason: string) => {
+        const skipUnavailableSong = async (reason: string) => {
           setIsLoading(false);
-          consecutiveFailuresRef.current++;
+          // The queue is everybody's: only the device that plays takes a song out of it. A paused one loads
+          // what plays elsewhere too, and removed song after song for all of them when it couldn't.
+          if (!useAudioStore.getState().isPlaying) {
+            notLoadedRef.current = song.id;
+            return;
+          }
+          const why = await whyNotLoaded(song.url);
           const state = useAudioStore.getState();
           const failedSong = state.playlist[state.currentSongIndex];
+          if (failedSong?.id !== song.id) return; // another one was picked meanwhile
+          if (why !== 'song' || !state.isPlaying) {
+            notLoadedRef.current = song.id;
+            if (!state.isPlaying) return;
+            console.warn(`[PLAYER] "${song.id}" not loaded: ${why}, pausing`);
+            toast.error(why === 'signed out' ? "You're signed out. Sign in to play." : "Can't reach the server. Tap play to try again.",
+              why === 'signed out' ? { action: { label: 'Sign in', onClick: () => window.location.assign('/login') } } : undefined);
+            setIsPlaying(false);
+            return;
+          }
+          consecutiveFailuresRef.current++;
           const songName = failedSong?.title || failedSong?.name || 'Unknown';
           const artistName = failedSong?.artist || '';
 
@@ -350,7 +399,7 @@ export function useSongLoader({
           // loaded: that's not the song being unavailable (#311).
           if (!errorDeck.getAttribute('src')) return;
           console.error('Audio load error:', errorDeck?.error);
-          skipUnavailableSong('unavailable');
+          void skipUnavailableSong('unavailable');
         };
 
         canPlayHandlerRef.current = handleCanPlay;
@@ -399,6 +448,6 @@ export function useSongLoader({
         };
       }
     }
-  }, [enabled, currentSongIndex, playlist, loadSong, getActiveDeck, setIsPlaying, setCurrentTime, clearCrossfade, crossfadeInProgressRef, crossfadeJustCompletedRef, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef, playbackSnapshotRef, hasScrobbledRef, scrobbleThresholdReachedRef, canPlayHandlerRef, errorHandlerRef, ensureGraphInitializedRef, consecutiveFailuresRef, setIsLoading]);
+  }, [enabled, again, currentSongIndex, playlist, loadSong, getActiveDeck, setIsPlaying, setCurrentTime, clearCrossfade, crossfadeInProgressRef, crossfadeJustCompletedRef, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef, playbackSnapshotRef, hasScrobbledRef, scrobbleThresholdReachedRef, canPlayHandlerRef, errorHandlerRef, ensureGraphInitializedRef, consecutiveFailuresRef, setIsLoading]);
 
 }

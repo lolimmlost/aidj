@@ -1,0 +1,150 @@
+/**
+ * The end of a short queue with the AI DJ on. Seen live on 2026-12-23: a list of one song waited 27 s for the
+ * AI DJ, and Next on the last song did nothing.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Song } from '@/lib/types/song';
+import { useAudioStore } from '../audio';
+import { usePreferencesStore } from '../preferences';
+
+vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn(), success: vi.fn() } }));
+
+const song = (id: string): Song => ({ id, name: id, title: id, artist: `artist ${id}`, albumId: 'al', duration: 200, track: 1, url: `/s/${id}` }) as Song;
+const S = () => useAudioStore.getState();
+const ids = () => S().playlist.map((x) => x.id);
+const playing = () => S().playlist[S().currentSongIndex]?.id;
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+let asked: number;
+/** What the AI DJ finds, and how long it takes. */
+let finds: () => string[], takes: number;
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: Date.parse('2026-12-23T19:38:00Z') });
+  asked = 0; takes = 1500;
+  let n = 0;
+  finds = () => [1, 2, 3].map(() => `ai${++n}`);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (!String(url).includes('ai-dj/recommendations')) return new Response('{}');
+    asked++;
+    await new Promise((r) => setTimeout(r, takes));
+    return new Response(JSON.stringify({ recommendations: finds().map(song), skipAutoRefresh: true }));
+  }));
+  for (const f of ['log', 'warn', 'error'] as const) vi.spyOn(console, f).mockImplementation(() => {});
+  const p = usePreferencesStore.getState().preferences;
+  usePreferencesStore.setState({ preferences: { ...p, recommendationSettings: { ...p.recommendationSettings, aiEnabled: true, aiDJEnabled: true, aiDJQueueThreshold: 2, aiDJBatchSize: 3 } } });
+  useAudioStore.setState({
+    playlist: [song('rumination')], currentSongIndex: 0, isPlaying: true, repeatMode: 'off', remoteDevice: null, aiDJEnabled: true, aiDJIsLoading: false, aiDJNext: null,
+    aiDJLastQueueTime: 0, aiDJUserActionInProgress: false, songsPlayedSinceLastRec: 0, aiQueuedSongIds: new Set(), aiDJRecentlyRecommended: [],
+  });
+});
+afterEach(async () => { await pass(60_000); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe('asking the AI DJ', () => {
+  it('with nothing left to play it is asked at once, also right after an earlier list', async () => {
+    useAudioStore.setState({ aiDJLastQueueTime: Date.now() - 7000 });
+    void S().monitorQueueForAIDJ({ minAhead: 8 });
+    await pass(1600);
+    expect(ids()).toEqual(['rumination', 'ai1', 'ai2', 'ai3']);
+  });
+
+  it('with something left it waits its 10 s, and then asks by itself', async () => {
+    useAudioStore.setState({ playlist: ['a', 'b'].map(song), aiDJLastQueueTime: Date.now() - 7000 });
+    void S().monitorQueueForAIDJ({ minAhead: 8 });
+    await pass(2500);
+    expect(asked).toBe(0);
+    await pass(2200);
+    expect([asked, ids().length]).toEqual([1, 5]);
+  });
+
+  it('asked while you were adding songs: once more when you are done', async () => {
+    useAudioStore.setState({ aiDJUserActionInProgress: true });
+    void S().monitorQueueForAIDJ({ minAhead: 8 });
+    setTimeout(() => useAudioStore.setState({ aiDJUserActionInProgress: false }), 2000);
+    await pass(1900);
+    expect(asked).toBe(0);
+    await pass(3000);
+    expect(ids()).toEqual(['rumination', 'ai1', 'ai2', 'ai3']);
+  });
+
+  it('but not when you added enough yourself', async () => {
+    useAudioStore.setState({ aiDJUserActionInProgress: true });
+    void S().monitorQueueForAIDJ();
+    useAudioStore.setState({ playlist: ['a', 'b', 'c', 'd', 'e'].map(song), aiDJUserActionInProgress: false });
+    await pass(20_000);
+    expect(asked).toBe(0);
+  });
+
+  it('only the device that plays asks: two answers would replace each other', async () => {
+    useAudioStore.setState({ isPlaying: false, remoteDevice: { deviceId: 'pc', deviceName: 'Computer', isPlaying: true } as never });
+    void S().monitorQueueForAIDJ({ minAhead: 8 });
+    await pass(20_000);
+    expect(asked).toBe(0);
+  });
+});
+
+describe('the last song', () => {
+  it('Next: it plays on until the AI DJ has found songs, and then goes to the first', async () => {
+    S().nextSong(true);
+    expect([playing(), S().isPlaying]).toEqual(['rumination', true]);
+    await pass(1600);
+    expect([playing(), S().isPlaying]).toEqual(['ai1', true]);
+    expect(ids()).toEqual(['rumination', 'ai1', 'ai2', 'ai3']);
+  });
+
+  it('Next pressed again and again meanwhile is one Next', async () => {
+    void S().monitorQueueForAIDJ();
+    for (let i = 0; i < 4; i++) { S().nextSong(true); await pass(200); }
+    await pass(1600);
+    expect([asked, playing()]).toEqual([1, 'ai1']);
+  });
+
+  it('it ended before the AI DJ had answered: the music goes on, it does not stop', async () => {
+    S().nextSong();
+    await pass(1600);
+    expect([playing(), S().isPlaying]).toEqual(['ai1', true]);
+  });
+
+  it('nothing found: after Next it plays on, at its end it stops', async () => {
+    finds = () => [];
+    S().nextSong(true); await pass(1600);
+    expect([playing(), S().isPlaying]).toEqual(['rumination', true]);
+    S().nextSong(); await pass(1600);
+    expect([playing(), S().isPlaying]).toEqual(['rumination', false]);
+  });
+
+  it('no answer: the same', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    S().nextSong(true); await pass(100);
+    expect([playing(), S().isPlaying]).toEqual(['rumination', true]);
+    S().nextSong(); await pass(100);
+    expect(S().isPlaying).toBe(false);
+  });
+
+  it('something else is started before the answer: that is not skipped, not even the same song again', async () => {
+    S().nextSong(true); await pass(500);
+    S().playSong('rumination', [song('rumination')]);
+    await pass(1600);
+    expect(playing()).toBe('rumination');
+    S().nextSong(true); await pass(500);
+    S().playSong('x', ['x', 'y'].map(song));
+    await pass(5000);
+    expect(playing()).toBe('x');
+  });
+
+  it('songs you add meanwhile are what comes next', async () => {
+    S().nextSong(true); await pass(500);
+    S().addToQueueEnd([song('mine')]);
+    await pass(1600);
+    expect(playing()).toBe('mine');
+  });
+
+  it('AI DJ off, or repeat: as before', async () => {
+    useAudioStore.setState({ aiDJEnabled: false });
+    S().nextSong(true);
+    expect([playing(), S().isPlaying]).toEqual(['rumination', false]);
+    useAudioStore.setState({ aiDJEnabled: true, isPlaying: true, repeatMode: 'all', playlist: ['a', 'b'].map(song), currentSongIndex: 1 });
+    S().nextSong(true);
+    expect([playing(), S().isPlaying]).toEqual(['a', true]);
+  });
+});

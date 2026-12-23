@@ -15,6 +15,7 @@ import { peekRecentlyPlayedIds } from '@/lib/utils/recently-played';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { unlockAudioForGesture } from '@/lib/utils/audio-unlock';
 import { takeOverAt, type HeardDevice } from '@/lib/services/playback-handoff';
+import { withSources } from '@/lib/player/song-source';
 import { serverTime } from '@/lib/utils/server-clock';
 import type { SeededRadioSeed, ArtistVariety } from '@/lib/services/seeded-radio';
 
@@ -91,6 +92,19 @@ function checkCooldown(lastQueueTime: number, cooldownMs: number = 30000): boole
   return Date.now() - lastQueueTime >= cooldownMs;
 }
 
+/**
+ * Next on the last song, or its end, with the AI DJ on: its songs come next, as soon as it has found them.
+ * Without that Next did nothing there, or stopped the music.
+ */
+export function goesOnWithAIDJ(s: Pick<AudioState, 'playlist' | 'currentSongIndex' | 'repeatMode' | 'aiDJEnabled'>): boolean {
+  const { aiEnabled, aiDJEnabled } = usePreferencesStore.getState().preferences.recommendationSettings;
+  return s.playlist.length > 0 && s.currentSongIndex === s.playlist.length - 1 && s.repeatMode === 'off'
+    && s.aiDJEnabled && aiEnabled && aiDJEnabled;
+}
+
+/** The AI DJ is asked once more when what held it up is over: nothing else would, before the next song. */
+let askAgain: ReturnType<typeof setTimeout> | undefined;
+
 interface AudioState {
   playlist: Song[];
   currentSongIndex: number;
@@ -122,6 +136,8 @@ interface AudioState {
   aiDJArtistFatigueCooldowns: Map<string, number>;
   // Flag to prevent auto-refresh during user actions
   aiDJUserActionInProgress: boolean;
+  /** The last song, left with Next or `ended`, while the AI DJ looks for what comes after it. `start`: startSeq then. */
+  aiDJNext: { songId: string; start: number; ended: boolean } | null;
   // Drip-feed recommendation model: add 1 rec every N songs played
   songsPlayedSinceLastRec: number;
   // Crossfade settings
@@ -308,6 +324,7 @@ export const useAudioStore = create<AudioState>()(
     aiDJArtistBatchCounts: new Map<string, {count: number; lastQueued: number}>(),
     aiDJArtistFatigueCooldowns: new Map<string, number>(),
     aiDJUserActionInProgress: false,
+    aiDJNext: null,
     // Drip-feed recommendation model
     songsPlayedSinceLastRec: 0,
     // Crossfade initial state (default 0 = opt-in, user sets via Settings > Playback)
@@ -610,6 +627,12 @@ export const useAudioStore = create<AudioState>()(
             currentSongIndex: 0,
             isPlaying: true,
           });
+        } else if (goesOnWithAIDJ(state)) {
+          // This one plays on until then, or has just ended. The end of monitorQueueForAIDJ goes on.
+          if (userSkip && !state.aiDJNext) toast.info('The AI DJ is picking the next song…');
+          set({ aiDJNext: { songId: currentSong.id, start: state.startSeq, ended: !userSkip } });
+          void get().monitorQueueForAIDJ();
+          return;
         } else {
           // No repeat: stop at end
           set({
@@ -1028,12 +1051,16 @@ export const useAudioStore = create<AudioState>()(
       const state = get();
       const ahead = state.playlist.length - state.currentSongIndex - 1;
       const skipped = (reason: string) => aiDJLog('info', 'skipped', { reason, ahead, minAhead: opts?.minAhead });
+      const later = (ms: number) => {
+        clearTimeout(askAgain);
+        askAgain = setTimeout(() => void get().monitorQueueForAIDJ(opts), ms);
+      };
 
       // Safety checks
       if (!state.aiDJEnabled) return skipped('off');
+      // The device that plays asks. The songs two of them got would replace each other in the queue.
+      if (state.remoteDevice?.isPlaying && !state.isPlaying) return skipped('another device plays');
       if (state.aiDJIsLoading) return skipped('already loading');
-      // Skip if user is manually adding songs or giving feedback
-      if (state.aiDJUserActionInProgress) return skipped('user action in progress');
 
       // Get preferences
       const preferencesState = usePreferencesStore.getState();
@@ -1078,13 +1105,23 @@ export const useAudioStore = create<AudioState>()(
         return;
       }
 
-      // Check cooldown (reduced from 30s to 10s for drip-feed model)
-      if (!checkCooldown(state.aiDJLastQueueTime, 10000)) {
-        const remaining = Math.ceil((10000 - (Date.now() - state.aiDJLastQueueTime)) / 1000);
+      // Skip if user is manually adding songs or giving feedback (that lasts 2 s)
+      if (state.aiDJUserActionInProgress) {
+        later(2500);
+        return skipped('user action in progress');
+      }
+
+      // Check cooldown (reduced from 30s to 10s for drip-feed model). Not with nothing left to play: the
+      // songs of a moment ago were for another list, or have been skipped already.
+      if (ahead > 0 && !checkCooldown(state.aiDJLastQueueTime, 10000)) {
+        const ms = 10000 - (Date.now() - state.aiDJLastQueueTime);
+        const remaining = Math.ceil(ms / 1000);
         console.log(`🎵 AI DJ: Cooldown active, ${remaining}s remaining`);
         aiDJLog('info', 'skipped', { reason: 'cooldown', remainingSec: remaining, ...counts });
+        later(ms);
         return;
       }
+      clearTimeout(askAgain);
 
       // Determine if this is a drip-feed trigger or threshold trigger
       const isDripTrigger = needsRefillByDrip && !needsRefillByThreshold;
@@ -1410,6 +1447,17 @@ export const useAudioStore = create<AudioState>()(
             },
           },
         });
+      } finally {
+        // The last song was left meanwhile (nextSong): on with what comes now, unless something else was started.
+        const left = get().aiDJNext;
+        if (left) {
+          set({ aiDJNext: null });
+          const s = get();
+          if (s.startSeq === left.start && s.playlist[s.currentSongIndex]?.id === left.songId) {
+            if (s.currentSongIndex + 1 < s.playlist.length) s.nextSong(!left.ended);
+            else if (left.ended) set({ currentSongIndex: 0, isPlaying: false }); // it found nothing: stop at the end
+          }
+        }
       }
     },
 
@@ -1996,15 +2044,17 @@ export const useAudioStore = create<AudioState>()(
         merged.isShuffled = server.isShuffled;
         merged.originalQueue = server.isShuffled ? (server.originalQueue ?? []).map(fromSyncSong) : [];
         merged.queueUpdatedAt = server.queueUpdatedAt;
-        // The server doesn't keep who added a song: only those that were in our queue already have that.
+        // Who added a song comes with it. From a page of before that it doesn't: then those that were in our queue keep it.
         const ours = new Set(local.playlist.map((x) => x.id));
         const both = new Set(server.queue.filter((x) => ours.has(x.id)).map((x) => x.id));
         const kept = (ids: Set<string>) => new Set([...ids].filter((id) => both.has(id)));
-        merged.aiQueuedSongIds = kept(local.aiQueuedSongIds);
-        merged.aiDripSongIds = kept(local.aiDripSongIds);
         merged.nudgedSongIds = kept(local.nudgedSongIds);
-        merged.autoplayQueuedSongIds = kept(local.autoplayQueuedSongIds);
-        merged.userQueuedSongIds = Object.fromEntries(Object.entries(local.userQueuedSongIds).filter(([id]) => both.has(id)));
+        Object.assign(merged, withSources(server.queue, {
+          aiQueuedSongIds: kept(local.aiQueuedSongIds),
+          aiDripSongIds: kept(local.aiDripSongIds),
+          autoplayQueuedSongIds: kept(local.autoplayQueuedSongIds),
+          userQueuedSongIds: Object.fromEntries(Object.entries(local.userQueuedSongIds).filter(([id]) => both.has(id))),
+        }));
         changed = true;
       }
 

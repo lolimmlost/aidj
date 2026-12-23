@@ -17,6 +17,7 @@ import { getDeviceInfo } from '../utils/device';
 import { noteServerTime, serverIso, serverTime, stampAfter } from '../utils/server-clock';
 import { labLog, pageId } from '../dj-lab/log';
 import { isReleasedCopy, releaseReplacedCopy } from '../services/replaced-copy';
+import { songSource } from '../player/song-source';
 import { toSyncSong } from '../types/sync';
 import type { PlaybackStateResponse } from '../types/sync';
 import {
@@ -149,6 +150,14 @@ function originalQueueForSync(state: ReturnType<typeof useAudioStore.getState>) 
   return state.isShuffled ? state.originalQueue.slice(0, MAX_ORIGINAL_QUEUE).map(toSyncSong) : [];
 }
 
+/** The queue as it is sent and saved, each song with who added it. */
+function queueForSync(state: ReturnType<typeof useAudioStore.getState>) {
+  return state.playlist.map((song) => {
+    const source = songSource(song.id, state);
+    return source ? { ...toSyncSong(song), source } : toSyncSong(song);
+  });
+}
+
 /**
  * When the position we hold was true: now while this device plays. Paused, or following another
  * device, it is as old as its stamp: "now" made a paused phone's old place, or one only heard
@@ -178,7 +187,7 @@ async function pushStateToServer(): Promise<void> {
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
-        queue: state.playlist.map(toSyncSong),
+        queue: queueForSync(state),
         originalQueue: originalQueueForSync(state),
         currentIndex: state.currentSongIndex,
         currentPositionMs: Math.floor((state.currentTime ?? 0) * 1000),
@@ -259,7 +268,7 @@ function pushStateViaBeacon(): void {
   const now = serverIso();
 
   const body = JSON.stringify({
-    queue: state.playlist.map(toSyncSong),
+    queue: queueForSync(state),
     originalQueue: originalQueueForSync(state),
     currentIndex: state.currentSongIndex,
     currentPositionMs: Math.floor((state.currentTime ?? 0) * 1000),
@@ -394,7 +403,7 @@ function broadcastStateViaWS(ws: WebSocket | null, extra?: Record<string, unknow
     deviceId: deviceInfo.deviceId,
     payload: {
       ...extra,
-      queue: state.playlist.map(toSyncSong),
+      queue: queueForSync(state),
       originalQueue: originalQueueForSync(state),
       currentIndex: state.currentSongIndex,
       currentPositionMs: Math.floor((state.currentTime ?? 0) * 1000),
@@ -615,7 +624,7 @@ export function handleIncomingMessage(
           store.setIsPlaying(false);
           break;
         case 'next':
-          store.nextSong();
+          store.nextSong(true); // somebody pressed it, there
           break;
         case 'previous':
           // same rule as this device's own Back button; only PlayerBar can seek the deck
@@ -745,8 +754,10 @@ export function usePlaybackSync(): void {
   } | null>(null);
 
   // Only signed in: on the sign-in page every request is refused, and the socket used to retry every 2 s
-  const { data: session } = authClient.useSession();
+  const { data: session, refetch } = authClient.useSession();
   const userId = session?.user?.id;
+  const askSessionRef = useRef(refetch);
+  useEffect(() => { askSessionRef.current = refetch; });
 
   useEffect(() => {
     if (!userId) return;
@@ -802,6 +813,8 @@ export function usePlaybackSync(): void {
         // disconnected — re-pull feedback so hearts reflect truth. See #139.
         refreshFeedbackCache();
       },
+      // Signed out from another device: the page asks, and then knows it too.
+      onSignedOut: () => void askSessionRef.current?.(),
       onMessage: (event: MessageEvent) => {
         try {
           const msg = JSON.parse(event.data);
