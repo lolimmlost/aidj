@@ -93,6 +93,8 @@ const store = vi.hoisted(() => {
 vi.mock('@/lib/stores/audio', () => ({
   useAudioStore: store.useAudioStore,
   RADIO_RESET: { isRadioSession: false, radioSeed: null, queueUndo: [], queueRedo: [] },
+  goesOnWithAIDJ: (s: { playlist: unknown[]; currentSongIndex: number; repeatMode: string; aiDJEnabled: boolean }) =>
+    s.aiDJEnabled && s.repeatMode === 'off' && s.currentSongIndex === s.playlist.length - 1,
   // the store's rule: after the songs you chose to play next
   dripInsertIndex: (pl: { id: string }[], cur: number, user: Record<string, string>) => {
     let i = cur + 1;
@@ -560,14 +562,50 @@ describe('useNativeAudioEngine', () => {
       expect(store.get().currentSongIndex).toBe(2);
     });
 
-    it('asks AI DJ for more songs instead', async () => {
+    it('with the AI DJ on the store waits for its songs, and the phone says so', async () => {
       const { opts } = setup();
       await flush();
       act(() => store.set({ currentSongIndex: 2, isPlaying: true, aiDJEnabled: true }));
-      (store.get().monitorQueueForAIDJ as ReturnType<typeof vi.fn>).mockClear();
+      store.get().nextSong = vi.fn(); // the real one: audio-ai-dj-refill.test.ts
       act(() => native.emit('remoteCommand', { command: 'next' }));
+      expect(store.get().nextSong).toHaveBeenCalledExactlyOnceWith(true);
+      expect(opts.onRemoteNext).not.toHaveBeenCalled(); // the play isn't recorded as skipped: it goes on for now
+      expect(native.calls.filter((c) => c.name === 'notice').map((c) => c.arg)).toEqual([{ text: 'Finding the next song…' }]);
+    });
+
+    it('one from the lock screen that is heard minutes later skips nothing', async () => {
+      const { opts } = setup();
+      await flush();
+      act(() => store.set({ currentSongIndex: 2, isPlaying: true, aiDJEnabled: true }));
+      store.get().nextSong = vi.fn();
+      const tick = (sec: number) => act(() => native.emit('positionChange', { songId: 'c', isPlaying: true, positionSec: sec, durationSec: 200, audioState: 'running' }));
+      const now = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      tick(10);
+      clock.mockReturnValue(now + 130_000); // the phone was locked: all of it arrives at once
+      tick(140);
+      act(() => native.emit('remoteCommand', { command: 'next' }));
+      expect(store.get().nextSong).not.toHaveBeenCalled();
       expect(opts.onRemoteNext).not.toHaveBeenCalled();
-      expect(store.get().monitorQueueForAIDJ).toHaveBeenCalled();
+      expect(store.get().monitorQueueForAIDJ).toHaveBeenCalled(); // it does see to more songs
+      clock.mockReturnValue(now + 140_000);
+      act(() => native.emit('remoteCommand', { command: 'next', at: now + 20_000 })); // a build that says when
+      expect(store.get().nextSong).not.toHaveBeenCalled();
+      act(() => native.emit('remoteCommand', { command: 'next', at: now + 139_900 }));
+      expect(store.get().nextSong).toHaveBeenCalledTimes(1);
+      clock.mockRestore();
+    });
+
+    // 2026-12-23 11:38, live: Next for the computer was ignored, because the phone went by its own list.
+    it('is for the device that plays when that is another one', async () => {
+      const { opts } = setup();
+      await flush();
+      const monitor = store.get().monitorQueueForAIDJ as ReturnType<typeof vi.fn>;
+      act(() => store.set({ currentSongIndex: 2, isPlaying: false, aiDJEnabled: true, remoteDevice: { deviceId: 'pc', deviceName: 'Computer', isPlaying: true } } as never));
+      monitor.mockClear();
+      act(() => native.emit('remoteCommand', { command: 'next' }));
+      expect(opts.onRemoteNext).toHaveBeenCalledTimes(1);
+      act(() => store.set({ currentSongIndex: 1 }));
+      expect(monitor).not.toHaveBeenCalled(); // and it asks the AI DJ itself
     });
 
     it('still wraps on repeat-all', async () => {

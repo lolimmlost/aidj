@@ -53,6 +53,7 @@ import { usePlaybackStateSync } from '@/lib/hooks/usePlaybackStateSync';
 import { useWebAudioGraph } from '@/lib/hooks/useWebAudioGraph';
 import { useDeckEventHandlers } from '@/lib/hooks/useDeckEventHandlers';
 import { useSongLoader } from '@/lib/hooks/useSongLoader';
+import { useAIDJRefill } from '@/lib/hooks/useAIDJRefill';
 import { useNativeAudioEngine, isNativeAudioMode, nativeRecordsSkip } from '@/lib/hooks/useNativeAudioEngine';
 import { getNativeAnalyser } from '@/components/visualizer/native-analyser';
 import { NativeAudio } from '@/lib/mobile/native-audio';
@@ -1079,6 +1080,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       restartOrPrevious();
     }
   }, [speakerMode, isRemoteControlMode, restartOrPrevious]);
+
+  useAIDJRefill({ enabled: !nativeAudio });
 
   // iOS native playback engine (no-op on the web).
   useNativeAudioEngine({

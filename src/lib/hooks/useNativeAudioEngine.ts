@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
-import { useAudioStore, dripInsertIndex, RADIO_RESET } from '@/lib/stores/audio';
+import { useAudioStore, dripInsertIndex, goesOnWithAIDJ, RADIO_RESET } from '@/lib/stores/audio';
+import { songSource, withSources } from '@/lib/player/song-source';
 import { historyLabels, songLabel } from '@/lib/utils/queue-history';
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { syncPlayerPreferences } from '@/components/layout/PlayerPreferencesSync';
@@ -137,14 +138,7 @@ export function trackSource(
     isRadioSession?: boolean;
   },
 ): NativeTrackSource | undefined {
-  const user = st.userQueuedSongIds?.[id];
-  if (user === 'next') return 'next';
-  if (user === 'end') return 'queue';
-  if (st.aiDripSongIds?.has(id)) return 'drip';
-  if (st.aiQueuedSongIds?.has(id)) return 'ai';
-  if (st.autoplayQueuedSongIds?.has(id)) return 'autoplay';
-  if (st.isRadioSession) return 'radio';
-  return undefined;
+  return songSource(id, st) ?? (st.isRadioSession ? 'radio' : undefined);
 }
 
 /** Shown on the native screens. A build without it just doesn't show it. */
@@ -359,20 +353,6 @@ export function oneLap({ songs, index }: Pick<NativeList, 'songs' | 'index'>): P
   return { songs: [...before, current, ...lap], index: before.length };
 }
 
-/** Where native's songs came from. The store forgets that when the page reloads. */
-function tagsFromNative(songs: NativeList['songs'], st: Partial<StoreState>): Partial<StoreState> {
-  const from = (...kinds: NativeTrackSource[]) => songs.filter((x) => x.source && kinds.includes(x.source)).map((x) => x.id);
-  const yours: StoreState['userQueuedSongIds'] = { ...st.userQueuedSongIds };
-  for (const id of from('queue')) yours[id] = 'end';
-  for (const id of from('next')) yours[id] = 'next';
-  return {
-    userQueuedSongIds: yours,
-    aiQueuedSongIds: new Set([...(st.aiQueuedSongIds ?? []), ...from('ai', 'drip')]),
-    aiDripSongIds: new Set([...(st.aiDripSongIds ?? []), ...from('drip')]),
-    autoplayQueuedSongIds: new Set([...(st.autoplayQueuedSongIds ?? []), ...from('autoplay')]),
-  };
-}
-
 /**
  * The songs after the current one, in play order.
  *
@@ -566,7 +546,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       const original = (list.original ?? []).map((id) => byId.get(id)).filter((x): x is StoreSong => !!x);
       follow(playlist, index, state, {
         ...RADIO_RESET,
-        ...tagsFromNative(songs, {}), // only its own: not those of the list before
+        ...withSources(songs, {}), // only its own: not those of the list before
         isShuffled: original.length > 0,
         originalQueue: original,
         ...(list.repeat ? { repeatMode: list.repeat } : {}),
@@ -636,7 +616,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
         const byId = new Map(q.playlist.map((x) => [x.id, x]));
         const originalQueue = (list?.original ?? []).map((id) => byId.get(id)).filter((x): x is StoreSong => !!x);
         follow(q.playlist, q.index, state, list ? {
-          ...tagsFromNative(list.songs, s),
+          ...withSources(list.songs, s),
           ...(list.repeat ? { repeatMode: list.repeat } : {}),
           ...(shuffledThere ? { isShuffled: true, originalQueue } : {}),
         } : {});
@@ -851,6 +831,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
     const topUpAIDJ = () => {
       if (holding) return;
       const s = useAudioStore.getState();
+      if (s.remoteDevice?.isPlaying && !s.isPlaying) return; // the device that plays does it
       if (!s.aiDJEnabled || s.aiDJIsLoading || s.currentSongIndex < 0) return;
       if (s.playlist.length - s.currentSongIndex - 1 >= NATIVE_AI_DJ_MIN_AHEAD) return;
       const aheadBefore = s.playlist.length - s.currentSongIndex - 1;
@@ -964,6 +945,10 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
       o.recordListeningHistory(song, songId, playDuration, songDuration, true);
     };
 
+    /** When this page last woke up while music played: what was pressed meanwhile is heard now. */
+    let wokeAt = 0;
+    const heardLate = (c: NativeRemoteCommand) => (c.at != null ? Date.now() - c.at > 5000 : Date.now() - wokeAt < 2000);
+
     /** A lock-screen, headset or native-screen press the store has to act on. */
     const onRemote = (c: NativeRemoteCommand) => {
       const o = optsRef.current;
@@ -988,10 +973,18 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
           break;
         case 'next':
           // Last song, repeat off: keep playing (#623). The store's "stop at the end"
-          // would stop the music and leave native on a song the store moved off.
-          if (s.repeatMode === 'off' && s.currentSongIndex >= s.playlist.length - 1) {
-            nativeLog('info', 'remote next at end of queue: ignored', { songId: s.playlist[s.currentSongIndex]?.id });
-            topUpAIDJ();
+          // would stop the music and leave native on a song the store moved off. What plays on
+          // another device is that one's to decide.
+          if (s.repeatMode === 'off' && s.currentSongIndex >= s.playlist.length - 1 && !(s.remoteDevice?.isPlaying && !s.isPlaying)) {
+            if (goesOnWithAIDJ(s) && !heardLate(c)) {
+              nativeLog('info', 'remote next at end of queue: waiting for the AI DJ', { songId: s.playlist[s.currentSongIndex]?.id });
+              tellNative('Finding the next song…');
+              s.nextSong(true);
+            } else {
+              // Also one of minutes ago, on the lock screen: now it would skip what you are listening to.
+              nativeLog('info', 'remote next at end of queue: ignored', { songId: s.playlist[s.currentSongIndex]?.id });
+              topUpAIDJ();
+            }
             break;
           }
           o.onRemoteNext();
@@ -1092,6 +1085,7 @@ export function useNativeAudioEngine(opts: UseNativeAudioEngineOptions): void {
 
         const now = Date.now();
         if (lastTickAtRef.current && now - lastTickAtRef.current > JS_SUSPENDED_GAP_MS) {
+          wokeAt = now;
           nativeLog('info', 'js resumed', { gapSec: Math.round((now - lastTickAtRef.current) / 1000), songId: p.songId, positionSec: Math.round(p.positionSec) });
         }
         lastTickAtRef.current = now;

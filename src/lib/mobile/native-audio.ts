@@ -107,6 +107,8 @@ export interface NativeRemoteCommand {
   positionSec?: number;
   /** On play: native has nothing loaded (it only showed the store's song): load it. */
   cued?: boolean;
+  /** When it was pressed (ms). A sleeping page hears of it only when it wakes. Builds up to rev49 don't say. */
+  at?: number;
 }
 
 /** The list native has, for a page that has just loaded (`getState` with `withQueue`). */

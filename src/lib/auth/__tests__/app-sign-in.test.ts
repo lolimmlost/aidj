@@ -51,7 +51,7 @@ import { memoryAdapter } from 'better-auth/adapters/memory';
 import { WebSocket, WebSocketServer } from 'ws';
 import { setupPlaybackWebSocket } from '~/lib/services/playback-websocket';
 import { auth } from '../auth';
-import { getUserIdFromRequest } from '../ws-session';
+import { getUserIdFromRequest, isStillSignedIn } from '../ws-session';
 
 const BASE = 'https://aidj.test';
 const SESSION = '__Secure-better-auth.session_token';
@@ -333,6 +333,26 @@ describe('the playback socket', () => {
     expect(await asks({ cookie, authorization: 'Bearer nonsense' })).toBeNull();
     expect(await asks({ authorization: `bearer ${tokenOf(answer)}` })).toBe(userId);
     expect(await asks({})).toBeNull();
+  });
+
+  it('knows while it is open that a session has ended, and being open does not keep it going', async () => {
+    for (const headers of [{ cookie: cookiesFrom(await pageSignIn()) }, bearer(tokenOf(await appSignIn()))]) {
+      const before = rows().map((r) => r.expiresAt.getTime());
+      later(3 * HOUR); // by now a request would have extended it
+      expect(await isStillSignedIn({ headers })).toBe(true);
+      expect(rows().map((r) => r.expiresAt.getTime())).toEqual(before);
+    }
+    const cookie = cookiesFrom(await pageSignIn());
+    mem.db.session = []; // Sign out all other devices
+    expect(await isStillSignedIn({ headers: { cookie } })).toBe(false);
+    expect(await isStillSignedIn({ headers: {} })).toBe(false);
+  });
+
+  it('nobody is thrown out because the database does not answer', async () => {
+    const cookie = cookiesFrom(await pageSignIn());
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(auth.api, 'getSession').mockRejectedValueOnce(new Error('connection terminated'));
+    expect(await isStillSignedIn({ headers: { cookie } })).toBe(true);
   });
 
   it('over a real connection', async () => {

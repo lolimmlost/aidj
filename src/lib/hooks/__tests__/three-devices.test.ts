@@ -29,7 +29,33 @@ function socketClass(device: string) {
   };
 }
 
-async function boot(device: string, name: string) {
+/** A browser's player, as far as useSongLoader goes: `load` says whether the file of a song comes. */
+function browserPlayer(load: (id: string) => boolean) {
+  const deck = Object.assign(new EventTarget(), {
+    src: '', readyState: 0, currentTime: 0, duration: 200, paused: true, error: { code: 4 },
+    getAttribute: () => deck.src, removeAttribute: () => {}, load: () => {}, pause: () => {}, play: async () => {},
+  }) as unknown as HTMLAudioElement & { readyState: number };
+  const ref = <T,>(current: T) => ({ current });
+  const currentSongIdRef = ref<string | null>(null);
+  const loaded: string[] = [];
+  return {
+    loaded,
+    options: {
+      getActiveDeck: () => deck, setActiveDeck: () => true, clearCrossfade: () => {}, setIsLoading: () => {},
+      loadSong: (x: { id: string; url: string } | null) => {
+        if (!x) return;
+        currentSongIdRef.current = x.id; deck.src = x.url; loaded.push(x.id);
+        setTimeout(() => { if (load(x.id)) { deck.readyState = 4; deck.dispatchEvent(new Event('canplay')); } else deck.dispatchEvent(new Event('error')); }, 100);
+      },
+      crossfadeInProgressRef: ref(false), crossfadeJustCompletedRef: ref(false), deckARef: ref(null), deckBRef: ref(null), activeDeckRef: ref<'A' | 'B'>('A'),
+      lastProgressTimeRef: ref(0), lastProgressValueRef: ref(0), currentSongIdRef, playbackSnapshotRef: ref({ currentTime: 0, duration: 0, songId: null }),
+      hasScrobbledRef: ref(false), scrobbleThresholdReachedRef: ref(false), canPlayHandlerRef: ref(null), errorHandlerRef: ref(null),
+      ensureGraphInitializedRef: ref(() => {}), consecutiveFailuresRef: ref(0),
+    },
+  };
+}
+
+async function boot(device: string, name: string, player?: ReturnType<typeof browserPlayer>) {
   vi.resetModules();
   const info = { deviceId: device, deviceName: name, deviceType: 'x' };
   for (const path of ['@/lib/utils/device', '../../utils/device']) vi.doMock(path, () => ({ getDeviceInfo: () => info, getDeviceId: () => device }));
@@ -38,23 +64,29 @@ async function boot(device: string, name: string) {
   const { renderHook } = await import('@testing-library/react');
   const { useAudioStore } = await import('@/lib/stores/audio');
   const s = await import('../usePlaybackSync');
-  const hook = renderHook(() => s.usePlaybackSync());
+  const { useSongLoader } = await import('../useSongLoader');
+  const hook = renderHook(() => {
+    s.usePlaybackSync();
+    const { playlist, currentSongIndex, setIsPlaying, setCurrentTime } = useAudioStore();
+    useSongLoader({ ...(player ?? browserPlayer(() => true)).options, playlist, currentSongIndex, setIsPlaying, setCurrentTime, enabled: !!player } as never);
+  });
   await flush();
   const S = () => useAudioStore.getState();
-  return { store: useAudioStore, hook, S, shows: () => (S().isPlaying ? 'itself' : S().remoteDevice?.isPlaying ? S().remoteDevice?.deviceName : null) };
+  const { trackSource } = await import('../useNativeAudioEngine');
+  return { store: useAudioStore, hook, S, labels: () => S().playlist.map((x) => trackSource(x.id, S()) ?? '-'), shows: () => (S().isPlaying ? 'itself' : S().remoteDevice?.isPlaying ? S().remoteDevice?.deviceName : null) };
 }
 let apps: Array<Awaited<ReturnType<typeof boot>>> = [];
 const pass = async (sec: number) => {
   for (let i = 0; i < sec * 4; i++) { await vi.advanceTimersByTimeAsync(250); for (const a of apps) if (a.S().isPlaying) a.S().setCurrentTime(a.S().currentTime + 0.25); }
   await flush();
 };
-async function computerPlays(...others: Array<[string, string]>) {
+async function computerPlays(...others: Array<[string, string, ReturnType<typeof browserPlayer>?]>) {
   const pc = await boot('pc', 'Computer');
   apps = [pc];
   pc.store.setState({ playlist: ['s1', 's2', 's3'].map(song) as never, currentSongIndex: 0 });
   pc.S().setIsPlaying(true);
   await pass(1);
-  for (const [id, name] of others) { apps.push(await boot(id, name)); await flush(80); }
+  for (const [id, name, player] of others) { apps.push(await boot(id, name, player)); await flush(80); }
   await pass(19);
   return apps;
 }
@@ -144,4 +176,50 @@ it('dropped, and another device plays by the time it connects again: that one ke
   await pass(90);
   expect([pc.shows(), phone.shows()]).toEqual(['Phone', 'itself']);
   expect(saved).toMatchObject({ isPlaying: true, activeDevice: { id: 'phone' } });
+});
+
+// 2026-12-23 11:42:42, live: the AI DJ's songs were tapped on the phone, and half a second later its queue was
+// back to one song. A paused tab had been signed out: it couldn't load them, took them for broken, and removed
+// them from the queue, which is everybody's.
+it('a paused browser that cannot load what plays elsewhere leaves the queue alone', async () => {
+  const signedOut = browserPlayer((id) => id === 's1');
+  const [pc, , tab] = await computerPlays(['phone', 'Phone'], ['tab', 'Firefox', signedOut]);
+  const queue = ['s1', 's2', 's3'];
+  pc.S().nextSong(); await flush(200);
+  await pass(3);
+  expect(signedOut.loaded).toContain('s2'); // it did try
+  for (const a of apps) expect(a.S().playlist.map((x) => x.id)).toEqual(queue);
+  expect([pc.S().currentSongIndex, tab.S().currentSongIndex]).toEqual([1, 1]);
+  expect((saved.queue as Array<{ id: string }>).map((x) => x.id)).toEqual(queue);
+});
+
+// 2026-12-23: the AI DJ had added three songs. The app was closed and opened again, and they looked like yours.
+it('who added a song is known on every device, and after a restart', async () => {
+  const [pc, phone] = await computerPlays(['phone', 'Phone']);
+  const st = pc.S();
+  pc.store.setState({
+    playlist: [...st.playlist, ...['ai', 'drip', 'later'].map(song)] as never,
+    aiQueuedSongIds: new Set(['ai', 'drip']), aiDripSongIds: new Set(['drip']), userQueuedSongIds: { later: 'end' },
+  });
+  await pass(3);
+  const labels = ['-', '-', '-', 'ai', 'drip', 'queue'];
+  expect(pc.labels()).toEqual(labels);
+  expect(phone.labels()).toEqual(labels);
+  apps.splice(0).forEach((a) => a.hook.unmount()); // all closed: only the server has the queue
+  const again = await boot('phone', 'Phone');
+  apps = [again];
+  await flush(80);
+  expect(again.S().playlist).toHaveLength(6);
+  expect(again.labels()).toEqual(labels);
+  expect(again.S().playlist.every((x) => !('source' in x))).toBe(true); // kept in one place only: a list you start later has none
+});
+
+it('a page from before that is still open sends none: what is known stays', async () => {
+  const [pc, phone] = await computerPlays(['phone', 'Phone']);
+  phone.store.setState({ aiQueuedSongIds: new Set(['s3']) });
+  const line = sockets.filter((x) => x.device === 'pc').at(-1)!;
+  line.server.emit('message', Buffer.from(JSON.stringify({ type: 'state_update', deviceId: 'pc', payload: { queue: ['s1', 's2', 's3'].map(song), originalQueue: [], currentIndex: 1, currentPositionMs: 0, isPlaying: true, volume: 1, isShuffled: false, deviceId: 'pc', deviceName: 'Computer', queueUpdatedAt: '2026-12-22T20:10:00.000Z', positionUpdatedAt: '2026-12-22T20:10:00.000Z', playStateUpdatedAt: pc.S().playStateUpdatedAt } })));
+  await flush(80);
+  expect(phone.S().currentSongIndex).toBe(1);
+  expect(phone.labels()).toEqual(['-', '-', 'ai']);
 });

@@ -86,6 +86,11 @@ interface PlaybackCommand {
 // Session lookup function (to be implemented with your auth)
 type GetUserIdFromRequest = (request: import('http').IncomingMessage) => Promise<string | null>;
 
+/** Whether the session a connection was made with is still good. */
+export type IsStillSignedIn = (request: import('http').IncomingMessage) => Promise<boolean>;
+/** Asked at a heartbeat (every 20 to 30 s), at most this often. */
+const SESSION_CHECK_MS = 60_000;
+
 // Optional DB hook to clear the active-device fields when a device disconnects.
 // Returns `cleared: true` only if the disconnecting device was in fact the
 // active player. `playStateUpdatedAt` is the new server timestamp used by the
@@ -102,6 +107,7 @@ export function setupPlaybackWebSocket(
   wss: WebSocketServer,
   getUserId: GetUserIdFromRequest,
   clearActiveDevice?: ClearActiveDevice,
+  isStillSignedIn?: IsStillSignedIn,
 ) {
   // Expose a server-side broadcast entry point for API routes / services that
   // aren't part of this module's instance (see feedback-broadcast.ts for why
@@ -147,6 +153,18 @@ export function setupPlaybackWebSocket(
     }
     connections.get(userId)!.add(ws);
     lastHeartbeat.set(ws, Date.now());
+
+    // Signed out elsewhere, or its session ended: it hears and says nothing any more. On 2026-12-23 a
+    // browser that had been signed out went on changing everybody's queue over its open connection.
+    let checkedAt = Date.now();
+    const checkSession = async () => {
+      if (!isStillSignedIn || Date.now() - checkedAt < SESSION_CHECK_MS) return;
+      checkedAt = Date.now();
+      if (await isStillSignedIn(request)) return;
+      console.log(`[WS] User ${userId} is signed out there, closing${pageTag(ws)}`);
+      connections.get(userId)?.delete(ws);
+      ws.close(4001, 'Unauthorized');
+    };
 
     const deviceCount = connections.get(userId)!.size;
     console.log(`[WS] User ${userId} connected (${deviceCount} device${deviceCount > 1 ? 's' : ''})`);
@@ -242,6 +260,7 @@ export function setupPlaybackWebSocket(
           case 'heartbeat':
             // Already updated lastHeartbeat, just acknowledge
             ws.send(JSON.stringify({ type: 'heartbeat_ack' }));
+            await checkSession();
             break;
 
           default:
