@@ -409,7 +409,7 @@ final class NowModel: ObservableObject {
         var n = p.offlineNowPlaying()
         // With no web app nobody says what the other device does, and Play plays ours (see takeOver).
         n.following = n.playingOn != nil && !n.playing && NativeAudioPlugin.shared?.hasListeners("remoteCommand") == true
-        if n.following { n.position = countedOn(n) } else { heard = nil }
+        if PlayOnModel.shared.show(in: &n) { n.following = true } else if n.following { n.position = countedOn(n) } else { heard = nil }
         now = n
         // Only on change: a list being dragged must not be replaced under the finger.
         if showNow { let u = p.offlineUpNext(); if u != upNext { upNext = u } }
@@ -428,7 +428,7 @@ final class NowModel: ObservableObject {
 
     /// Jump within the song. It can't reach another device: it would only move this phone's copy.
     func seek(_ sec: Double) {
-        if now.following, let device = now.playingOn { return flash("Can't jump on \(device) from here") }
+        if now.following { PlayOnModel.shared.press(.seek(sec)); return }
         player?.offlineSeek(sec)
     }
 

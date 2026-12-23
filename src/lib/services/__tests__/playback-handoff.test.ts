@@ -10,7 +10,6 @@ import {
   markTransferStarted,
   noteSourceHandoff,
   parseHandoff,
-  playStampAfter,
   registerHandoffSeekApplier,
   requestHandoffSeek,
   resetHandoffState,
@@ -175,18 +174,6 @@ describe('Play here: where the device we follow is now', () => {
   it('a place you picked here while following is not corrected', () => {
     expect(takeOverAt(heard({ currentPositionMs: 120_000, chosenHere: true }), a, NOW)).toBe(120);
     expect(noteSourceHandoff({ songId: 'a', positionMs: 62_000 }, NOW + 200)).toBeNull();
-  });
-});
-
-describe('when music started here, for the devices that compare it', () => {
-  it('is now, also after a play that is older', () => {
-    expect(playStampAfter(null, NOW)).toBe(new Date(NOW).toISOString());
-    expect(playStampAfter({ isPlaying: true, playStateUpdatedAt: new Date(NOW - 60_000).toISOString() }, NOW)).toBe(new Date(NOW).toISOString());
-  });
-
-  it('is just after the play it takes over from when that clock runs ahead', () => {
-    const ahead = NOW + 300_000;
-    expect(playStampAfter({ isPlaying: true, playStateUpdatedAt: new Date(ahead).toISOString() }, NOW)).toBe(new Date(ahead + 1).toISOString());
   });
 });
 

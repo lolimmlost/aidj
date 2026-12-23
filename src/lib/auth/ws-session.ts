@@ -7,38 +7,28 @@
 
 import { auth } from './auth';
 
+interface UpgradeRequest {
+  headers: { cookie?: string; [key: string]: string | undefined };
+}
+
+/**
+ * What says who is asking: the iPhone app's token, else the browser's cookie. Never both: a token that
+ * isn't good (any more) must not fall back on a cookie that came along. A browser can't send a token
+ * here, `new WebSocket()` takes no headers.
+ */
+function credentials({ headers: { authorization, cookie } }: UpgradeRequest): Headers | null {
+  if (authorization && /^bearer /i.test(authorization)) return new Headers({ authorization });
+  return cookie ? new Headers({ cookie }) : null;
+}
+
 /**
  * Get user ID from HTTP request (for WebSocket upgrade)
  *
- * This validates the session token from cookies and returns the user ID.
+ * This validates the session token and returns the user ID.
  * Used by WebSocket handlers to authenticate connections.
  */
-export async function getUserIdFromRequest(request: {
-  headers: { cookie?: string; [key: string]: string | undefined };
-}): Promise<string | null> {
-  const cookieHeader = request.headers.cookie;
-
-  if (!cookieHeader) {
-    return null;
-  }
-
-  try {
-    // Create a Headers object for better-auth
-    const headers = new Headers();
-    headers.set('cookie', cookieHeader);
-
-    // Validate session using better-auth
-    const session = await auth.api.getSession({ headers });
-
-    if (!session?.user?.id) {
-      return null;
-    }
-
-    return session.user.id;
-  } catch (err) {
-    console.error('[WS Auth] Session validation error:', err);
-    return null;
-  }
+export async function getUserIdFromRequest(request: UpgradeRequest): Promise<string | null> {
+  return (await getSessionFromRequest(request))?.user.id ?? null;
 }
 
 /**
@@ -46,22 +36,19 @@ export async function getUserIdFromRequest(request: {
  *
  * Returns the complete session object including user details.
  */
-export async function getSessionFromRequest(request: {
-  headers: { cookie?: string; [key: string]: string | undefined };
-}): Promise<{ user: { id: string; name?: string; email?: string } } | null> {
-  const cookieHeader = request.headers.cookie;
+export async function getSessionFromRequest(
+  request: UpgradeRequest,
+): Promise<{ user: { id: string; name?: string; email?: string } } | null> {
+  const headers = credentials(request);
 
-  if (!cookieHeader) {
+  if (!headers) {
     return null;
   }
 
   try {
-    const headers = new Headers();
-    headers.set('cookie', cookieHeader);
-
     const session = await auth.api.getSession({ headers });
 
-    if (!session?.user) {
+    if (!session?.user?.id) {
       return null;
     }
 

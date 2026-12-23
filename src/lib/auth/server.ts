@@ -4,6 +4,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 
 import { env } from "~/env/server";
+import { appBearer, appSession } from "~/lib/auth/app-session";
 import { db } from "~/lib/db";
 
 const getAuthConfig = createServerOnlyFn(() =>
@@ -14,7 +15,7 @@ const getAuthConfig = createServerOnlyFn(() =>
     }),
 
     // https://www.better-auth.com/docs/integrations/tanstack#usage-tips
-    plugins: [tanstackStartCookies()],
+    plugins: [tanstackStartCookies(), appSession(), appBearer()], // the iPhone app's token, as in auth.ts
 
     // https://www.better-auth.com/docs/concepts/session-management#session-caching
     session: {

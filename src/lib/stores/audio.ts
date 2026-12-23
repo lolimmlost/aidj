@@ -15,6 +15,7 @@ import { peekRecentlyPlayedIds } from '@/lib/utils/recently-played';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { unlockAudioForGesture } from '@/lib/utils/audio-unlock';
 import { takeOverAt, type HeardDevice } from '@/lib/services/playback-handoff';
+import { serverTime } from '@/lib/utils/server-clock';
 import type { SeededRadioSeed, ArtistVariety } from '@/lib/services/seeded-radio';
 
 // Any non-additive queue replacement clears radio-session state. Spread into
@@ -2034,7 +2035,7 @@ export const useAudioStore = create<AudioState>()(
         if (localDevice && server.activeDevice.id !== localDevice.deviceId) {
           const currentSong = server.queue?.[server.currentIndex];
           const now = Date.now();
-          const stamped = Date.parse(server.positionUpdatedAt);
+          const stamped = Date.parse(server.positionUpdatedAt) - (serverTime(now) - now); // on our clock
           merged.remoteDevice = {
             deviceId: server.activeDevice.id,
             deviceName: server.activeDevice.name,

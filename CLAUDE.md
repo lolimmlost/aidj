@@ -56,6 +56,7 @@
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return new Response('Unauthorized', { status: 401 });
   ```
+- The iPhone app sends a token instead of the cookie (`src/lib/auth/app-session.ts`: signed tokens only, never given to a page, 90 days from the last use). `getSession({ headers })` takes both: don't read the cookie yourself
 - Cookie config: sameSite=none, secure=true, httpOnly=true (for Cloudflare tunnel support)
 - Social providers: GitHub, Google (optional, only if env vars set)
 - Auth routes: `src/routes/api/auth/` (login, register, `$.ts` catch-all for better-auth)
