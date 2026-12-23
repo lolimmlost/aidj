@@ -32,6 +32,23 @@ export async function getUserIdFromRequest(request: UpgradeRequest): Promise<str
 }
 
 /**
+ * Is the session this connection was made with still good? It is asked again while the connection lasts:
+ * signing a device out has to end that too. True when that can't be told just now, so a hiccup of the
+ * database doesn't throw everybody out.
+ */
+export async function isStillSignedIn(request: UpgradeRequest): Promise<boolean> {
+  const headers = credentials(request);
+  if (!headers) return false;
+  try {
+    // An open page isn't use: this must not keep its session alive.
+    return !!(await auth.api.getSession({ headers, query: { disableRefresh: true } }))?.user?.id;
+  } catch (err) {
+    console.error('[WS Auth] Could not check the session again:', err);
+    return true;
+  }
+}
+
+/**
  * Get full session from HTTP request (for WebSocket upgrade)
  *
  * Returns the complete session object including user details.

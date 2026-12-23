@@ -11,6 +11,8 @@ export interface ReconnectingWSOptions {
   maxRetryDelayMs?: number;
   onOpen?: () => void;
   onClose?: () => void;
+  /** The server doesn't take our session (any more). It isn't tried again. */
+  onSignedOut?: () => void;
   onError?: (error: Event) => void;
   onMessage?: (event: MessageEvent) => void;
   /**
@@ -47,6 +49,7 @@ export function createReconnectingWebSocket(
     maxRetryDelayMs = 30000,
     onOpen,
     onClose,
+    onSignedOut,
     onError,
     onMessage,
     staleMs,
@@ -109,6 +112,7 @@ export function createReconnectingWebSocket(
       // Not signed in: retrying can't help (it hammered the server from the sign-in page every 2 s)
       if (event.code === WS_UNAUTHORIZED) {
         console.log('[WS] Not signed in, not reconnecting');
+        onSignedOut?.();
         return;
       }
 

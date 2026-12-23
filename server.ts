@@ -19,7 +19,7 @@ import { WebSocketServer } from 'ws';
 import { toNodeHandler } from 'srvx/node';
 import sirv from 'sirv';
 import { setupPlaybackWebSocket } from './src/lib/services/playback-websocket';
-import { getUserIdFromRequest } from './src/lib/auth/ws-session';
+import { getUserIdFromRequest, isStillSignedIn } from './src/lib/auth/ws-session';
 import { clearActiveDeviceIfMatches } from './src/lib/auth/ws-playback-ops';
 import { db } from './src/lib/db';
 import { user } from './src/lib/db/schema';
@@ -141,7 +141,7 @@ async function start() {
   const wss = new WebSocketServer({ noServer: true });
 
   // Setup playback WebSocket handlers
-  setupPlaybackWebSocket(wss, getUserIdFromRequest, clearActiveDeviceIfMatches);
+  setupPlaybackWebSocket(wss, getUserIdFromRequest, clearActiveDeviceIfMatches, isStillSignedIn);
 
   // Handle upgrade requests
   server.on('upgrade', (request, socket, head) => {
