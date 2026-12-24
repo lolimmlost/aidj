@@ -40,7 +40,7 @@
 
 | System | Key Files | Risk |
 |--------|-----------|------|
-| Audio store | `src/lib/stores/audio.ts` (~2,100 lines) | Manages ALL playback state, queue, AI DJ, crossfade, autoplay, cross-device sync timestamps |
+| Audio store | `src/lib/stores/audio.ts` (~1,400 lines). Its AI DJ is in `ai-dj-*.ts` next to it; what its five ways of asking do differently is one table, `RULES` in `ai-dj-rules.ts` | Manages ALL playback state, queue, AI DJ, crossfade, autoplay, cross-device sync timestamps |
 | Dual-deck audio | `src/lib/hooks/useDualDeckAudio.ts`, `useCrossfade.ts` | Two HTMLAudioElement instances for gapless crossfade. Break = no playback |
 | Playback state sync | `usePlaybackStateSync.ts` | iOS screen lock recovery, visibility change handling, stall recovery |
 | Cross-device sync | `playback-websocket.ts`, `usePlaybackSync.ts` | WebSocket per-field timestamp conflict resolution |

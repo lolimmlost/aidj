@@ -107,6 +107,6 @@ it('too late: another list by then, a queue that is long again, or the AI DJ swi
   const late = (way: Way, live: AudioState, few = 2) => tooLate(way, then, live, a, few);
   expect((['drip', 'refill', 'nudge', 'seed', 'autoplay'] as const).map((way) => late(way, then))).toEqual([null, null, null, null, null]);
   expect([late('drip', store('xyz')), late('drip', store('xya')), late('nudge', store('xyz')), late('nudge', store('xya'))]).toEqual(['new list', null, 'new list', null]);
-  expect([late('refill', store('abcd')), late('refill', store('xy')), late('refill', { ...then, currentSongIndex: -1 })]).toEqual(['queue no longer low', null, null]);
+  expect([late('refill', store('abcd')), late('refill', store('ay')), late('refill', store('xy')), late('refill', store(''))]).toEqual(['queue no longer low', null, 'new list', 'new list']);
   expect([late('seed', { ...then, aiDJEnabled: false }), tooLate('seed', { ...then, aiDJEnabled: false }, { ...then, aiDJEnabled: false }, a)]).toEqual(['switched off', null]);
 });

@@ -13,14 +13,18 @@ type AIDJActions = Pick<AudioState,
 
 const settingsNow = () => usePreferencesStore.getState().preferences.recommendationSettings;
 
-/**
- * Next on the last song, or its end, with the AI DJ on: its songs come next, as soon as it has found them.
- * Without that Next did nothing there, or stopped the music.
- */
-export function goesOnWithAIDJ(s: Pick<AudioState, 'playlist' | 'currentSongIndex' | 'repeatMode' | 'aiDJEnabled'>): boolean {
+/** Why the AI DJ is off, or null: its own switch, and the two in the settings. */
+function whyOff(s: Pick<AudioState, 'aiDJEnabled'>): string | null {
   const { aiEnabled, aiDJEnabled } = settingsNow();
-  return s.playlist.length > 0 && s.currentSongIndex === s.playlist.length - 1 && s.repeatMode === 'off'
-    && s.aiDJEnabled && aiEnabled && aiDJEnabled;
+  return !s.aiDJEnabled ? 'off' : !aiEnabled ? 'AI off in settings' : !aiDJEnabled ? 'AI DJ off in settings' : null;
+}
+
+/**
+ * Next on the last song, or its end: the songs of the AI DJ, or of More like this while that looks, come next, as soon
+ * as they are found. Without that Next did nothing there, or stopped the music.
+ */
+export function goesOnWithAIDJ(s: Pick<AudioState, 'playlist' | 'currentSongIndex' | 'repeatMode' | 'aiDJEnabled' | 'aiDJIsLoading'>): boolean {
+  return s.playlist.length > 0 && s.currentSongIndex === s.playlist.length - 1 && s.repeatMode === 'off' && (s.aiDJIsLoading || !whyOff(s));
 }
 
 /** Seeding asks once per song, so for the nearest few only: over a long list (liked songs) it took minutes. */
@@ -122,13 +126,12 @@ export function aiDJActions(set: (change: Partial<AudioState>) => void, get: () 
         askAgain = setTimeout(() => void get().monitorQueueForAIDJ(opts), ms);
       };
 
-      if (!state.aiDJEnabled) return skipped('off');
+      const off = whyOff(state);
+      if (off) return skipped(off);
       // The device that plays asks. The songs two of them got would replace each other in the queue.
       if (state.remoteDevice?.isPlaying && !state.isPlaying) return skipped('another device plays');
       if (state.aiDJIsLoading) return skipped('already loading');
       const settings = settingsNow();
-      if (!settings.aiEnabled) return skipped('AI off in settings');
-      if (!settings.aiDJEnabled) return skipped('AI DJ off in settings');
 
       if (state.aiDJConsecutiveSkips === 5) {
         toast.info('AI DJ is backing off', {
@@ -161,6 +164,7 @@ export function aiDJActions(set: (change: Partial<AudioState>) => void, get: () 
       aiDJLog('info', 'fetching', { trigger: way, ...counts });
       set({ aiDJIsLoading: true, aiDJError: null });
 
+      let again = false;
       try {
         const song = state.playlist[state.currentSongIndex];
         if (!song) {
@@ -180,13 +184,15 @@ export function aiDJActions(set: (change: Partial<AudioState>) => void, get: () 
 
         // The queue as it is now: songs may have been skipped, or a list started, while we waited.
         const live = get();
-        const late = tooLate(way, state, live, song, counts.threshold);
+        const { change, added } = addSongs(way, live, answer.recommendations, { now: startedAt, resting: answer.artistFatigueCooldowns });
+        const late = whyOff(live) ?? tooLate(way, state, live, song, counts.threshold) ?? (added.length === 0 ? 'queued meanwhile' : null);
         if (late) {
           aiDJLog('info', 'dropped', { trigger: way, reason: late, ahead: songsAhead(live) });
           set({ aiDJIsLoading: false, aiDJError: null });
+          // A short one needs songs too, and nobody could ask for them until now.
+          again = late === 'new list' && live.playlist.length > 0 && whatIsDue(live, settingsNow(), opts?.minAhead).way === 'refill';
           return;
         }
-        const { change, added } = addSongs(way, live, answer.recommendations, { now: startedAt, resting: answer.artistFatigueCooldowns });
         const at = change.playlist.indexOf(added[0]);
         if (way === 'drip') console.log(`🎵 AI DJ: Drip recommendation inserted at position ${at} (plays next)`);
         const tired = Object.keys(answer.artistFatigueCooldowns ?? {}).filter((artist) => !resting.has(artist.toLowerCase()));
@@ -209,7 +215,8 @@ export function aiDJActions(set: (change: Partial<AudioState>) => void, get: () 
       } catch (error) {
         failed(way, error, { trigger: way, ms: took() });
       } finally {
-        goOn();
+        if (again) void get().monitorQueueForAIDJ(opts);
+        else goOn();
       }
     },
 
@@ -263,8 +270,11 @@ export function aiDJActions(set: (change: Partial<AudioState>) => void, get: () 
         });
       } catch (error) {
         failed('nudge', error);
+      } finally {
+        // Still on the last song: the AI DJ looks, which it couldn't meanwhile.
+        if (goesOnWithAIDJ(get())) void get().monitorQueueForAIDJ();
+        else goOn();
       }
-      // (?) Unlike the AI DJ's own songs these don't go on after a last song left meanwhile (goOn).
     },
 
     /** Puts AI DJ songs in between those ahead, at once: one for every few (Settings → AI DJ), each right after the song it was found for. */
