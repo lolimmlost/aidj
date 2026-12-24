@@ -14,6 +14,8 @@ const phone = vi.hoisted(() => ({
   state: {} as Record<string, unknown>,
   /** Set: getState waits here until the test lets an answer go. */
   held: null as null | Array<() => void>,
+  /** What getState was asked. */
+  asked: [] as unknown[],
 }));
 vi.mock('@/lib/mobile/native-audio', () => {
   const rec = (name: string) => (arg?: unknown) => { phone.calls.push({ name, arg }); return Promise.resolve(); };
@@ -21,7 +23,7 @@ vi.mock('@/lib/mobile/native-audio', () => {
     get: (_t, name: string) => {
       if (name === 'then') return undefined;
       if (name === 'getState') {
-        return () => (phone.held ? new Promise((r) => { phone.held?.push(() => r(phone.state)); }) : Promise.resolve(phone.state));
+        return (o?: unknown) => phone.asked.push(o) && (phone.held ? new Promise((r) => { phone.held?.push(() => r(phone.state)); }) : Promise.resolve(phone.state));
       }
       if (name === 'addListener') {
         return (event: string, cb: Cb) => {
@@ -92,6 +94,7 @@ beforeEach(() => {
   socket.sent = [];
   phone.calls.length = 0;
   phone.held = null;
+  phone.asked.length = 0;
   for (const k of Object.keys(phone.listeners)) delete phone.listeners[k];
   resetHandoffState();
   // A page that has just loaded: the store is empty, whatever was there before.
@@ -813,6 +816,159 @@ describe('a list that ran out on the locked phone', () => {
     const s = useAudioStore.getState();
     expect([s.playlist[s.currentSongIndex].id, s.isPlaying, ids().slice(0, 3)]).toEqual(['y1', true, ['n1', 'y1', 'y2']]);
     expect(names().filter((n) => n === 'play' || n === 'pause' || n === 'resume')).toEqual([]);
+    page.unmount();
+  });
+});
+
+// The app keeps the queue itself: opened again it shows the song paused, and hands the list over. Nothing is
+// loaded in its player then.
+describe('a queue the phone kept', () => {
+  /** `listAt`: when the list itself last changed; `changedAt`: also the song or play/pause. */
+  const kept = (song: string, songs: string[], more: Record<string, unknown> = {}) => ({
+    songId: song, isPlaying: false, positionSec: 40, playerState: 'idle',
+    queue: {
+      songs: songs.map((x) => ref(x, x.startsWith('x') ? 'ai' : undefined)), index: songs.indexOf(song), moreAhead: 0, playing: false, repeat: 'off', shuffle: false, unknown: false,
+      changedAt: ms('16:20:00'), listAt: ms('08:00:00'), playingSince: ms('16:00:00'), ...more,
+    },
+  });
+  /** Play was pressed on it. */
+  const playing = (state: ReturnType<typeof kept>) => ({ ...state, isPlaying: true, playerState: 'playing', queue: { ...state.queue, playing: true, changedAt: ms('16:26:21'), playingSince: ms('16:26:21') } });
+  const S = () => useAudioStore.getState();
+  const place = () => [ids(), S().currentSongIndex, S().currentTime, S().isPlaying];
+  const five = ['s1', 's2', 's3', 's4', 's5'];
+  const touched = () => names().filter((n) => n === 'play' || n === 'resume' || n === 'pause');
+  beforeEach(() => { Object.assign(server, { queue: five.map(sync), currentIndex: 1, currentPositionMs: 12_000 }); });
+  const opened = async () => { const page = openPage(); await signIn(page); await settled(); return page; };
+
+  it('went on to another song while the page slept: that song and its place, in the same list, paused', async () => {
+    phone.state = kept('s4', five);
+    const page = await opened();
+    expect(place()).toEqual([five, 3, 40, false]);
+    expect(touched()).toEqual([]);
+    expect(lastQueue()?.currentSongId).toBe('s4');
+    page.unmount();
+  });
+
+  it('was changed there too, by the AI DJ: that list, with who added what', async () => {
+    phone.state = kept('s4', ['s1', 's2', 's3', 's4', 'x1', 's5'], { listAt: ms('16:19:00') });
+    const page = await opened();
+    expect(place()).toEqual([['s1', 's2', 's3', 's4', 'x1', 's5'], 3, 40, false]);
+    expect(S().aiQueuedSongIds.has('x1')).toBe(true);
+    page.unmount();
+  });
+
+  it('songs added on another device meanwhile stay, also when the phone was paused after that', async () => {
+    phone.state = kept('s4', five);
+    Object.assign(server, { queue: [...five, 'n1', 'n2'].map(sync), queueUpdatedAt: at('16:10:00') });
+    const page = await opened();
+    expect(place()).toEqual([[...five, 'n1', 'n2'], 3, 40, false]);
+    page.unmount();
+  });
+
+  it("the AI DJ's picks from while the page slept go into the list another device has changed", async () => {
+    // On the phone: s1 s2 s3 [x1] s4 s5, x1 playing. On the server: s2 taken out and n1 added, later than anything here.
+    phone.state = kept('x1', ['s1', 's2', 's3', 'x1', 's4', 's5', 'x2', 'x3']);
+    Object.assign(server, { queue: ['s1', 's3', 's4', 's5', 'n1'].map(sync), currentIndex: 0, queueUpdatedAt: at('16:10:00') });
+    const page = await opened();
+    expect(place()).toEqual([['s1', 's3', 'x1', 's4', 's5', 'x2', 'x3', 'n1'], 2, 40, false]);
+    expect(['x1', 'x2', 'x3', 's4'].map((x) => S().aiQueuedSongIds.has(x))).toEqual([true, true, true, false]);
+    expect(queueOnServer()).toEqual(ids());
+    page.unmount();
+  });
+
+  it('gives way to a newer list, also when Next was pressed on the old one just now', async () => {
+    phone.state = kept('s4', five, { changedAt: ms('16:26:19') });
+    Object.assign(server, { queue: ['p1', 'p2'].map(sync), currentIndex: 0, queueUpdatedAt: at('16:25:00'), positionUpdatedAt: at('16:25:00') });
+    const page = await opened();
+    expect([ids(), S().currentSongIndex, S().isPlaying]).toEqual([['p1', 'p2'], 0, false]);
+    expect(lastQueue()?.currentSongId).toBe('p1');
+    page.unmount();
+  });
+
+  it('waits for the server however long that takes, and then the newer one counts', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(ms('16:26:20'));
+    phone.state = kept('s4', five);
+    Object.assign(server, { queue: ['p1', 'p2'].map(sync), currentIndex: 0, queueUpdatedAt: at('16:25:00'), positionUpdatedAt: at('16:25:00') });
+    const page = openPage();
+    await settled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); }); // slow internet
+    expect(ids()).toEqual([]);
+    expect(names()).not.toContain('setQueue');
+    expect(queueOnServer()).toEqual(['p1', 'p2']); // the phone's old one doesn't replace it
+    await signIn(page);
+    await settled();
+    expect([ids(), S().currentSongIndex, S().isPlaying]).toEqual([['p1', 'p2'], 0, false]);
+    page.unmount();
+  });
+
+  it('waits for it also while the phone plays: its part of a long list is not all of it', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(ms('16:26:20'));
+    phone.state = playing(kept('s4', ['s3', 's4']));
+    const page = openPage();
+    await settled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect([ids(), queueOnServer()]).toEqual([[], five]);
+    await signIn(page);
+    await settled();
+    expect([ids(), S().currentSongIndex, S().isPlaying]).toEqual([five, 3, true]);
+    expect(touched()).toEqual([]);
+    page.unmount();
+  });
+
+  it('is asked for by a page that compares, and gets the time of its list, also after an edit', async () => {
+    phone.state = kept('s4', five);
+    const page = await opened();
+    expect(phone.asked).toContainEqual({ withQueue: true, kept: true });
+    const listAt = () => (lastQueue() as unknown as { listAt: number }).listAt;
+    expect(listAt()).toBe(Date.parse(S().queueUpdatedAt));
+    vi.setSystemTime(ms('16:30:00'));
+    act(() => useAudioStore.setState((s) => ({ playlist: s.playlist.slice(0, 4) })));
+    await settled();
+    expect(S().queueUpdatedAt).toBe(at('16:30:00'));
+    expect([lastQueue()?.tracks, listAt()]).toEqual([[], ms('16:30:00')]);
+    page.unmount();
+  });
+
+  it('Play in the page starts it where it was', async () => {
+    phone.state = kept('s4', five);
+    const page = await opened();
+    act(() => S().setIsPlaying(true));
+    expect(names()).toContain('resume');
+    emit('remoteCommand', { command: 'play', cued: true }); // the phone has nothing loaded: it asks the page
+    await settled();
+    expect(phone.calls.filter((c) => c.name === 'play').map((c) => c.arg)).toEqual([expect.objectContaining({ id: 's4', atSec: 40 })]);
+    page.unmount();
+  });
+
+  // The phone holds the songs around the one playing, and not the order shuffle goes back to.
+  it.each([['before', false], ['after', true]])("Play %s the page has asked what the phone has: the long shuffled queue stays whole", async (_when, ready) => {
+    const all = Array.from({ length: 300 }, (_, i) => `q${i}`), own = [...all].reverse();
+    Object.assign(server, { queue: all.map(sync), originalQueue: own.map(sync), currentIndex: 200, isShuffled: true });
+    const state = kept('q200', all.slice(180), { shuffle: true });
+    phone.state = state;
+    if (!ready) phone.held = [];
+    const page = openPage();
+    await settled();
+    phone.state = playing(state);
+    emit('queueReplaced', phone.state.queue);
+    await settled();
+    for (const go of phone.held ?? []) go();
+    phone.held = null;
+    await settled();
+    expect(queueOnServer()).toHaveLength(300);
+    await signIn(page); // only now the server's queue
+    await settled();
+    expect([ids(), S().currentSongIndex, S().isPlaying, S().isShuffled]).toEqual([all, 200, true, true]);
+    expect(S().originalQueue.map((x) => x.id)).toEqual(own);
+    songEnds('q200', 'q201');
+    await settled();
+    expect([S().currentSongIndex, S().isPlaying]).toEqual([201, true]);
+    expect(touched()).toEqual([]);
+    expect([queueOnServer(), server.currentIndex, server.isPlaying]).toEqual([all, 201, true]);
     page.unmount();
   });
 });
