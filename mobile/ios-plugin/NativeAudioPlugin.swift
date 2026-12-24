@@ -432,8 +432,8 @@ public class NativeAudioPlugin: CAPPlugin {
             self.webHasQueue = false
             self.flushOutbox()
             do {
+                // Not made active: that stops what another app plays, and nobody has pressed Play yet (activateSession).
                 try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-                try AVAudioSession.sharedInstance().setActive(true)
             } catch {
                 return call.reject("AVAudioSession setup failed: \(error.localizedDescription)")
             }
@@ -547,7 +547,7 @@ public class NativeAudioPlugin: CAPPlugin {
         pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
     }
 
-    /// Every playback entry point calls this; cheap and idempotent from our side.
+    /// Every way to start music calls this, and nothing else does: what another app plays stops then.
     private func activateSession(_ why: String) {
         do {
             try AVAudioSession.sharedInstance().setActive(true)
@@ -1735,7 +1735,7 @@ public class NativeAudioPlugin: CAPPlugin {
         DispatchQueue.main.async {
             self.diag("media services were reset → reconfiguring session + rebuilding item")
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-            self.activateSession("media services reset")
+            if self.wantsToPlay { self.activateSession("media services reset") }
             self.cancelFade(promoteIncoming: true)
             self.rebuildActiveItem(reason: "media services reset")
             if self.wantsToPlay { self.activeDeck.play(); self.armStuckTimer() }
