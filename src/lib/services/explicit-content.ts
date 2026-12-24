@@ -267,6 +267,36 @@ export async function filterExplicitSongs(songs: Song[]): Promise<Song[]> {
   });
 }
 
+/** Whether this user has Safe mode on. When that can't be read: no, like on the other routes that offer it. */
+export async function hasSafeMode(userId: string): Promise<boolean> {
+  try {
+    const [prefs] = await db
+      .select({ playbackSettings: userPreferences.playbackSettings })
+      .from(userPreferences)
+      .where(eq(userPreferences.userId, userId))
+      .limit(1);
+    return prefs?.playbackSettings?.safeMode ?? false;
+  } catch (err) {
+    console.warn('Safe Mode setting unreadable, continuing without it:', err);
+    return false;
+  }
+}
+
+/**
+ * The first `count` songs that aren't explicit. It stops as soon as it has them: a song nobody asked about yet costs
+ * a request to Deezer. When that can't be checked the songs stay as they are.
+ */
+export async function firstClean(songs: Song[], count: number): Promise<Song[]> {
+  try {
+    const clean: Song[] = [];
+    for (let i = 0; i < songs.length && clean.length < count; i += count) clean.push(...await filterExplicitSongs(songs.slice(i, i + count)));
+    return clean.slice(0, count);
+  } catch (err) {
+    console.warn('Safe Mode filter failed, continuing unfiltered:', err);
+    return songs.slice(0, count);
+  }
+}
+
 /**
  * The songs without explicit ones when this user has Safe mode on. When that can't be checked they
  * stay as they are, like on the other routes that offer it.
@@ -274,12 +304,7 @@ export async function filterExplicitSongs(songs: Song[]): Promise<Song[]> {
 export async function withoutExplicitInSafeMode<T extends Song>(userId: string, songs: T[]): Promise<T[]> {
   if (songs.length === 0) return songs;
   try {
-    const [prefs] = await db
-      .select({ playbackSettings: userPreferences.playbackSettings })
-      .from(userPreferences)
-      .where(eq(userPreferences.userId, userId))
-      .limit(1);
-    if (!prefs?.playbackSettings?.safeMode) return songs;
+    if (!await hasSafeMode(userId)) return songs;
     const clean = new Set((await filterExplicitSongs(songs)).map((s) => s.id));
     return songs.filter((s) => clean.has(s.id));
   } catch (err) {
