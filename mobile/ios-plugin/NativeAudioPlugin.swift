@@ -2611,7 +2611,9 @@ extension NativeAudioPlugin: OfflinePlayer {
         if !went { listEnded() }
     }
 
-    private func appendAIDJ(_ songs: [NativeSong]) {
+    private func appendAIDJ(_ found: [NativeSong]) {
+        // You may have added one of them meanwhile: not a second time.
+        let songs = found.filter { s in s.id != currentSongId && !upcoming.contains { $0.id == s.id } }
         let t = songs.compactMap(track(for:)).map { var x = $0; x.source = "ai"; return x }
         guard !t.isEmpty else { return diag("ai dj: no songs") }
         let after = upcoming.last?.id ?? currentSongId ?? ""
