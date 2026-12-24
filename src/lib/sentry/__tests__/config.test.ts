@@ -50,6 +50,18 @@ describe('the browser instrument file', () => {
     expect(init).not.toHaveBeenCalled();
     expect(replayIntegration).not.toHaveBeenCalled();
   });
+
+  it('starts Sentry without Session Replay when VITE_SENTRY_DSN is set', async () => {
+    vi.stubEnv('VITE_SENTRY_DSN', DSN);
+    const init = vi.fn();
+    const replayIntegration = vi.fn(() => ({}));
+    vi.doMock('@sentry/tanstackstart-react', () => ({ init, replayIntegration }));
+    vi.resetModules();
+    await import('../../../instrument.client');
+    expect(init).toHaveBeenCalledTimes(1);
+    expect(init.mock.calls[0]?.[0]).not.toHaveProperty('integrations');
+    expect(replayIntegration).not.toHaveBeenCalled();
+  });
 });
 
 describe('Sentry options', () => {
@@ -70,9 +82,11 @@ describe('Sentry options', () => {
     expect(serverSentryOptions({ dsn: DSN })).not.toHaveProperty('release');
   });
 
-  it('records replays only for sessions with an error, and collects no user details or bodies', () => {
+  it('records no Session Replay, and collects no user details or bodies', () => {
     const options = clientSentryOptions({ dsn: DSN, mode: 'production' });
-    expect(options).toMatchObject({ replaysSessionSampleRate: 0, replaysOnErrorSampleRate: 1.0 });
+    expect(options).not.toHaveProperty('replaysSessionSampleRate');
+    expect(options).not.toHaveProperty('replaysOnErrorSampleRate');
+    expect(options).not.toHaveProperty('integrations');
     expect(options?.dataCollection).toMatchObject({ userInfo: false, cookies: false, httpBodies: [] });
   });
 });

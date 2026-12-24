@@ -247,16 +247,10 @@ export function serverSentryOptions(settings: SentrySettings): NodeOptions | und
 
 /**
  * Browser options (`src/instrument.client.ts`), or `undefined` when `VITE_SENTRY_DSN` is unset.
- * Replay records only sessions with an error, with its default masking (all text and inputs).
+ * No Session Replay (see `instrument.client.ts`).
  */
 export function clientSentryOptions(settings: SentrySettings): BrowserOptions | undefined {
-  const base = baseSentryOptions(settings);
-  if (!base) return undefined;
-  return {
-    ...base,
-    replaysSessionSampleRate: 0,
-    replaysOnErrorSampleRate: 1.0,
-  };
+  return baseSentryOptions(settings);
 }
 
 /** Calls `init` only when there are options, i.e. when a DSN is set. */
