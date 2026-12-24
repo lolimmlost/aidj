@@ -251,7 +251,8 @@ public class NativeAudioPlugin: CAPPlugin {
             DispatchQueue.main.async { self?.diag(line) }
         }
     }()
-    private let queueDisk = DispatchQueue(label: "aidj.queue", qos: .userInitiated)
+    /// What the phone keeps (the queue, plays, likes) is written here, one after the other (toDisk).
+    private let disk = DispatchQueue(label: "aidj.disk", qos: .userInitiated)
     /// What was kept has been read. Nothing is saved before that: it would be lost.
     private var queueRead = false
     private var queueSaveDue = false
@@ -303,7 +304,10 @@ public class NativeAudioPlugin: CAPPlugin {
     private lazy var outbox: Outbox = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return Outbox(file: dir.appendingPathComponent("aidj-outbox.json"))
+        let box = Outbox(file: dir.appendingPathComponent("aidj-outbox.json"))
+        // When a song ends the next one has to start, however busy the disk is.
+        box.write = { [weak self] data, file in self?.toDisk { try? data.write(to: file, options: .atomic) } }
+        return box
     }()
     private var flushingOutbox = false
     /// Asked for while it was at it: somebody else may have signed in meanwhile.
@@ -3089,8 +3093,17 @@ extension NativeAudioPlugin {
         }
     }
 
-    /// `leaving`: iOS may stop the app right after, so it is asked for the time to finish. Nothing here waits
-    /// for the disk: a busy one can take seconds, and an app that blocks as it leaves the screen is killed.
+    /// Writes something the phone keeps. Nothing here waits for the disk: a busy one can take seconds, and an app
+    /// that blocks as it leaves the screen is killed. iOS may stop the app right after: it is asked for the time.
+    private func toDisk(_ work: @escaping () -> Void) {
+        let done = stayAwake("aidj-disk")
+        disk.async {
+            work()
+            DispatchQueue.main.async(execute: done)
+        }
+    }
+
+    /// `leaving`: the page may sleep by now, so it isn't asked for anything.
     private func saveQueue(leaving: Bool = false) {
         guard queueRead else { return }
         queueSaveDue = false
@@ -3118,11 +3131,7 @@ extension NativeAudioPlugin {
             let took = Date().timeIntervalSince(began)
             if took > 1 { queueStore.log(String(format: "queue: saving it took %.1fs", took)) }
         }
-        let done = leaving ? stayAwake("aidj-queue") : {}
-        queueDisk.async {
-            work()
-            DispatchQueue.main.async(execute: done)
-        }
+        toDisk(work)
         if more > 0, more == moreAhead, more <= 1000, !leaving { askForRest() }
     }
 
@@ -3193,7 +3202,7 @@ extension NativeAudioPlugin {
     @objc private func onTerminate() {
         saveQueue()
         let saved = DispatchSemaphore(value: 0)
-        queueDisk.async { saved.signal() }
+        disk.async { saved.signal() }
         _ = saved.wait(timeout: .now() + 2)
     }
 }
