@@ -25,6 +25,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Fixed
 
+- **A slow connection made the player start a song over and over:** while a song crawled in, the player took it for stuck and loaded it again, which threw away what had come. That happened four times in 18 seconds in one case, and each time you came back to the page. The player can tell slow from dead now: as long as something arrives the song is left alone, and it starts when there is enough. When nothing comes any more it is asked for again until it does, also when it hadn't started yet, and it goes on at its place (#422).
+- **A broken connection could cost a healthy song its place in the queue:** a song that didn't load was taken out of the queue although the server has it. It is loaded once more now, at its place. If that fails too, it is passed over and stays in the queue.
 - **iPhone Next and Back did nothing while locked:** lock-screen, Control Center and headphone Next and Back went to the web app, which iOS pauses while the phone is locked. The native player now moves through its own queue for them (Back past the first 3 seconds restarts the song), and the app catches up when it runs again (#577).
 - **iPhone repeat-all stopped after one pass while locked:** the native player was only given one lap of a repeat-all playlist, so with the phone locked a playlist of fewer than 50 songs stopped at the end of its first pass. The queue sent to native now keeps cycling up to 50 songs.
 

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { useSpeakerOutput } from '@/lib/stores/speaker-output';
 import { externalAudioOwner } from '@/lib/utils/audio-owner';
+import { isArriving } from '@/lib/utils/deck-download';
 import { hasRealSong, type SetActiveDeckOptions } from './useDualDeckAudio';
 
 export interface UsePlaybackStateSyncOptions {
@@ -225,8 +226,13 @@ export function usePlaybackStateSync({
   // Visibility change recovery
   useEffect(() => {
     if (!enabled) return;
+    let hiddenAt = Date.now();
     const handleVisibilityChange = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible') {
+        hiddenAt = Date.now();
+        return;
+      }
+      const awayMs = Date.now() - hiddenAt;
 
       const deckA = deckARef.current;
       const deckB = deckBRef.current;
@@ -302,6 +308,10 @@ export function usePlaybackStateSync({
         // don't sit here silent waiting for the user to wake the screen again.
         const wantsToPlay = storeIsPlaying || useAudioStore.getState().wasPlayingBeforeUnload;
         if (wantsToPlay && hasRealSong(activeDeck) && activeDeck.readyState < 2 && !audioHadProgress) {
+          if (isArriving(activeDeck, { awayMs })) {
+            console.log('👁️ [VISIBILITY] Song still on its way — leaving it');
+            return;
+          }
           console.log(`👁️ [VISIBILITY] Active deck stuck loading (readyState=${activeDeck.readyState}) — forcing reload`);
           checkAndResumeAudioContext().then(() => {
             activeDeck.load();

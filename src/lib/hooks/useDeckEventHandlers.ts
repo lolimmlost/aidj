@@ -122,6 +122,10 @@ export function useDeckEventHandlers({
         }
       }
 
+      // A song that is loaded again says 0:00 until it is there (#422). That isn't its place, and the other
+      // devices would get it.
+      if (deck.readyState === 0) return;
+
       setCurrentTime(deck.currentTime);
 
       // Keep the playback snapshot up-to-date so handleNextSong can read the

@@ -67,6 +67,7 @@ import { useGlassUi } from '@/lib/hooks/useGlassUi';
 import { useIsPhone } from '@/lib/hooks/useIsPhone';
 import { Waveform } from '@/components/glass/Waveform';
 import { MiniVinyl } from '@/components/glass/MiniVinyl';
+import { isArriving, noteDownload } from '@/lib/utils/deck-download';
 
 /**
  * Spend a user gesture on an idle deck so a later play() isn't refused by
@@ -886,8 +887,12 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
         setGainImmediate(label, 1);
         setGainImmediate(label === 'A' ? 'B' : 'A', 0);
       }
-      audio.src = song.url;
-      audio.load();
+      // It is on its way to this deck already (#422): a new start would throw away what has come.
+      const coming = audio.getAttribute('src') === song.url && audio.currentTime < 1 && isArriving(audio);
+      if (!coming) {
+        audio.src = song.url;
+        audio.load();
+      }
       setCurrentTime(0);
       // Use the song's metadata duration immediately so the UI doesn't flash
       // the old song's duration. The durationchange event will correct it
@@ -899,7 +904,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       // Reset snapshot for the new song so stale data isn't carried over
       playbackSnapshotRef.current = { currentTime: 0, duration: song.duration || 0, songId: song.id };
       resetCrossfadeState();
-      console.log(`[XFADE] loadSong called on deck ${activeDeckRef.current}`);
+      console.log(`[XFADE] loadSong called on deck ${activeDeckRef.current}${coming ? ' (already on its way)' : ''}`);
     }
   }, [setCurrentTime, setDuration, getActiveDeck, clearCrossfade, resetCrossfadeState, activeDeckRef, setGainImmediate]);
 
@@ -1309,6 +1314,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
           console.log('🌐 [NETWORK] Resuming playback after reconnect');
           ensureGraphInitializedRef.current();
           active.play().catch(console.error);
+        } else if (isArriving(active)) {
+          console.log('🌐 [NETWORK] Song still on its way - leaving it');
         } else if (active.src && !active.src.startsWith('data:')) {
           const savedTime = active.currentTime;
           console.log(`🌐 [NETWORK] Reloading audio from ${savedTime.toFixed(1)}s`);
@@ -1782,8 +1789,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       <ResumePlaybackPrompt />
 
       {/* Dual-Deck Audio Elements for crossfade */}
-      <audio ref={deckARef} preload="metadata" crossOrigin="anonymous" className="hidden" />
-      <audio ref={deckBRef} preload="metadata" crossOrigin="anonymous" className="hidden" />
+      <audio ref={deckARef} preload="metadata" crossOrigin="anonymous" className="hidden" onLoadStart={noteDownload} onProgress={noteDownload} onLoadedMetadata={noteDownload} />
+      <audio ref={deckBRef} preload="metadata" crossOrigin="anonymous" className="hidden" onLoadStart={noteDownload} onProgress={noteDownload} onLoadedMetadata={noteDownload} />
 
       {/* Fullscreen Now Playing — unified chassis (Phase C: art + lyrics + visualizer modes) */}
       <NowPlayingFullscreen
