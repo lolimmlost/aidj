@@ -54,10 +54,6 @@ final class RootTabController: UITabBarController {
         libraryModel = LibraryModel(now: nowModel, player: NativeAudioPlugin.shared)
         super.init(nibName: nil, bundle: nil)
         deviceModel.player = NativeAudioPlugin.shared
-        deviceModel.onRetry = { [weak self] in
-            self?.show(.web)
-            NativeAudioPlugin.shared?.reloadWebApp()
-        }
         let library = UIHostingController(rootView: LibraryView(model: libraryModel))
         library.tabBarItem = UITabBarItem(title: "Library", image: UIImage(systemName: "music.note.list"), tag: 0)
         let device = UIHostingController(rootView: OfflineView(model: deviceModel))
@@ -127,8 +123,44 @@ final class RootTabController: UITabBarController {
         applyBarStyle()
     }
 
+    /// The tab that was open when the songs on the phone came up by themselves.
+    private var cameFrom: Tab?
+    private let touch = Touch()
+
+    /// `byItself`: because the page couldn't be loaded, and not because somebody asked for them.
+    func showSongsOnPhone(byItself: Bool) {
+        let from = Tab(rawValue: selectedIndex)
+        show(.device, remember: false)
+        guard byItself, from != .device else { return }
+        cameFrom = from
+        if touch.view == nil { viewControllers?[Tab.device.rawValue].view.addGestureRecognizer(touch) }
+    }
+
+    /// Back to that tab, unless there is a finger on this one.
+    private func goBack() {
+        guard let tab = cameFrom else { return }
+        cameFrom = nil
+        if Date().timeIntervalSince(touch.at) > 30, deviceModel.query.isEmpty { show(tab, remember: false) }
+    }
+
+    /// The server can be reached again: load what couldn't be.
+    func serverIsBack(after sec: TimeInterval) {
+        libraryModel.loadIfNeeded()
+        nowModel.loadMissing()
+        PlayOnModel.shared.lookAgain()
+        if cameFrom != .web { goBack() } // that one has nothing to show yet
+        if sec >= 10 { nowModel.flash("Back online", seconds: 3) } // not each time the signal drops
+    }
+
+    /// The AIDJ page runs.
+    func pageIsThere() {
+        PlayOnModel.shared.lookAgain() // it knows who this phone is
+        goBack()
+    }
+
     /// `remember`: open on this tab next launch (not for the automatic switch when offline).
     func show(_ tab: Tab, remember: Bool = true) {
+        cameFrom = nil
         selectedIndex = tab.rawValue
         if remember { UserDefaults.standard.set(tab.rawValue, forKey: Self.tabKey) }
         applyBarStyle()
@@ -140,6 +172,7 @@ final class RootTabController: UITabBarController {
 extension RootTabController: UITabBarControllerDelegate {
     func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
         UserDefaults.standard.set(selectedIndex, forKey: Self.tabKey)
+        cameFrom = nil
         applyBarStyle()
         if selectedIndex == Tab.device.rawValue { deviceModel.reload() }
     }

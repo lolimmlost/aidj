@@ -30,6 +30,7 @@ Rules for `Sources/AIDJKit`:
 | Models (`AIDJSong`, `AIDJPlaylist`, `BeatGrid`) | AIDJKit | |
 | Signing in (`AIDJSession`: who is signed in, `SignInClient`: Better Auth's routes) | AIDJKit; the sheet and the web view's cookies in `NativeSignIn.swift` | the queue and device sync `join` it too, once they are wired in |
 | Server client (`AIDJClient`) | AIDJKit, used by the DJ and Play on | also the plugin's artwork, scrobbles, likes, AI DJ top-ups |
+| Coming back online (`Reconnect`: when to look for the server, when to load the page again) | AIDJKit; `NativeReconnect.swift` asks the server and tells the screens | |
 | Mix math (`MixMath`: sync, crossfader, bar mixes, next picks) | AIDJKit | |
 | Queue rules (upcoming, previous, repeat, end of queue) | JS (`useNativeAudioEngine.ts`) + plugin | `PlayQueue` in AIDJKit, checked against shared JSON fixtures that the JS tests use too. Its file (`PlayQueueStore`) is in use already: the plugin keeps its own list in it over a restart |
 | Player engine (two AVPlayer decks, crossfade, recovery) | `NativeAudioPlugin.swift` | `PlayerEngine` in AIDJKit, with a delegate for events |
@@ -48,6 +49,13 @@ answers 401. So nothing of the app waits for the page: sign a request with
 
 What is kept for a person has to go when somebody else signs in: `signIn.join(name)`
 says when. In the plugin that is `forgetPerson`; add there whatever you start to keep.
+
+## Without the server
+
+`Connection` (`NativeReconnect.swift`) knows whether the server can be reached, and brings the page
+back when it can. A screen that loads something from the server adds `.whenServerIsBack { … }` for
+what it couldn't load, and doesn't look by itself. A request sent with the plugin's `apiGet`,
+`apiPost` or `libraryGet` that gets no answer makes it look.
 
 ## Testing
 

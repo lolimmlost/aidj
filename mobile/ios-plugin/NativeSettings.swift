@@ -191,6 +191,7 @@ struct SettingsView: View {
             totals = NativeAudioPlugin.shared?.storedTotals() ?? TrackStore.Totals()
         }
         .task { await account.load() }
+        .whenServerIsBack { if account.status != .ready { await account.load() } }
         .onChange(of: webDebug) { NativeAudioPlugin.shared?.webDebug = $0 }
         .onChange(of: variety) { model.player?.radioVariety = $0 }
     }

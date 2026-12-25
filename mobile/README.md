@@ -23,6 +23,8 @@ server; a standalone build is tracked in #553 and #558.
 | `mobile/ios/AIDJKit/` | The Capacitor-free Swift core (models, server client, mix math), tested with `swift test`; see `mobile/ios/README.md`. |
 | `mobile/ios-plugin/NativeAudioPlugin.m` | ObjC registration so `registerPlugin('NativeAudio')` resolves on iOS. |
 | `mobile/www/index.html` | Throwaway `webDir` placeholder for `cap sync`. |
+| `mobile/www/offline.html` | What the web view shows when the server's page can't be loaded; it brings up the songs stored on the phone. |
+| `mobile/ios-plugin/NativeReconnect.swift` | Looks for the server while it can't be reached, loads its page again when it answers, and tells the native screens (`whenServerIsBack`). |
 | `mobile/test-harness.js` | Spike-era console snippet for poking the bridge by hand; `/debug/native-audio` replaces it. |
 
 ## How playback is split

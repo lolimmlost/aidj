@@ -1,7 +1,7 @@
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
-import Network
 
 /**
  * Offline mode (Phase 1.5): the songs stored on the phone, playable with no
@@ -192,26 +192,23 @@ final class OfflineModel: ObservableObject {
     var onRetry: (() -> Void)?
     private let load: () -> [NativeTrackCache.StoredSong]
     private let loadTotals: () -> TrackStore.Totals
-    private let monitor = NWPathMonitor()
+    private var watch: AnyCancellable?
 
     init(now: NowModel, load: @escaping () -> [NativeTrackCache.StoredSong], totals: @escaping () -> TrackStore.Totals) {
         nowModel = now
         self.load = load
         self.loadTotals = totals
         reload()
-        monitor.pathUpdateHandler = { [weak self] path in
-            Task { @MainActor in
-                guard let self else { return }
-                self.online = path.status == .satisfied
-                self.fillInfoOnce()
-            }
+        watch = Connection.shared.$isAway.sink { [weak self] away in
+            self?.online = !away
+            if away { self?.askedForInfo = false } // it got none
+            self?.fillInfoOnce()
         }
-        monitor.start(queue: .global(qos: .utility))
     }
 
     func shutdown() {
         nowModel.shutdown()
-        monitor.cancel()
+        watch = nil
     }
 
     func reload() {
@@ -232,11 +229,11 @@ final class OfflineModel: ObservableObject {
 
     private var askedForInfo = false
 
-    /// Once per screen while online: fetch info the server has for songs stored without it.
+    /// Once while online: fetch info the server has for songs stored without it.
     private func fillInfoOnce() {
-        guard online, !askedForInfo, !noInfo.isEmpty else { return }
+        guard online, !askedForInfo, !noInfo.isEmpty, let player else { return }
         askedForInfo = true
-        player?.offlineFillInfo { [weak self] n in
+        player.offlineFillInfo { [weak self] n in
             if n > 0 { self?.songs = self?.load() ?? []; self?.totals = self?.loadTotals() ?? .init() }
         }
     }
@@ -455,6 +452,11 @@ final class NowModel: ObservableObject {
         }
     }
 
+    /// The server can be reached again: what the playing song has to do without so far.
+    func loadMissing() {
+        if let id = now.id, details == nil || lyricsState == .offline { songChanged(id) }
+    }
+
     private func loadDetails(_ id: String) async {
         guard detailsCache[id] == nil, let p = player,
               let data = try? await p.libraryGet("getSong", ["id": id]),
@@ -629,6 +631,7 @@ struct NowBar: View {
 struct OfflineView: View {
     @ObservedObject var model: OfflineModel
     @ObservedObject var now: NowModel
+    @ObservedObject private var connection = Connection.shared
     @State private var confirmNoInfo = false
 
     init(model: OfflineModel) {
@@ -650,6 +653,10 @@ struct OfflineView: View {
                     }
                 }
                 List {
+                    if !model.online {
+                        Label("No connection to AIDJ. It comes back by itself as soon as there is one.", systemImage: "wifi.slash")
+                            .font(.footnote).foregroundColor(.secondary)
+                    }
                     if !model.songs.isEmpty {
                         Section {
                             // As on the other song lists: they play, and count, what the search leaves.
@@ -730,7 +737,7 @@ struct OfflineView: View {
             .navigationTitle(model.online ? "On this iPhone" : "Offline")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if !model.online { Button("Try again") { model.onRetry?() } }
+                    if connection.isTrying { ProgressView() } else if !model.online { Button("Try again") { connection.tryAgain() } }
                 }
             }
         }
