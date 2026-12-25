@@ -243,14 +243,12 @@ function weightedRandomSample(
   count: number,
   exponent: number = 1.5
 ): ScoredCandidate[] {
-  if (candidates.length <= count) return candidates;
-
   // Pre-sort so logging shows the actual winners vs. what pure top-N would pick
   const sorted = [...candidates].sort((a, b) => b.profileScore - a.profileScore);
 
   // Build cumulative weight array
   const weights = sorted.map(c => Math.pow(Math.max(c.profileScore, 0.001), exponent));
-  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  let totalWeight = weights.reduce((sum, w) => sum + w, 0); // of those not chosen yet
 
   const selected: ScoredCandidate[] = [];
   const usedIndices = new Set<number>();
@@ -271,6 +269,7 @@ function weightedRandomSample(
 
     selected.push(sorted[chosenIdx]);
     usedIndices.add(chosenIdx);
+    totalWeight -= weights[chosenIdx];
   }
 
   return selected;
@@ -458,7 +457,9 @@ export async function getProfileBasedRecommendations(
   let songs: Song[] = [];
 
   try {
-    songs = await getSongsByIds(songIds);
+    // In the order they were chosen: Navidrome sends them in its own.
+    const byId = new Map((await getSongsByIds(songIds)).map((s) => [s.id, s]));
+    songs = songIds.flatMap((id) => byId.get(id) ?? []);
     console.log(`🎯 [ProfileRec] Fetched ${songs.length} songs by ID`);
   } catch (error) {
     console.error(`🎯 [ProfileRec] Failed to fetch songs by ID:`, error);

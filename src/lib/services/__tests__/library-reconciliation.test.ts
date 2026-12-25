@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Each db.select() answers the next queued result set, whatever chain follows it
 // (liked, feedback, playlist rows — the order reconcileLibrary issues them).
@@ -28,10 +28,16 @@ vi.mock('../song-repoint', () => ({
   loadStarState: vi.fn(async () => ({ starred: new Set(), ghosts: new Set() })),
 }));
 
-import { getSongsByIds, search, getAuthToken } from '../navidrome';
+import { getSongsByIds, search, apiFetch, getAuthToken } from '../navidrome';
 import { repointSongId } from '../song-repoint';
-import { reconcileLibrary, cleanReconcileTitle } from '../library-reconciliation';
-import { parseArtistTitle } from '@/lib/utils/song-artist-title';
+import { reconcileLibrary } from '../library-reconciliation';
+import {
+  ALL_FIXTURES,
+  FALSE_MATCHES_255,
+  MISSES_255,
+  MISSES_652,
+  foundBySearch3,
+} from '@/lib/utils/__tests__/song-matching-fixtures';
 
 // The 2026-09-30 case: a retagged song read as dead mid-scan and the matcher
 // found a same-length song by another artist.
@@ -40,6 +46,7 @@ const LIVE = 'live-match';
 
 let scanning: boolean[]; // successive getScanStatus answers; the last one repeats
 let deadStream: boolean; // whether DEAD's stream currently fails
+const goneFiles = new Set<string>(); // other songs whose stream fails
 
 function stubFetch() {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -48,7 +55,8 @@ function stubFetch() {
       return { json: async () => ({ 'subsonic-response': { status: 'ok', scanStatus: { scanning: s } } }) };
     }
     if (url.includes('/stream')) {
-      const dead = url.includes(`id=${DEAD}`) && deadStream;
+      const id = new URL(url).searchParams.get('id') ?? '';
+      const dead = id === DEAD ? deadStream : goneFiles.has(id);
       return { headers: new Headers({ 'content-type': dead ? 'text/xml' : 'audio/mpeg' }) };
     }
     return { json: async () => ({}) }; // startScan
@@ -163,54 +171,177 @@ describe('getReconciliationManager across module copies (#267)', () => {
   });
 });
 
-// #237: the cached title kept YouTube's video tags, the library entry doesn't,
-// so the artist + title search missed six songs that were in the library.
-describe('cleanReconcileTitle (#237)', () => {
-  it.each([
-    ['GW Harrison - Big Bad City (Official Audio)', 'Big Bad City'],
-    ['RuslanSilvr - Lighter (Official Video)', 'Lighter'],
-    ['Greg Gonz - Oversimplified (Official Music Video)', 'Oversimplified'],
-    ['SUNDOZER - Warlock (Music Video)', 'Warlock'],
-    ['ero808 x NXSTY - BAG IT UP (Official Music Video)', 'BAG IT UP'],
-  ])('cached %j searches with %j', (cached, expected) => {
-    // The path reconciliation takes: split the cached string, then clean the title.
-    expect(cleanReconcileTitle(parseArtistTitle(cached).title)).toBe(expected);
+interface LibrarySong {
+  id: string;
+  artist?: string | null;
+  title?: string | null;
+  album?: string | null;
+  duration?: number | null;
+  createdAt?: string;
+}
+
+/** Answers as Navidrome does: search3 wants every word, and `search` rounds lengths down and drops the dates. */
+function stubLibrary(songs: LibrarySong[]) {
+  vi.mocked(search).mockImplementation(async (query, start = 0, limit = 50) =>
+    songs
+      .filter((s) => foundBySearch3(query, s))
+      .slice(start, start + limit)
+      .map(({ id, artist, title, album, duration }) => ({
+        id, name: title, title, artist: artist || 'Unknown Artist', album, duration: Math.floor(duration ?? 0),
+      })) as never
+  );
+  vi.mocked(apiFetch).mockImplementation(async (url) => {
+    const asked = new URL(url, 'http://nd').searchParams;
+    const title = (s: LibrarySong) => (s.title ?? '').toLowerCase();
+    return songs
+      .filter((s) => title(s).includes((asked.get('title') ?? '').toLowerCase()))
+      .sort((a, b) => title(a).localeCompare(title(b)) || a.id.localeCompare(b.id))
+      .slice(0, Number(asked.get('_end'))) as never;
+  });
+}
+
+// #255, #652: which song takes a dead one's place. The rules are tested in song-matching.test.ts; here it is
+// the whole run, with the searches that have to find the song first.
+describe('finding the live copy', () => {
+  let logged: string[];
+
+  /** A dead playlist song, as cached. Without a length, Navidrome has forgotten it (#652). */
+  function deadSong(cached: string, duration?: number | null) {
+    selectResults.length = 0;
+    selectResults.push([], [], [{ songId: DEAD, playlistId: 'pl1', songArtistTitle: cached }]);
+    vi.mocked(getSongsByIds).mockResolvedValue((duration ? [{ id: DEAD, duration }] : []) as never);
+  }
+  const movedTo = () => vi.mocked(repointSongId).mock.calls.map(([call]) => call.newId);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    goneFiles.clear();
+    scanning = [false];
+    deadStream = true;
+    stubFetch();
+    vi.mocked(repointSongId).mockResolvedValue({} as never);
+    vi.mocked(getAuthToken).mockResolvedValue('jwt');
+    logged = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => void logged.push(line));
+  });
+  afterEach(() => {
+    vi.mocked(console.log).mockRestore();
   });
 
-  it.each([
-    ['Song (Official Audio)', 'Song'],
-    ['Song [Official Video]', 'Song'],
-    ['Song (official music video)', 'Song'],
-    ['Song [Music Video]', 'Song'],
-    ['Song (Lyric Video)', 'Song'],
-    ['Song [Official Lyric Video]', 'Song'],
-    ['Song (Visualizer)', 'Song'],
-    ['Song (Visualiser)', 'Song'],
-    ['Song (Audio)', 'Song'],
-    ['Song (Lyrics)', 'Song'],
-    ['Song (Lyric)', 'Song'],
-    ['Song (Official Video) (Remastered 2011)', 'Song'],
-  ])('strips the tag from %j', (title, expected) => {
-    expect(cleanReconcileTitle(title)).toBe(expected);
+  const cached = [...MISSES_255, ...MISSES_652, ...FALSE_MATCHES_255];
+  it.each(cached)('$from: "$wanted.artist - $wanted.title", with "$found.artist - $found.title" in the library', async (f) => {
+    deadSong(`${f.wanted.artist} - ${f.wanted.title}`, f.wanted.duration);
+    stubLibrary([{ id: LIVE, ...f.found }]);
+    const r = await reconcileLibrary('u1');
+    expect(movedTo()).toEqual(f.expect.repoint === 'yes' ? [LIVE] : []);
+    expect(r).toMatchObject(f.expect.repoint === 'yes' ? { remapped: 1, notFound: 0 } : { remapped: 0, notFound: 1 });
   });
 
-  it.each([
-    ['Song (Live)', 'Song (Live)'],
-    ['Song (Acoustic)', 'Song (Acoustic)'],
-    ['Song (feat. Someone)', 'Song (feat. Someone)'],
-    ['Audio Song', 'Audio Song'],
-    ['Video Killed the Radio Star', 'Video Killed the Radio Star'],
-  ])('keeps %j as it is', (title, expected) => {
-    expect(cleanReconcileTitle(title)).toBe(expected);
+  // A liked song has its artist and title apart, but never an album.
+  const liked = ALL_FIXTURES.filter((f) => f.expect.repoint && !f.wanted.album);
+  it.each(liked)('$from, liked: "$wanted.artist - $wanted.title" and "$found.artist - $found.title"', async (f) => {
+    deadSong('', f.wanted.duration);
+    selectResults[0] = [{ songId: DEAD, artist: f.wanted.artist, title: f.wanted.title }];
+    selectResults[2] = [];
+    stubLibrary([{ id: LIVE, ...f.found }]);
+    await reconcileLibrary('u1');
+    expect(movedTo()).toEqual(f.expect.repoint === 'yes' ? [LIVE] : []);
   });
 
-  it('keeps the remaster and deluxe stripping', () => {
-    expect(cleanReconcileTitle('Song (Remastered 2009)')).toBe('Song');
-    expect(cleanReconcileTitle('Song [Deluxe Edition]')).toBe('Song');
-    expect(cleanReconcileTitle('Song - 2011 Remaster')).toBe('Song');
+  it('takes the copy with the same length, whatever order the library lists them in (#255)', async () => {
+    const copies = [
+      { id: 'flac', artist: 'Wax Motif', title: 'Skank N Flex', album: 'Skank N Flex', duration: 200.74 },
+      { id: 'mp3-b', artist: 'Wax Motif', title: 'Skank N Flex', album: 'Skank N Flex', duration: 201.05 },
+      { id: 'mp3-a', artist: 'Wax Motif', title: 'Skank N Flex', album: 'Skank N Flex', duration: 201.05 },
+    ];
+    for (const library of [copies, [...copies].reverse()]) {
+      vi.mocked(repointSongId).mockClear();
+      deadSong('Wax Motif & Taiki Nulight - Skank n Flex ft. Scrufizzer', 201.05);
+      stubLibrary(library);
+      await reconcileLibrary('u1');
+      expect(movedTo()).toEqual(['mp3-a']);
+    }
   });
 
-  it('falls back to the original title when nothing would be left', () => {
-    expect(cleanReconcileTitle('(Official Video)')).toBe('(Official Video)');
+  it('knows a file that was retagged with another artist by its exact length, and takes it before an old copy (#255)', async () => {
+    deadSong('Insurgent Ft. Redapt - Release Me', 159.02);
+    stubLibrary([
+      { id: 'a-old', artist: 'civilian', title: 'release me', album: 'release me', duration: 159.02, createdAt: '2026-07-02T10:00:00Z' },
+      { id: 'b-retagged', artist: 'civillian', title: 'Release Me', album: 'Release Me', duration: 159.02, createdAt: '2026-10-01T22:00:00Z' },
+      { id: 'c-other', artist: 'Agnes', title: 'Release Me', album: 'Dance Love Pop', duration: 160.3 },
+    ]);
+    await reconcileLibrary('u1');
+    expect(movedTo()).toEqual(['b-retagged']);
+  });
+
+  it('never takes another song of an album that is named after the dead one', async () => {
+    // search3 looks in album names too, so the title alone finds the whole album.
+    deadSong('Humble Goods - Wavelengths', 171.4);
+    stubLibrary([
+      { id: 'cnxn', artist: 'Humble Goods', title: 'Cnxn', album: 'Wavelengths', duration: 171.4 },
+      { id: 'verve', artist: 'Humble Goods', title: 'Verve', album: 'Wavelengths', duration: 190.1 },
+    ]);
+    const r = await reconcileLibrary('u1');
+    expect(movedTo()).toEqual([]);
+    expect(r.missingFromLibrary).toEqual([{ oldId: DEAD, artist: 'Humble Goods', title: 'Wavelengths', source: 'playlist_songs' }]);
+  });
+
+  it('never takes just any song of that name when the artist is not known', async () => {
+    deadSong('Home');
+    stubLibrary([{ id: LIVE, artist: 'Somebody', title: 'Home', duration: 200.12 }]);
+    await reconcileLibrary('u1');
+    expect(movedTo()).toEqual([]);
+  });
+
+  it('passes over a copy whose file is gone too', async () => {
+    deadSong('Coopex - More Than Friends', 161.21);
+    goneFiles.add('a-gone');
+    stubLibrary([
+      { id: 'a-gone', artist: 'Coopex', title: 'More Than Friends', duration: 161.21 },
+      { id: 'b-here', artist: 'Coopex', title: 'More Than Friends', duration: 161.21 },
+    ]);
+    await reconcileLibrary('u1');
+    expect(movedTo()).toEqual(['b-here']);
+  });
+
+  it('stops searching at the first match, and waits for its turn rather than give up', async () => {
+    deadSong('SUNDOZER - Warlock (Music Video)', 216.82);
+    stubLibrary([{ id: LIVE, artist: 'SUNDOZER', title: 'Warlock', duration: 216.82 }]);
+    await reconcileLibrary('u1');
+    expect(vi.mocked(search).mock.calls).toEqual([
+      ['SUNDOZER Warlock', 0, 50, { rateLimitKey: 'reconcile-search', rateLimitMaxWaitMs: 60_000 }],
+    ]);
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('says in the log why it is a match, and what came closest when it is none', async () => {
+    deadSong('SUNDOZER - Warlock (Music Video)', 216.82);
+    stubLibrary([{ id: LIVE, artist: 'SUNDOZER', title: 'Warlock', duration: 216.82 }]);
+    await reconcileLibrary('u1');
+    expect(logged).toContain(
+      `[LibraryReconciliation] Match: "SUNDOZER - Warlock (Music Video)" → "SUNDOZER - Warlock" (${LIVE}): same title, same artist, same length`
+    );
+
+    deadSong('Operators - Cold Light');
+    stubLibrary([{ id: LIVE, artist: 'Operators', title: 'Cold Light (Live on KEXP)', duration: 250.5 }]);
+    await reconcileLibrary('u1');
+    expect(logged).toContain(
+      `[LibraryReconciliation] Missing: "Operators - Cold Light" (${DEAD}): closest is "Operators - Cold Light (Live on KEXP)" (${LIVE}): ` +
+        'another recording ("" / "Live on KEXP"), same artist, length unknown'
+    );
+
+    deadSong('Daft Punk - Fresh');
+    stubLibrary([{ id: LIVE, artist: 'Daft Punk', title: 'Around the World', duration: 429.5 }]);
+    await reconcileLibrary('u1');
+    expect(logged).toContain(`[LibraryReconciliation] Missing: "Daft Punk - Fresh" (${DEAD}): nothing like it in the library`);
+  });
+
+  it('counts a song as missing when the search fails, and goes on with the next', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    deadSong('Coopex - More Than Friends');
+    vi.mocked(search).mockRejectedValue(new Error('Navidrome is down'));
+    const r = await reconcileLibrary('u1');
+    expect(r).toMatchObject({ deadIds: 1, remapped: 0, notFound: 1 });
+    vi.mocked(console.warn).mockRestore();
   });
 });

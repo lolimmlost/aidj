@@ -21,6 +21,14 @@ describe('app-footer-links (#433)', () => {
     expect(screen.queryByText('AIDJ v1.6.1 · abcdef1')).toBeNull();
   });
 
+  it('shows GitHub and Send feedback by default; collapsed, both stay as icons with tooltips (#434)', () => {
+    render(<AppFooterLinks collapsed />);
+    const feedback = screen.getByRole('link', { name: 'Send feedback' });
+    expect(feedback.getAttribute('href')).toBe('https://github.com/lolimmlost/aidj/issues/new/choose');
+    expect(feedback.getAttribute('title')).toBe('Send feedback · AIDJ · dev');
+    expect(screen.getAllByRole('link').map((a) => a.getAttribute('aria-label'))).toEqual(['GitHub', 'Send feedback']);
+  });
+
   it('takes extra links next to GitHub (for the feedback link, #434)', () => {
     const feedback: AppFooterLinkItem = { href: 'https://example.com/feedback', label: 'Send feedback', icon: <span /> };
     render(<AppFooterLinks links={[{ href: 'https://github.com/lolimmlost/aidj', label: 'GitHub', icon: <span /> }, feedback]} />);
