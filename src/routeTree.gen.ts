@@ -28,6 +28,7 @@ import { Route as ApiPlaylistRouteImport } from './routes/api/playlist'
 import { Route as ApiPreferencesRouteImport } from './routes/api/preferences'
 import { Route as ApiRecommendationsRouteImport } from './routes/api/recommendations'
 import { Route as ApiSearchRouteImport } from './routes/api/search'
+import { Route as ApiServerInfoRouteImport } from './routes/api/server-info'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
 import { Route as DashboardAnalyticsRouteImport } from './routes/dashboard/analytics'
 import { Route as DashboardDiscoverRouteImport } from './routes/dashboard/discover'
@@ -307,6 +308,11 @@ const ApiRecommendationsRoute = ApiRecommendationsRouteImport.update({
 const ApiSearchRoute = ApiSearchRouteImport.update({
   id: '/api/search',
   path: '/api/search',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiServerInfoRoute = ApiServerInfoRouteImport.update({
+  id: '/api/server-info',
+  path: '/api/server-info',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DashboardIndexRoute = DashboardIndexRouteImport.update({
@@ -1319,6 +1325,7 @@ export interface FileRoutesByFullPath {
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
   '/api/search': typeof ApiSearchRoute
+  '/api/server-info': typeof ApiServerInfoRoute
   '/dashboard/analytics': typeof DashboardAnalyticsRoute
   '/dashboard/discover': typeof DashboardDiscoverRoute
   '/dashboard/discovery-analytics': typeof DashboardDiscoveryAnalyticsRoute
@@ -1524,6 +1531,7 @@ export interface FileRoutesByTo {
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
   '/api/search': typeof ApiSearchRoute
+  '/api/server-info': typeof ApiServerInfoRoute
   '/dashboard/analytics': typeof DashboardAnalyticsRoute
   '/dashboard/discover': typeof DashboardDiscoverRoute
   '/dashboard/discovery-analytics': typeof DashboardDiscoveryAnalyticsRoute
@@ -1731,6 +1739,7 @@ export interface FileRoutesById {
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
   '/api/search': typeof ApiSearchRoute
+  '/api/server-info': typeof ApiServerInfoRoute
   '/dashboard/analytics': typeof DashboardAnalyticsRoute
   '/dashboard/discover': typeof DashboardDiscoverRoute
   '/dashboard/discovery-analytics': typeof DashboardDiscoveryAnalyticsRoute
@@ -1939,6 +1948,7 @@ export interface FileRouteTypes {
     | '/api/preferences'
     | '/api/recommendations'
     | '/api/search'
+    | '/api/server-info'
     | '/dashboard/analytics'
     | '/dashboard/discover'
     | '/dashboard/discovery-analytics'
@@ -2144,6 +2154,7 @@ export interface FileRouteTypes {
     | '/api/preferences'
     | '/api/recommendations'
     | '/api/search'
+    | '/api/server-info'
     | '/dashboard/analytics'
     | '/dashboard/discover'
     | '/dashboard/discovery-analytics'
@@ -2350,6 +2361,7 @@ export interface FileRouteTypes {
     | '/api/preferences'
     | '/api/recommendations'
     | '/api/search'
+    | '/api/server-info'
     | '/dashboard/analytics'
     | '/dashboard/discover'
     | '/dashboard/discovery-analytics'
@@ -2553,6 +2565,7 @@ export interface RootRouteChildren {
   ApiPreferencesRoute: typeof ApiPreferencesRoute
   ApiRecommendationsRoute: typeof ApiRecommendationsRouteWithChildren
   ApiSearchRoute: typeof ApiSearchRoute
+  ApiServerInfoRoute: typeof ApiServerInfoRoute
   DebugNativeAudioRoute: typeof DebugNativeAudioRoute
   DjLabRoute: typeof DjLabRoute
   DjSetBuilderRoute: typeof DjSetBuilderRoute
@@ -2842,6 +2855,13 @@ declare module '@tanstack/react-router' {
       path: '/api/search'
       fullPath: '/api/search'
       preLoaderRoute: typeof ApiSearchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/server-info': {
+      id: '/api/server-info'
+      path: '/api/server-info'
+      fullPath: '/api/server-info'
+      preLoaderRoute: typeof ApiServerInfoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard/': {
@@ -4343,6 +4363,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPreferencesRoute: ApiPreferencesRoute,
   ApiRecommendationsRoute: ApiRecommendationsRouteWithChildren,
   ApiSearchRoute: ApiSearchRoute,
+  ApiServerInfoRoute: ApiServerInfoRoute,
   DebugNativeAudioRoute: DebugNativeAudioRoute,
   DjLabRoute: DjLabRoute,
   DjSetBuilderRoute: DjSetBuilderRoute,
