@@ -8,10 +8,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ## [Unreleased]
 
+### Security
+
+- **Sentry's upload token stays out of the image:** `SENTRY_AUTH_TOKEN` is no longer a build argument in the Dockerfile. On Coolify, turn on "Use Docker Build Secrets" before you add a token: with it off, Coolify writes an argument for every build variable into the Dockerfile itself, and the token stays in the image's history. Replace a token that was used that way.
+- **No more session recordings:** Sentry no longer records the page when an error happens. A recording starts with the page's address as it is, and Sentry has no way to take a token out of that part. Errors and slow-page traces still go there, without the values of tokens, keys, codes and passwords in addresses. The page's code is about 40 KB smaller.
+
 ### Added
 
 - **Like from the iPhone lock screen:** the lock screen and Control Center now have a Like for the playing song, filled in when the song is already starred. A Like tapped while the phone is locked stars the song it was tapped for once the app runs again, even if another song is playing by then, the same as the heart in the player (#617).
-- **Sentry error monitoring:** errors in the browser and on the server, with readable stack traces, slow-page traces and a replay of the session that hit an error, go to Sentry's `appahouse/aidj` project. It's off unless `SENTRY_DSN` (server, runtime) and `VITE_SENTRY_DSN` (browser, build time) are set; `SENTRY_AUTH_TOKEN` at build time uploads the source maps and removes them from the build. No cookies, sign-in headers, request bodies or user details are sent, secret query-string values (tokens, keys, codes, passwords, Navidrome's stream credentials) are redacted, and redirects, not-found pages and 4xx answers aren't reported (#607).
+- **Sentry error monitoring:** errors in the browser and on the server, with readable stack traces, and slow-page traces go to Sentry's `appahouse/aidj` project. It's off unless `SENTRY_DSN` (server, runtime) and `VITE_SENTRY_DSN` (browser, build time) are set; `SENTRY_AUTH_TOKEN` at build time uploads the source maps and removes them from the build. No cookies, sign-in headers, request bodies or user details are sent, secret query-string values (tokens, keys, codes, passwords, Navidrome's stream credentials) are redacted, and redirects, not-found pages and 4xx answers aren't reported (#607).
 - **Version and GitHub link:** the glass Settings page and the desktop sidebar now show the app version, the build's short commit and a link to the GitHub repo, which opens in a new tab. The sidebar shows just the icon when collapsed, with the version in its tooltip (#433).
 - **Send feedback link:** the glass Settings page and the desktop sidebar now show a Send feedback link next to the GitHub link. It opens GitHub's new-issue page in a new tab, where testers pick a bug report or an idea. The bug report form also asks which page you were on (#434).
 - **Keyboard shortcuts list:** press `?` to see the player's shortcuts (Space, ←/→, M, L, S). The player buttons name their key in their tooltip, e.g. "Like (L)", and the glass Settings page has a Keyboard shortcuts row on tablets and computers. Shortcuts now also stay out of the way while you type in a rich-text field (#285).
