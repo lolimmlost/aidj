@@ -40,9 +40,6 @@ export const userPreferences = pgTable("user_preferences", {
     aiDJGenreExploration: number; // Phase 4.2: Genre exploration level 0-100 (0=strict, 100=adventurous)
     // Playlist Autoplay Queueing with Smart Transitions
     autoplayEnabled: boolean; // Master toggle for autoplay when playlist ends
-    autoplayBlendMode: 'crossfade' | 'silence' | 'reverb_tail'; // Transition effect between songs
-    autoplayTransitionDuration: number; // Duration in seconds (1-10)
-    autoplaySmartTransitions: boolean; // Use AI to determine optimal transition type
     // DJ Matching Settings (BPM/Energy/Key)
     djMatchingEnabled?: boolean; // Enable BPM/energy/key scoring for AI DJ recommendations
     bpmAnalysisEnabled?: boolean; // Auto-analyze BPM during playback
@@ -66,9 +63,6 @@ export const userPreferences = pgTable("user_preferences", {
     aiDJUseCurrentContext: true,
     aiDJGenreExploration: 50, // Default to balanced (50% exploration)
     autoplayEnabled: false,
-    autoplayBlendMode: 'crossfade',
-    autoplayTransitionDuration: 4,
-    autoplaySmartTransitions: true,
   }).notNull(),
 
   // Playback settings

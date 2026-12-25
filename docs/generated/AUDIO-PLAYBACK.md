@@ -57,9 +57,6 @@ PlayerBar.tsx (main UI — ~700 lines)
 | `crossfadeEnabled` | `boolean` | `true` | Crossfade toggle |
 | `crossfadeDuration` | `number` | `0` | Duration in seconds (0 = off) |
 | `autoplayEnabled` | `boolean` | `false` | Queue more songs when playlist ends |
-| `autoplayBlendMode` | `'crossfade'\|'silence'\|'reverb_tail'` | `'crossfade'` | Transition style |
-| `autoplayTransitionDuration` | `number` | `3` | Transition seconds |
-| `autoplaySmartTransitions` | `boolean` | `false` | AI-chosen transition type |
 | `autoplayIsLoading` | `boolean` | `false` | Loading autoplay songs |
 | `autoplayTransitionActive` | `boolean` | `false` | Transition in progress |
 | `autoplayLastQueueTime` | `number` | `0` | Last autoplay queue time |

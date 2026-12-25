@@ -32,9 +32,6 @@ export async function syncPlayerPreferences(cancelled = () => false) {
   if (typeof p.crossfadeDuration === 'number' && a.crossfadeDuration !== p.crossfadeDuration) a.setCrossfadeDuration(p.crossfadeDuration);
   if (p.crossfadeDuration > 0 && !a.crossfadeEnabled) a.setCrossfadeEnabled(true);
   if (typeof r.autoplayEnabled === 'boolean' && a.autoplayEnabled !== r.autoplayEnabled) a.setAutoplayEnabled(r.autoplayEnabled);
-  if (r.autoplayBlendMode && a.autoplayBlendMode !== r.autoplayBlendMode) a.setAutoplayBlendMode(r.autoplayBlendMode);
-  if (typeof r.autoplayTransitionDuration === 'number' && a.autoplayTransitionDuration !== r.autoplayTransitionDuration) a.setAutoplayTransitionDuration(r.autoplayTransitionDuration);
-  if (typeof r.autoplaySmartTransitions === 'boolean' && a.autoplaySmartTransitions !== r.autoplaySmartTransitions) a.setAutoplaySmartTransitions(r.autoplaySmartTransitions);
   // last: turning AI DJ on starts it watching the queue
   if (typeof r.aiDJEnabled === 'boolean' && a.aiDJEnabled !== r.aiDJEnabled) a.setAIDJEnabled(r.aiDJEnabled, { save: false });
 }

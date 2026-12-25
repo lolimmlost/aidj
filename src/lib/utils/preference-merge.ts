@@ -59,9 +59,6 @@ export const DEFAULT_RECOMMENDATION_SETTINGS: RecommendationSettings = {
   aiDJDripInterval: 3, // Add 1 recommendation every 3 songs (default)
   // Playlist Autoplay Queueing with Smart Transitions
   autoplayEnabled: false,
-  autoplayBlendMode: 'crossfade',
-  autoplayTransitionDuration: 4,
-  autoplaySmartTransitions: true,
 };
 
 /**
