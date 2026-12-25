@@ -44,5 +44,7 @@ jobs:
       - name: Build the package and its tests
         run: swift build --build-tests
 
+      # Not --parallel: each test would get a process of its own, and the ones that
+      # save settings write to the same UserDefaults and wipe each other's.
       - name: Run the tests
-        run: swift test --skip-build --parallel
+        run: swift test --skip-build
