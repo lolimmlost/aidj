@@ -4,7 +4,7 @@
  * to check that a typed address is an AIDJ server, show the server's name before login, and refuse a
  * server that's too old (or an app that's too old for the server).
  *
- * Pure: takes the env values and build info so it can be tested without a server. Booleans, names and
+ * Pure: takes the env values, build info and features so it can be tested without a server. Booleans, names and
  * version strings only: never a secret, an address, a client id or a user count.
  */
 import { getAuthOptions, type AuthOptionsEnv } from "~/lib/auth/auth-options";
@@ -17,14 +17,12 @@ import { inviteOnlyEnabled, type InviteEnv } from "~/lib/auth/invite-only";
 export const SERVER_INFO_API_VERSION = 1;
 
 export interface ServerInfoEnv extends AuthOptionsEnv, InviteEnv {
-  /** Shown in the app's server picker, e.g. "Juan's AIDJ". Default "AIDJ". */
+  /** Shown in the app's server picker, e.g. "AIDJ at home". Default "AIDJ". */
   AIDJ_SERVER_NAME?: string;
   /** Oldest iOS app version this server works with, e.g. "1.0.0". Unset: any. */
   AIDJ_MIN_APP_VERSION?: string;
   /** Public demo mode (#535). */
   VITE_DEMO_MODE?: string;
-  MUSIC_ASSISTANT_URL?: string;
-  MUSIC_ASSISTANT_TOKEN?: string;
 }
 
 export interface BuildInfo {
@@ -58,11 +56,14 @@ export interface ServerInfo {
   minAppVersion: string | null;
 }
 
-const filled = (v: string | undefined) => !!v && v.trim().length > 0;
 const truthy = (v: string | undefined) => /^(1|true|yes|on)$/i.test((v ?? "").trim());
 const SEMVER = /^\d+\.\d+\.\d+$/;
 
-export function buildServerInfo(e: ServerInfoEnv, build: BuildInfo): ServerInfo {
+/**
+ * `features` comes from the caller: what is set up can also be in db/config.json, not only in the env
+ * (isMusicAssistantConfigured).
+ */
+export function buildServerInfo(e: ServerInfoEnv, build: BuildInfo, features: ServerInfo["features"]): ServerInfo {
   const auth = getAuthOptions(e);
   const name = (e.AIDJ_SERVER_NAME ?? "").trim().slice(0, 60);
   const minApp = (e.AIDJ_MIN_APP_VERSION ?? "").trim();
@@ -82,9 +83,7 @@ export function buildServerInfo(e: ServerInfoEnv, build: BuildInfo): ServerInfo 
     },
     inviteOnly: inviteOnlyEnabled(e),
     demo: truthy(e.VITE_DEMO_MODE),
-    features: {
-      speakers: filled(e.MUSIC_ASSISTANT_URL) && filled(e.MUSIC_ASSISTANT_TOKEN),
-    },
+    features,
     minAppVersion: SEMVER.test(minApp) ? minApp : null,
   };
 }

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { buildServerInfo } from "~/lib/server-info";
+import { isMusicAssistantConfigured } from "~/lib/services/music-assistant";
 
 /**
  * GET /api/server-info — what the iOS server picker reads before sign-in (#554): the server's name,
@@ -11,9 +12,14 @@ export const Route = createFileRoute("/api/server-info")({
   server: {
     handlers: {
       GET: async () =>
-        Response.json(buildServerInfo(process.env, { version: __APP_VERSION__, commit: __APP_COMMIT__ }), {
-          headers: { "Cache-Control": "public, max-age=60" },
-        }),
+        Response.json(
+          buildServerInfo(
+            process.env,
+            { version: __APP_VERSION__, commit: __APP_COMMIT__ },
+            { speakers: isMusicAssistantConfigured() },
+          ),
+          { headers: { "Cache-Control": "public, max-age=60" } },
+        ),
     },
   },
 });
