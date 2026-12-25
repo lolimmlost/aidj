@@ -132,9 +132,6 @@ export interface AudioState {
   aiDJRecommendationReasons: Record<string, string>;
   // Autoplay queueing state
   autoplayEnabled: boolean;
-  autoplayBlendMode: 'crossfade' | 'silence' | 'reverb_tail';
-  autoplayTransitionDuration: number;
-  autoplaySmartTransitions: boolean;
   autoplayIsLoading: boolean;
   autoplayTransitionActive: boolean;
   autoplayLastQueueTime: number;
@@ -235,9 +232,6 @@ export interface AudioState {
   toggleQueuePanel: () => void;
   // Autoplay queueing actions
   setAutoplayEnabled: (enabled: boolean) => void;
-  setAutoplayBlendMode: (mode: 'crossfade' | 'silence' | 'reverb_tail') => void;
-  setAutoplayTransitionDuration: (duration: number) => void;
-  setAutoplaySmartTransitions: (enabled: boolean) => void;
   triggerAutoplayQueueing: () => Promise<void>;
   setAutoplayTransitionActive: (active: boolean) => void;
   skipAutoplayedSong: (songId: string) => void;
@@ -309,9 +303,6 @@ export const useAudioStore = create<AudioState>()(
     aiDJRecommendationReasons: {},
     // Autoplay queueing initial state
     autoplayEnabled: false,
-    autoplayBlendMode: 'crossfade',
-    autoplayTransitionDuration: 4,
-    autoplaySmartTransitions: true,
     autoplayIsLoading: false,
     autoplayTransitionActive: false,
     autoplayLastQueueTime: 0,
@@ -966,33 +957,6 @@ export const useAudioStore = create<AudioState>()(
         });
     },
 
-    setAutoplayBlendMode: (mode: 'crossfade' | 'silence' | 'reverb_tail') => {
-      set({ autoplayBlendMode: mode });
-
-      usePreferencesStore.getState().setRecommendationSettings({ autoplayBlendMode: mode })
-        .catch(error => {
-          console.error('Failed to sync autoplay blend mode to preferences:', error);
-        });
-    },
-
-    setAutoplayTransitionDuration: (duration: number) => {
-      set({ autoplayTransitionDuration: duration });
-
-      usePreferencesStore.getState().setRecommendationSettings({ autoplayTransitionDuration: duration })
-        .catch(error => {
-          console.error('Failed to sync autoplay transition duration to preferences:', error);
-        });
-    },
-
-    setAutoplaySmartTransitions: (enabled: boolean) => {
-      set({ autoplaySmartTransitions: enabled });
-
-      usePreferencesStore.getState().setRecommendationSettings({ autoplaySmartTransitions: enabled })
-        .catch(error => {
-          console.error('Failed to sync autoplay smart transitions to preferences:', error);
-        });
-    },
-
     setAutoplayTransitionActive: (active: boolean) => {
       set({ autoplayTransitionActive: active });
     },
@@ -1310,9 +1274,6 @@ export const useAudioStore = create<AudioState>()(
       crossfadeEnabled: state.crossfadeEnabled,
       crossfadeDuration: state.crossfadeDuration,
       autoplayEnabled: state.autoplayEnabled,
-      autoplayBlendMode: state.autoplayBlendMode,
-      autoplayTransitionDuration: state.autoplayTransitionDuration,
-      autoplaySmartTransitions: state.autoplaySmartTransitions,
       recentlyPlayedIds: state.recentlyPlayedIds,
       skipCounts: state.skipCounts,
       playsSinceLastProfileUpdate: state.playsSinceLastProfileUpdate,

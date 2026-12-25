@@ -45,9 +45,6 @@ export interface RecommendationSettings {
   aiDJDripInterval?: number;
   // Playlist Autoplay Queueing with Smart Transitions
   autoplayEnabled: boolean; // Master toggle for autoplay when playlist ends
-  autoplayBlendMode: 'crossfade' | 'silence' | 'reverb_tail'; // Transition effect between songs
-  autoplayTransitionDuration: number; // Duration in seconds (1-10)
-  autoplaySmartTransitions: boolean; // Use AI to determine optimal transition type
 }
 
 export interface PlaybackSettings {
