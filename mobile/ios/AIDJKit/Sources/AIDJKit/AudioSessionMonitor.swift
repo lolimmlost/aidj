@@ -30,10 +30,10 @@ public final class AudioSessionMonitor {
         watch(AVAudioSession.mediaServicesWereResetNotification) { me, _ in me.wereReset() }
     }
 
-    /// Sets the session up and makes it active, for whoever has to know when that fails.
+    /// Sets the session up, for whoever has to know when that fails. Not active yet: that would stop what another
+    /// app plays.
     public func open() throws {
         try setCategory()
-        try session.setActive(true)
     }
 
     /// Before every sound: cheap when it is active already. What other apps play stops then.
@@ -106,7 +106,7 @@ public final class AudioSessionMonitor {
     private func wereReset() {
         log("media services were reset → reconfiguring session + rebuilding item")
         try? setCategory()
-        activate("media services reset")
+        if policy.wantsToPlay { activate("media services reset") }
         hear(.mediaServicesReset)
     }
 }
