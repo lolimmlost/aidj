@@ -403,6 +403,8 @@ public final class Outbox {
     private var unread: [Any] = []
     /// The account last signed in here: it outlives the session.
     private var owner: String?
+    /// Writes a file. The app does that off its main thread, one after the other: a busy disk can take seconds.
+    public var write: (Data, URL) -> Void = { data, file in try? data.write(to: file, options: .atomic) }
 
     /// `file` nil keeps it in memory only (tests).
     public init(file: URL?, cap: Int = 1000) {
@@ -781,7 +783,7 @@ public final class Outbox {
 
     private func saveState() {
         guard let stateFile, let data = try? JSONEncoder().encode(State(owner: owner, play: play)) else { return }
-        try? data.write(to: stateFile, options: .atomic)
+        write(data, stateFile)
     }
 
     private func load() {
@@ -809,7 +811,7 @@ public final class Outbox {
         guard let file, var data = try? JSONEncoder().encode(items) else { return }
         if !unread.isEmpty, let mine = try? JSONSerialization.jsonObject(with: data) as? [Any],
            let all = try? JSONSerialization.data(withJSONObject: mine + unread) { data = all }
-        try? data.write(to: file, options: .atomic)
+        write(data, file)
     }
 }
 

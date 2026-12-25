@@ -130,6 +130,8 @@ export interface NativeList {
   unknown?: boolean;
   /** When the list, the song or play/pause last changed on the phone (ms). */
   changedAt?: number;
+  /** When the list itself did: a new one, an edit, the AI DJ. (Builds up to rev50 leave it out.) */
+  listAt?: number;
   /** When the music last started (ms). */
   playingSince?: number;
 }
@@ -205,6 +207,8 @@ export interface NativeAudioPlugin {
     /** The songs before the current one, nearest first: where a native Back goes. */
     previous?: NativeTrack[];
     currentSongId: string | null;
+    /** When this list last changed (ms, this device's clock): native keeps it with the list. */
+    listAt?: number;
     crossfadeSec: number;
     repeatMode: 'off' | 'all' | 'one';
     /** Shuffle on (native's Now Playing shows it). */
@@ -239,9 +243,10 @@ export interface NativeAudioPlugin {
 
   /**
    * Includes the lock-screen likes not acked yet (a reloaded page applies them).
-   * `withQueue`: also the list native has, when it has a song loaded.
+   * `withQueue`: also the list native has, when it has a song loaded. `kept`: and the one it kept on the
+   * phone from last time, paused. (A page that doesn't say so would take that for newer than it is.)
    */
-  getState(options?: { withQueue?: boolean }): Promise<NativePlaybackState & { pendingLikes?: NativeRemoteLike[]; queue?: NativeList }>;
+  getState(options?: { withQueue?: boolean; kept?: boolean }): Promise<NativePlaybackState & { pendingLikes?: NativeRemoteLike[]; queue?: NativeList }>;
 
   /** A short message on the native screens (what came of something asked for there). */
   notice(options: { text: string }): Promise<void>;
@@ -338,10 +343,13 @@ export interface NativeAudioPlugin {
   /** A queue edit made on a native screen; native already applied it. */
   addListener(eventName: 'queueCommand', cb: (c: NativeQueueCommand) => void): Promise<PluginListenerHandle>;
 
-  /** A native screen started playing this list from `index` (native owns it); the web app follows. */
+  /**
+   * A native screen started playing this list from `index` (native owns it); the web app follows. Also the
+   * queue kept on the phone, when it was started before the page had its own (`Partial`: older builds send less).
+   */
   addListener(
     eventName: 'queueReplaced',
-    cb: (r: { songs: NativeSongRef[]; index: number }) => void,
+    cb: (r: Pick<NativeList, 'songs' | 'index'> & Partial<NativeList>) => void,
   ): Promise<PluginListenerHandle>;
 
   /** A mono window of what is playing (both decks mixed): Int16 LE samples, base64. */

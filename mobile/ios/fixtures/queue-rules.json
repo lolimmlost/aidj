@@ -1,0 +1,209 @@
+{
+  "$comment": [
+    "The rules of the play queue as data (#629). Two tests run every case: PlayQueueTests.swift in mobile/ios/AIDJKit",
+    "against PlayQueue, and src/lib/hooks/__tests__/queue-rules-fixtures.test.ts against the web store and the hook that",
+    "drives the iOS player (useNativeAudioEngine.ts). A new rule for the queue starts with a case here.",
+    "",
+    "What goes in:",
+    "  ids       the songs in the order they play; with shuffle on that is the shuffled order",
+    "  index     the song playing, -1 when the queue is empty",
+    "  repeat    off, all or one",
+    "  shuffle   true or false; with true, original has the ids in the list's own order",
+    "  limits    at most this many songs in upcoming and previous; left out: all of them",
+    "What must come out, in expect:",
+    "  upcoming  the songs after this one, in order. On repeat all that is one lap, without the song playing. (The web",
+    "            sends the iOS player several laps, because its page sleeps while the phone is locked: the first counts.)",
+    "  previous  where Back goes, nearest first; one lap on repeat all",
+    "  repeat    the mode the player gets",
+    "  next      after pressing Next: the song it plays and what is upcoming then; null when nothing changes and the",
+    "            song goes on. shuffleOff: what is upcoming when shuffle is turned off after that",
+    "  back      the same after pressing Back in the first seconds of the song; restart: the same song from its start;",
+    "            null with an empty queue",
+    "",
+    "web: left out of the web run, and why. The web does something else there that is known to be wrong."
+  ],
+  "cases": [
+    {
+      "name": "repeat off, in the middle",
+      "ids": ["a", "b", "c", "d"], "index": 1, "repeat": "off", "shuffle": false,
+      "expect": {
+        "upcoming": ["c", "d"], "previous": ["a"], "repeat": "off",
+        "next": { "plays": "c", "upcoming": ["d"] },
+        "back": { "plays": "a", "upcoming": ["b", "c", "d"] }
+      }
+    },
+    {
+      "name": "repeat off, first song: Back starts it over",
+      "ids": ["a", "b", "c", "d"], "index": 0, "repeat": "off", "shuffle": false,
+      "expect": {
+        "upcoming": ["b", "c", "d"], "previous": [], "repeat": "off",
+        "next": { "plays": "b", "upcoming": ["c", "d"] },
+        "back": "restart"
+      }
+    },
+    {
+      "name": "repeat off, last song: Next leaves it playing (#623)",
+      "ids": ["a", "b", "c", "d"], "index": 3, "repeat": "off", "shuffle": false,
+      "expect": {
+        "upcoming": [], "previous": ["c", "b", "a"], "repeat": "off",
+        "next": null,
+        "back": { "plays": "c", "upcoming": ["d"] }
+      }
+    },
+    {
+      "name": "repeat all, in the middle",
+      "ids": ["a", "b", "c", "d"], "index": 2, "repeat": "all", "shuffle": false,
+      "expect": {
+        "upcoming": ["d", "a", "b"], "previous": ["b", "a", "d"], "repeat": "all",
+        "next": { "plays": "d", "upcoming": ["a", "b", "c"] },
+        "back": { "plays": "b", "upcoming": ["c", "d", "a"] }
+      }
+    },
+    {
+      "name": "repeat all, last song: Next goes round to the first",
+      "ids": ["a", "b", "c", "d"], "index": 3, "repeat": "all", "shuffle": false,
+      "expect": {
+        "upcoming": ["a", "b", "c"], "previous": ["c", "b", "a"], "repeat": "all",
+        "next": { "plays": "a", "upcoming": ["b", "c", "d"] },
+        "back": { "plays": "c", "upcoming": ["d", "a", "b"] }
+      }
+    },
+    {
+      "name": "repeat all, first song: Back goes round to the last",
+      "ids": ["a", "b", "c", "d"], "index": 0, "repeat": "all", "shuffle": false,
+      "expect": {
+        "upcoming": ["b", "c", "d"], "previous": ["d", "c", "b"], "repeat": "all",
+        "next": { "plays": "b", "upcoming": ["c", "d", "a"] },
+        "back": { "plays": "d", "upcoming": ["a", "b", "c"] }
+      }
+    },
+    {
+      "name": "repeat one, in the middle: Next goes on",
+      "ids": ["a", "b", "c", "d"], "index": 1, "repeat": "one", "shuffle": false,
+      "expect": {
+        "upcoming": ["c", "d"], "previous": ["a"], "repeat": "one",
+        "next": { "plays": "c", "upcoming": ["d"] },
+        "back": { "plays": "a", "upcoming": ["b", "c", "d"] }
+      }
+    },
+    {
+      "name": "repeat one, last song: Next leaves it playing",
+      "web": "Next stops the music and goes to the first song: #623 was only fixed for repeat off",
+      "ids": ["a", "b", "c", "d"], "index": 3, "repeat": "one", "shuffle": false,
+      "expect": {
+        "upcoming": [], "previous": ["c", "b", "a"], "repeat": "one",
+        "next": null,
+        "back": { "plays": "c", "upcoming": ["d"] }
+      }
+    },
+    {
+      "name": "one song, repeat off",
+      "ids": ["a"], "index": 0, "repeat": "off", "shuffle": false,
+      "expect": { "upcoming": [], "previous": [], "repeat": "off", "next": null, "back": "restart" }
+    },
+    {
+      "name": "one song, repeat all: that song on repeat (#625)",
+      "ids": ["a"], "index": 0, "repeat": "all", "shuffle": false,
+      "expect": { "upcoming": [], "previous": [], "repeat": "one", "next": null, "back": "restart" }
+    },
+    {
+      "name": "one song, repeat one",
+      "web": "Next stops the music and goes to the first song: #623 was only fixed for repeat off",
+      "ids": ["a"], "index": 0, "repeat": "one", "shuffle": false,
+      "expect": { "upcoming": [], "previous": [], "repeat": "one", "next": null, "back": "restart" }
+    },
+    {
+      "name": "two songs, repeat all: the other one, both ways",
+      "ids": ["a", "b"], "index": 1, "repeat": "all", "shuffle": false,
+      "expect": {
+        "upcoming": ["a"], "previous": ["a"], "repeat": "all",
+        "next": { "plays": "a", "upcoming": ["b"] },
+        "back": { "plays": "a", "upcoming": ["b"] }
+      }
+    },
+    {
+      "name": "limits: the nearest songs both ways",
+      "ids": ["a", "b", "c", "d", "e", "f", "g", "h"], "index": 4, "repeat": "off", "shuffle": false,
+      "limits": { "upcoming": 2, "previous": 3 },
+      "expect": {
+        "upcoming": ["f", "g"], "previous": ["d", "c", "b"], "repeat": "off",
+        "next": { "plays": "f", "upcoming": ["g", "h"] },
+        "back": { "plays": "d", "upcoming": ["e", "f"] }
+      }
+    },
+    {
+      "name": "repeat all, a limit past the end of the list but shorter than a lap",
+      "ids": ["a", "b", "c", "d", "e", "f"], "index": 4, "repeat": "all", "shuffle": false,
+      "limits": { "upcoming": 3, "previous": 2 },
+      "expect": {
+        "upcoming": ["f", "a", "b"], "previous": ["d", "c"], "repeat": "all",
+        "next": { "plays": "f", "upcoming": ["a", "b", "c"] },
+        "back": { "plays": "d", "upcoming": ["e", "f", "a"] }
+      }
+    },
+    {
+      "name": "repeat all, a limit longer than a lap: still one lap",
+      "ids": ["a", "b", "c"], "index": 1, "repeat": "all", "shuffle": false,
+      "limits": { "upcoming": 9, "previous": 9 },
+      "expect": {
+        "upcoming": ["c", "a"], "previous": ["a", "c"], "repeat": "all",
+        "next": { "plays": "c", "upcoming": ["a", "b"] },
+        "back": { "plays": "a", "upcoming": ["b", "c"] }
+      }
+    },
+    {
+      "name": "the same song twice, repeat off",
+      "ids": ["a", "b", "a", "c"], "index": 2, "repeat": "off", "shuffle": false,
+      "expect": {
+        "upcoming": ["c"], "previous": ["b", "a"], "repeat": "off",
+        "next": { "plays": "c", "upcoming": [] },
+        "back": { "plays": "b", "upcoming": ["a", "c"] }
+      }
+    },
+    {
+      "name": "the same song twice, repeat all: a lap ends at this one, not at the other",
+      "ids": ["a", "b", "a", "c"], "index": 0, "repeat": "all", "shuffle": false,
+      "expect": {
+        "upcoming": ["b", "a", "c"], "previous": ["c", "a", "b"], "repeat": "all",
+        "next": { "plays": "b", "upcoming": ["a", "c", "a"] },
+        "back": { "plays": "c", "upcoming": ["a", "b", "a"] }
+      }
+    },
+    {
+      "name": "nothing queued",
+      "ids": [], "index": -1, "repeat": "off", "shuffle": false,
+      "expect": { "upcoming": [], "previous": [], "repeat": "off", "next": null, "back": null }
+    },
+    {
+      "name": "shuffle: on in the shuffled order; turned off, on from this song and then the ones not played",
+      "ids": ["e", "b", "a", "d", "c", "f"], "index": 0, "repeat": "off", "shuffle": true,
+      "original": ["a", "b", "c", "d", "e", "f"],
+      "expect": {
+        "upcoming": ["b", "a", "d", "c", "f"], "previous": [], "repeat": "off",
+        "next": { "plays": "b", "upcoming": ["a", "d", "c", "f"], "shuffleOff": ["c", "d", "f", "a"] },
+        "back": "restart"
+      }
+    },
+    {
+      "name": "shuffle and repeat all, in the middle",
+      "ids": ["c", "a", "d", "b"], "index": 1, "repeat": "all", "shuffle": true,
+      "original": ["a", "b", "c", "d"],
+      "expect": {
+        "upcoming": ["d", "b", "c"], "previous": ["c", "b", "d"], "repeat": "all",
+        "next": { "plays": "d", "upcoming": ["b", "c", "a"] },
+        "back": { "plays": "c", "upcoming": ["a", "d", "b"] }
+      }
+    },
+    {
+      "name": "shuffle and repeat all, last song: the next lap has the same order, and shuffle off still finds the list's own",
+      "web": "from the next version: until then the store shuffles again after the last song, while the phone goes round in the old order",
+      "ids": ["c", "a", "d", "b"], "index": 3, "repeat": "all", "shuffle": true,
+      "original": ["a", "b", "c", "d"],
+      "expect": {
+        "upcoming": ["c", "a", "d"], "previous": ["d", "a", "c"], "repeat": "all",
+        "next": { "plays": "c", "upcoming": ["a", "d", "b"], "shuffleOff": ["d", "a", "b"] },
+        "back": { "plays": "d", "upcoming": ["b", "c", "a"] }
+      }
+    }
+  ]
+}
