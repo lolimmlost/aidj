@@ -1,8 +1,8 @@
 /**
  * The five ways songs are asked for, side by side: the AI DJ's drip and refill (monitorQueueForAIDJ), More like this,
  * seeding and Autoplay. They differ in small ways, and these tests say in which: written from what the store did
- * before the AI DJ had its own files (2026-12-23), so also what looks like a mistake is in here. When one of those is
- * put right, change it here too.
+ * before the AI DJ had its own files (2026-12-23), so also what looks like a mistake is in here, marked (?) in
+ * ai-dj-rules.ts. When one of those is put right, change it here too.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Song } from '@/lib/types/song';
@@ -90,8 +90,7 @@ describe('what the server is asked', () => {
   const theAIDJ = () => ({
     ...context(),
     currentSong: song('s25'), currentSongIndex: 25, useFeedbackForPersonalization: true, djMatchingEnabled: false, djMatchingMinScore: 0.7,
-    // 20 songs before the one playing and 4 after it, not the ones after those
-    excludeSongIds: ['r1', 'r3', ...range(5, 29), 'p1', 'p2'],
+    excludeSongIds: ['r1', 'r3', ...range(0, 39), 'p1', 'p2'], // the whole queue: none of it comes a second time
     excludeArtists: ['one', 'three', 'seven', 'tired', ...range(26, 35).map((id) => `artist ${id}`)],
     artistBatchCounts: { one: 2, three: 1 }, genreExploration: 50,
   });
@@ -195,30 +194,38 @@ describe('what becomes of the songs', () => {
     await done;
   };
 
-  it('a drip: behind the songs you chose to play next, also what is in the queue already', async () => {
+  it('a drip: behind the songs you chose to play next, and none twice', async () => {
     await after2s('drip');
-    expect(ids()).toEqual([...range(0, 26), 'x', 's30', 'y', ...range(27, 39)]);
+    expect(ids()).toEqual([...range(0, 26), 'x', 'y', ...range(27, 39)]);
     expect(kept()).toEqual({
-      ...untouched(), ai: ['a1', 'x', 's30', 'y'], drip: ['a1', 'x', 's30', 'y'],
-      reasons: { s1: 'older', x: 'AI DJ recommendation', s30: 'AI DJ recommendation', y: 'Similar to Artist s25' },
-      remembered: [...lately, ['x', 0, 'One'], ['s30', 0, 'Artist s30'], ['y', 0, 'New']], // from when it was asked
-      perArtist: { one: [3, 0], 'artist s30': [1, 0], new: [1, 0] }, resting: ['tired', 'new'], pause: 0, played: 0,
+      ...untouched(), ai: ['a1', 'x', 'y'], drip: ['a1', 'x', 'y'],
+      reasons: { s1: 'older', x: 'AI DJ recommendation', y: 'Similar to Artist s25' },
+      remembered: [...lately, ['x', 0, 'One'], ['y', 0, 'New']], // from when it was asked
+      perArtist: { one: [3, 0], new: [1, 0] }, resting: ['tired', 'new'], pause: 0, played: 0,
     });
     expect(S().aiDJLastQueueTime).toBe(NOW);
     expect(toasts()).toEqual([]);
   });
 
-  it('a refill: at the end', async () => {
+  it('a refill: at the end, and none twice', async () => {
     await after2s('refill');
-    expect(ids()).toEqual([...queue(), 'x', 's30', 'y']);
+    expect(ids()).toEqual([...queue(), 'x', 'y']);
     expect(kept()).toEqual({
-      ...untouched(), ai: ['a1', 'x', 's30', 'y'],
-      reasons: { s1: 'older', x: 'AI DJ recommendation', s30: 'AI DJ recommendation', y: 'Similar to Artist s25' },
-      remembered: [...lately, ['x', 0, 'One'], ['s30', 0, 'Artist s30'], ['y', 0, 'New']],
-      perArtist: { one: [3, 0], 'artist s30': [1, 0], new: [1, 0] }, resting: ['tired', 'new'], pause: 0, played: 0,
+      ...untouched(), ai: ['a1', 'x', 'y'],
+      reasons: { s1: 'older', x: 'AI DJ recommendation', y: 'Similar to Artist s25' },
+      remembered: [...lately, ['x', 0, 'One'], ['y', 0, 'New']],
+      perArtist: { one: [3, 0], new: [1, 0] }, resting: ['tired', 'new'], pause: 0, played: 0,
     });
     expect(S().aiDJLastQueueTime).toBe(NOW);
-    expect(toasts()).toEqual([['success', '✨ AI DJ added 3 songs to your queue', undefined]]);
+    expect(toasts()).toEqual([['success', '✨ AI DJ added 2 songs to your queue', undefined]]);
+  });
+
+  it.each<Way>(['drip', 'refill'])('a %s: you added the only song it finds meanwhile. That is no error, and no pause', async (way) => {
+    answer = meanwhile(() => useAudioStore.setState({ playlist: [...S().playlist, song('x')] }), found([song('x')], cooldowns));
+    await WAYS[way]();
+    expect(ids()).toEqual([...queue(), 'x']);
+    expect(kept()).toEqual({ ...untouched(), resting: ['tired'] });
+    expect(toasts()).toEqual([]);
   });
 
   it('More like this: here and there in the next songs, and none twice', async () => {
@@ -252,7 +259,7 @@ describe('what becomes of the songs', () => {
     expect(toasts()).toEqual([['success', '🎶 Autoplay added 3 songs', undefined]]);
   });
 
-  it('the same song twice in one answer: only seeding notices', async () => {
+  it('the same song twice in one answer is added once', async () => {
     const twice: Partial<Record<Way, number>> = {};
     for (const way of ALL) {
       useAudioStore.setState({ aiDJLastQueueTime: 0, songsPlayedSinceLastRec: 3, aiQueuedSongIds: new Set(), playlist: range(0, 39).map((id) => song(id)) });
@@ -260,7 +267,7 @@ describe('what becomes of the songs', () => {
       await WAYS[way]();
       twice[way] = ids().filter((id) => id === 'new').length;
     }
-    expect(twice).toEqual({ drip: 2, refill: 2, nudge: 2, seed: 1, autoplay: 2 });
+    expect(twice).toEqual({ drip: 1, refill: 1, nudge: 1, seed: 1, autoplay: 1 });
   });
 
   it('one song is a song', async () => {
@@ -350,7 +357,7 @@ describe('when nothing comes of it', () => {
 
 describe('the queue changes while the server looks', () => {
   /** What was added, and what is said about it. */
-  const outcome = async (what: () => void) => {
+  const outcome = async (what: () => void, busyAfter: Way[] = []) => {
     const out: Partial<Record<Way, [string, string | undefined]>> = {};
     for (const way of ALL) {
       vi.clearAllMocks();
@@ -364,7 +371,8 @@ describe('the queue changes while the server looks', () => {
       await WAYS[way]();
       const at = ids().findIndex((id) => id.startsWith('like'));
       out[way] = [at < 0 ? '-' : `${ids()[at]} after ${ids()[at - 1] ?? 'nothing'}, ${ids().length} songs`, toasts()[0]?.[1] as string | undefined];
-      expect([S().aiDJIsLoading, S().aiDJSeeding, S().autoplayIsLoading]).toEqual([false, false, false]);
+      expect([way, S().aiDJIsLoading, S().aiDJSeeding, S().autoplayIsLoading]).toEqual([way, busyAfter.includes(way), false, false]);
+      await vi.advanceTimersByTimeAsync(0);
     }
     return out;
   };
@@ -390,9 +398,9 @@ describe('the queue changes while the server looks', () => {
   });
 
   it('a short new list is started', async () => {
-    expect(await outcome(() => S().setPlaylist(['n1', 'n2'].map((id) => song(id))))).toEqual({
+    expect(await outcome(() => S().setPlaylist(['n1', 'n2'].map((id) => song(id))), ['drip', 'refill'])).toEqual({
       drip: ['-', undefined],
-      refill: ['like-s25 after n2, 3 songs', '✨ AI DJ added 1 song to your queue'],
+      refill: ['-', undefined], // it is asked again, for this one: audio-ai-dj-refill.test.ts
       nudge: ['-', 'No songs added'],
       seed: ['-', undefined],
       autoplay: ['like-s25 after s25, 27 songs', '🎶 Autoplay added 1 song'],
@@ -400,27 +408,36 @@ describe('the queue changes while the server looks', () => {
   });
 
   it('the queue is emptied', async () => {
-    let playing: boolean | undefined;
-    const stop = useAudioStore.subscribe((s) => { if (s.playlist.length === 1) playing = s.isPlaying; });
+    const played: Array<string | undefined> = [];
+    const stop = useAudioStore.subscribe((s) => { if (s.isPlaying && s.playlist.length < 26) played.push(s.playlist[s.currentSongIndex]?.id); });
     expect(await outcome(() => S().clearPlaylist())).toEqual({
       drip: ['-', undefined],
-      refill: ['like-s25 after nothing, 1 songs', '✨ AI DJ added 1 song to your queue'],
+      refill: ['-', undefined],
       nudge: ['-', 'No songs added'],
       seed: ['-', undefined],
       autoplay: ['like-s25 after s25, 27 songs', '🎶 Autoplay added 1 song'],
     });
     stop();
-    expect(playing).toBe(true); // the refill starts the music
+    expect(played).toEqual([]); // no music starts by itself
   });
 
   it('the AI DJ is switched off', async () => {
     expect(await outcome(() => useAudioStore.setState({ aiDJEnabled: false }))).toEqual({
-      drip: ['like-s25 after s25, 41 songs', undefined],
-      refill: ['like-s25 after s39, 41 songs', '✨ AI DJ added 1 song to your queue'],
-      nudge: ['like-s25 after s25, 41 songs', '✨ Added 1 similar songs'],
+      drip: ['-', undefined],
+      refill: ['-', undefined],
+      nudge: ['like-s25 after s25, 41 songs', '✨ Added 1 similar songs'], // you asked for those
       seed: ['-', undefined],
       autoplay: ['like-s25 after s25, 27 songs', '🎶 Autoplay added 1 song'],
     });
+  });
+
+  it.each<Partial<RecommendationSettings>>([{ aiDJEnabled: false }, { aiEnabled: false }])('it is switched off in the settings: %o', async (off) => {
+    for (const way of ['drip', 'refill'] as const) {
+      settings({ aiEnabled: true, aiDJEnabled: true });
+      answer = meanwhile(() => settings(off), found([song('new')]));
+      await WAYS[way]();
+      expect([way, ids(), toasts(), S().aiDJIsLoading]).toEqual([way, range(0, 39), [], false]);
+    }
   });
 
   it('More like this finds only songs that are queued by then', async () => {

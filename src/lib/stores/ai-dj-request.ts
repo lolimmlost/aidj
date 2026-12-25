@@ -47,11 +47,10 @@ export const stillResting = (until: Map<string, number>, now: number): Map<strin
 /** Songs the server may not pick. */
 function songsToAvoid(way: Way, s: Asked, now: number): string[] {
   const from = Math.max(0, s.currentSongIndex - RULES.queueBefore[way]);
-  const to = Math.min(s.playlist.length - (RULES.queueLast[way] ? 0 : 1), s.currentSongIndex + 1 + RULES.queueAhead[way]);
   const hours = RULES.pickedHours[way];
   return [...new Set([
     ...(hours ? s.aiDJRecentlyRecommended.filter((r) => now - r.timestamp < hours * HOUR).map((r) => r.songId) : []),
-    ...s.playlist.slice(from, to).map((x) => x.id),
+    ...s.playlist.slice(from, RULES.queueLast[way] ? undefined : -1).map((x) => x.id),
     ...(RULES.played[way] ? s.recentlyPlayedIds ?? [] : []),
     ...(RULES.autoplayed[way] ? s.autoplayQueuedSongIds : []),
   ])];

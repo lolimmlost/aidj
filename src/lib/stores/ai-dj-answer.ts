@@ -27,11 +27,11 @@ const gone = (q: Queue, song: Song) => !q.playlist.some((x) => x.id === song.id)
  * `live` now. `few`: a refill is for a queue with no more songs ahead than that.
  */
 const TOO_LATE: Record<Way, (then: AskedAs, live: AskedAs, song: Song, few: number) => string | null> = {
-  drip: (then, live, song) => (live.playlist !== then.playlist && gone(live, song) ? 'new list' : null),
-  // At the end of a long list started meanwhile nobody would hear them. (?) A short one gets them, though they are for the list before.
-  refill: (then, live, _song, few) => (live.playlist !== then.playlist && songsAhead(live) > few ? 'queue no longer low' : null),
+  drip: (_then, live, song) => (gone(live, song) ? 'new list' : null),
+  // At the end of a queue that is long by now nobody would hear them.
+  refill: (then, live, song, few) => (gone(live, song) ? 'new list' : live.playlist !== then.playlist && songsAhead(live) > few ? 'queue no longer low' : null),
   nudge: (_then, live, song) => (gone(live, song) ? 'new list' : null),
-  // Seed now works with the AI DJ off. (?) Only here: a drip or a refill still comes after you switch it off.
+  // Seed now works with the AI DJ off.
   seed: (then, live) => (then.aiDJEnabled && !live.aiDJEnabled ? 'switched off' : null),
   autoplay: () => null,
 };
@@ -111,14 +111,11 @@ function note(way: Way, live: AudioState, added: Found[], { now, resting }: Addi
 
 /**
  * Adds the songs that were found to the queue as it is in `live`: what the store has to change for it, and the songs
- * that got in. How the five ways differ is in RULES.
+ * that got in. None is added that is in it by now: you would see it twice, and its label goes by its id. How the five
+ * ways differ is in RULES.
  */
 export function addSongs(way: Way, live: AudioState, found: Found[], how: Adding): { change: Partial<AudioState> & Pick<AudioState, 'playlist'>; added: Song[] } {
   const queued = new Set(live.playlist.map((x) => x.id));
-  const { playlist, added } = place(way, live, RULES.notTwice[way] ? found.filter((x) => !queued.has(x.id)) : found, how);
-  const emptied = live.playlist.length === 0 || live.currentSongIndex === -1;
-  return {
-    added,
-    change: { playlist, ...note(way, live, added, how), ...(emptied && RULES.startsMusic[way] ? { currentSongIndex: 0, isPlaying: true } : {}) },
-  };
+  const { playlist, added } = place(way, live, found.filter((x) => !queued.has(x.id) && queued.add(x.id)), how);
+  return { added, change: { playlist, ...note(way, live, added, how) } };
 }

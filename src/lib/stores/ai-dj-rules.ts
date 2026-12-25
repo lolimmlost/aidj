@@ -54,11 +54,9 @@ export const RULES = {
   /** How many songs. */
   count: per<(s: RecommendationSettings) => number>(
     () => 1, (s) => s.aiDJBatchSize ?? 3, (s) => s.moreLikeThisCount ?? NUDGE_DEFAULTS.count, () => 1, (s) => s.aiDJBatchSize || 5),
-  /** Songs of the queue it may not pick: so many before the one playing, */
-  queueBefore: per(                            20,        20,        ALL,       10,        20),
-  /** and so many after it. (?) A song further ahead can be picked, and is in the queue twice then. */
-  queueAhead: per(                             4,         4,         ALL,       ALL,       4),
-  /** Among them the very last of the queue. (?) Seeding can pick that one, and then adds nothing for it. */
+  /** Songs of the queue it may not pick: so many before the one playing, and all after it, */
+  queueBefore: per(                            ALL,       ALL,       ALL,       10,        20),
+  /** also the very last. (?) Seeding can pick that one, and then adds nothing for it. */
   queueLast: per(                              true,      true,      true,      false,     true),
   /** Nor what was picked in the last so many hours. (?) */
   pickedHours: per(                            4,         4,         2,         2,         0),
@@ -92,8 +90,6 @@ export const RULES = {
   takes409: per(                               true,      true,      false,     false,     false),
 
   // What becomes of the songs                 drip       refill     nudge      seed       autoplay
-  /** Those in the queue by then are left out. (?) The AI DJ's own aren't. */
-  notTwice: per(                               false,     false,     true,      true,      false),
   place: per<Place>(                           'next',    'end',     'blend',   'after seed', 'end'),
   tags: per<Tag[]>(
     ['aiQueuedSongIds', 'aiDripSongIds'], ['aiQueuedSongIds'], ['aiQueuedSongIds', 'nudgedSongIds'], ['aiQueuedSongIds'], ['autoplayQueuedSongIds']),
@@ -110,8 +106,6 @@ export const RULES = {
     'aiDJLastQueueTime', 'aiDJLastQueueTime', 'aiDJLastQueueTime', null, 'autoplayLastQueueTime'),
   /** The next drip is a few songs away again. */
   resetsDrip: per(                             true,      true,      false,     false,     false),
-  /** (?) In a queue you emptied meanwhile they start to play. */
-  startsMusic: per(                            true,      true,      false,     false,     false),
 
   // What it says
   /** In the console. */
