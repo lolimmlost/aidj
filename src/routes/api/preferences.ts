@@ -26,6 +26,7 @@ const PreferencesSchema = z.object({
     aiDJEnabled: z.boolean().optional(),
     aiDJQueueThreshold: z.number().min(1).max(5).optional(),
     aiDJBatchSize: z.number().min(1).max(10).optional(),
+    aiDJDripInterval: z.number().int().min(2).max(5).optional(),
     aiDJUseCurrentContext: z.boolean().optional(),
     // Story 7.1: Source Mode Toggle
     sourceMode: z.enum(['library', 'discovery', 'mix']).optional(),

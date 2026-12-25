@@ -33,7 +33,7 @@ export const CORRECTION_THRESHOLD_MS = 1_500;
 const END_MARGIN_MS = 1_000;
 
 let lastHandoff: (HandoffPosition & { receivedAt: number }) | null = null;
-let estimatedStart: (HandoffPosition & { at: number }) | null = null;
+let estimatedStart: (HandoffPosition & { at: number; sourcePlaysOn: boolean }) | null = null;
 
 /** Parse a value from a WS payload into a handoff, or null if it isn't one. */
 export function parseHandoff(value: unknown): HandoffPosition | null {
@@ -108,7 +108,9 @@ export function noteSourceHandoff(handoff: HandoffPosition, now = Date.now()): n
   if (!start || start.songId !== handoff.songId || now - start.at > CORRECTION_WINDOW_MS) return null;
   estimatedStart = null; // one correction per transfer
   lastHandoff = null; // used up: the start already happened
-  const delta = start.positionMs - handoff.positionMs;
+  // A source that stopped only when it heard us play went on as long as we have.
+  const here = start.positionMs + (start.sourcePlaysOn ? now - start.at : 0);
+  const delta = here - handoff.positionMs;
   return Math.abs(delta) > CORRECTION_THRESHOLD_MS ? delta : null;
 }
 
@@ -120,9 +122,70 @@ export function takeRecentHandoff(songId: string | null, now = Date.now()): Hand
   return { songId: h.songId, positionMs: h.positionMs };
 }
 
-/** We started a transfer on this position. Estimates stay open to one late correction. */
-export function markTransferStarted(songId: string, position: TransferPosition, now = Date.now()): void {
-  estimatedStart = position.source === 'handoff' ? null : { songId, positionMs: position.positionMs, at: now };
+/**
+ * We started a transfer on this position. Estimates stay open to one late correction.
+ * `sourcePlaysOn`: the source wasn't asked to stop first, it does when it hears us play.
+ */
+export function markTransferStarted(
+  songId: string,
+  position: TransferPosition,
+  now = Date.now(),
+  { sourcePlaysOn = false }: { sourcePlaysOn?: boolean } = {},
+): void {
+  estimatedStart = position.source === 'handoff' ? null : { songId, positionMs: position.positionMs, at: now, sourcePlaysOn };
+}
+
+// --- Play here --------------------------------------------------------------
+
+/** What another device last told us about itself (the store's `remoteDevice`). */
+export interface HeardDevice {
+  isPlaying: boolean;
+  songId?: string | null;
+  currentPositionMs?: number;
+  /** When that position was true, on this device's clock. */
+  updatedAt?: number;
+  /** When it last started or stopped playing, on its own clock. */
+  playStateUpdatedAt?: string | null;
+  /** The position was picked here since (the scrubber, while following): it isn't that device's. */
+  chosenHere?: boolean;
+}
+
+type PlayedSong = { id: string; duration?: number };
+
+/**
+ * Where the device we follow is now in this song: the last position it told us plus the time
+ * since. Null when it isn't playing it, or never said.
+ */
+export function followedPosition(
+  heard: HeardDevice | null | undefined,
+  song: PlayedSong | null | undefined,
+  now = Date.now(),
+): TransferPosition | null {
+  if (!heard?.isPlaying || !song || heard.songId !== song.id || heard.currentPositionMs == null || !heard.updatedAt) return null;
+  return resolveTransferPosition({
+    songId: song.id,
+    durationMs: song.duration ? song.duration * 1000 : null,
+    handoff: null, // it sends that as it stops, and it still plays
+    payload: null,
+    serverPositionMs: heard.currentPositionMs,
+    serverPositionUpdatedAt: new Date(heard.updatedAt).toISOString(),
+    sourceWasPlaying: true,
+    now,
+  });
+}
+
+/**
+ * Play pressed here while another device plays this song: where to go on from, in seconds. Null
+ * when it isn't playing it. The deck is sent there, and the exact position the other device sends
+ * as it stops can still correct it, unless the place was picked here.
+ */
+export function takeOverAt(heard: HeardDevice | null | undefined, song: PlayedSong | null | undefined, now = Date.now()): number | null {
+  const position = followedPosition(heard, song, now);
+  if (!position || !song) return null;
+  const positionSec = position.positionMs / 1000;
+  markTransferStarted(song.id, heard?.chosenHere ? { ...position, source: 'handoff' } : position, now, { sourcePlaysOn: true });
+  requestHandoffSeek({ songId: song.id, positionSec }, now);
+  return positionSec;
 }
 
 // --- Deck seek bridge -------------------------------------------------------

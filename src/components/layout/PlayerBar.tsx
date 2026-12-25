@@ -33,7 +33,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { queryKeys } from '@/lib/query';
-import { usePlaybackSync, sendRemoteCommand } from '@/lib/hooks/usePlaybackSync';
+import { usePlaybackSync, sendRemoteCommand, placePicked } from '@/lib/hooks/usePlaybackSync';
 import { useSpeakerSync, controlSpeaker } from '@/lib/hooks/useSpeakerSync';
 import { refreshRecentlyPlayedIds } from '@/lib/utils/recently-played';
 import { useSpeakerOutput } from '@/lib/stores/speaker-output';
@@ -53,7 +53,8 @@ import { usePlaybackStateSync } from '@/lib/hooks/usePlaybackStateSync';
 import { useWebAudioGraph } from '@/lib/hooks/useWebAudioGraph';
 import { useDeckEventHandlers } from '@/lib/hooks/useDeckEventHandlers';
 import { useSongLoader } from '@/lib/hooks/useSongLoader';
-import { useNativeAudioEngine, isNativeAudioMode } from '@/lib/hooks/useNativeAudioEngine';
+import { useAIDJRefill } from '@/lib/hooks/useAIDJRefill';
+import { useNativeAudioEngine, isNativeAudioMode, nativeRecordsSkip } from '@/lib/hooks/useNativeAudioEngine';
 import { getNativeAnalyser } from '@/components/visualizer/native-analyser';
 import { NativeAudio } from '@/lib/mobile/native-audio';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
@@ -593,27 +594,33 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     const outgoingPlayDuration = snapshot.songId === outgoingSongId ? snapshot.currentTime : activeDeck?.currentTime;
     const outgoingSongDuration = snapshot.songId === outgoingSongId ? snapshot.duration : activeDeck?.duration;
     if (outgoingSong && outgoingSongId && !hasScrobbledRef.current) {
-      if (scrobbleThresholdReachedRef.current) {
-        hasScrobbledRef.current = true;
-        scrobbleSong(outgoingSongId, true)
-          .then(() => {
-            queryClient.invalidateQueries({ queryKey: ['most-played-songs'] });
-            queryClient.invalidateQueries({ queryKey: ['top-artists'] });
-          })
-          .catch(console.error);
-      }
-      recordListeningHistory(
-        outgoingSong,
-        outgoingSongId,
-        outgoingPlayDuration,
-        outgoingSongDuration,
-        true, // userInitiatedSkip — user pressed Next
-      );
+      const thresholdReached = scrobbleThresholdReachedRef.current;
+      const recordHere = () => {
+        if (thresholdReached) {
+          scrobbleSong(outgoingSongId, true)
+            .then(() => {
+              queryClient.invalidateQueries({ queryKey: ['most-played-songs'] });
+              queryClient.invalidateQueries({ queryKey: ['top-artists'] });
+            })
+            .catch(console.error);
+        }
+        recordListeningHistory(
+          outgoingSong,
+          outgoingSongId,
+          outgoingPlayDuration,
+          outgoingSongDuration,
+          true, // userInitiatedSkip — user pressed Next
+        );
+      };
+      // The iPhone app records its plays itself, also without signal. It only can't tell that this
+      // was Next: say so before the next song starts.
+      if (nativeAudio) void nativeRecordsSkip(outgoingSongId).then((yes) => { if (!yes) recordHere(); });
+      else recordHere();
     }
     hasScrobbledRef.current = false;
     scrobbleThresholdReachedRef.current = false;
     nextSong(true); // userSkip — bypass repeat-one lock
-  }, [currentSong, getActiveDeck, nextSong, recordListeningHistory, queryClient]);
+  }, [nativeAudio, currentSong, getActiveDeck, nextSong, recordListeningHistory, queryClient]);
 
   // Shared crossfade state ref - created here so it can be passed to both hooks
   const crossfadeInProgressRef = useRef<boolean>(false);
@@ -1013,12 +1020,14 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       if (isNaN(time) || !isFinite(time)) return;
       void NativeAudio.seek({ positionSec: Math.max(0, time) });
       setCurrentTime(time);
+      placePicked();
       return;
     }
     const audio = getActiveDeck();
     if (audio && !isNaN(time) && isFinite(time)) {
       audio.currentTime = time;
       setCurrentTime(time);
+      placePicked();
       // A user seek fetches the new range itself, so recovery starts fresh —
       // otherwise a stale count (it only resets past the old stall point)
       // would make the next stall jump straight to a reload or a skip.
@@ -1071,6 +1080,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       restartOrPrevious();
     }
   }, [speakerMode, isRemoteControlMode, restartOrPrevious]);
+
+  useAIDJRefill({ enabled: !nativeAudio });
 
   // iOS native playback engine (no-op on the web).
   useNativeAudioEngine({

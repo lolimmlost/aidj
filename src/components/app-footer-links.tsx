@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Github } from 'lucide-react';
+import { Github, MessageSquarePlus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 /** The public source repository. */
@@ -31,12 +31,25 @@ export interface AppFooterLinkItem {
   icon: ReactNode;
 }
 
-/** The GitHub link. Other links (feedback, #434) use the same shape. */
+/** The GitHub link. */
 export const GITHUB_FOOTER_LINK: AppFooterLinkItem = {
   href: AIDJ_REPO_URL,
   label: 'GitHub',
   icon: <Github />,
 };
+
+/** GitHub's issue template chooser (bug report or idea; templates live in `.github/ISSUE_TEMPLATE/`). */
+export const AIDJ_FEEDBACK_URL = `${AIDJ_REPO_URL}/issues/new/choose`;
+
+/** "Send feedback", next to the GitHub link (#434). */
+export const FEEDBACK_FOOTER_LINK: AppFooterLinkItem = {
+  href: AIDJ_FEEDBACK_URL,
+  label: 'Send feedback',
+  icon: <MessageSquarePlus />,
+};
+
+/** The links every footer shows by default: GitHub, then Send feedback. */
+export const DEFAULT_FOOTER_LINKS: AppFooterLinkItem[] = [GITHUB_FOOTER_LINK, FEEDBACK_FOOTER_LINK];
 
 /** One external link: always opens in a new tab. Icon only when `collapsed` (label goes in title/aria-label). */
 export function AppFooterLink({
@@ -72,12 +85,12 @@ export function AppFooterLink({
 }
 
 /**
- * "AIDJ v1.6.1 · 25be69d · GitHub": the build's version and commit, then its links.
- * `links` defaults to just GitHub; #434 passes `[GITHUB_FOOTER_LINK, feedbackLink]`.
+ * "AIDJ v1.6.1 · 25be69d · GitHub · Send feedback": the build's version and commit, then its links.
+ * `links` defaults to GitHub and Send feedback.
  * `collapsed` (narrow desktop sidebar): links stack as icons and the version moves to their tooltip.
  */
 export function AppFooterLinks({
-  links = [GITHUB_FOOTER_LINK],
+  links = DEFAULT_FOOTER_LINKS,
   collapsed,
   className,
 }: {

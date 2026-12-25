@@ -12,6 +12,7 @@ import {
   sendTwoFactorCodeEmail,
   sendVerificationEmail,
 } from "~/lib/email/auth-emails";
+import { appBearer, appSession } from "~/lib/auth/app-session";
 import { buildSocialProviders, getAuthOptions } from "~/lib/auth/auth-options";
 import { INVITE_ONLY_MESSAGE, mayCreateAccount } from "~/lib/auth/invite-only";
 
@@ -98,6 +99,9 @@ const getAuthConfig = createServerOnlyFn(() =>
           },
         }),
       }),
+      // The iPhone app signs in with a token (app-session.ts). After twoFactor(): see there.
+      appSession(),
+      appBearer(),
     ],
 
     // Configure trusted origins

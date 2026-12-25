@@ -25,7 +25,7 @@ import os
  * All state lives on `queue`; `log` is called on the main thread.
  */
 final class NativeTrackCache {
-    struct Item: Equatable {
+    struct Item: Equatable, Codable {
         let id: String
         let url: URL
         let durationSec: Double?
@@ -85,6 +85,10 @@ final class NativeTrackCache {
     /// download doesn't compete with the stream for bandwidth.
     private var held = false
     private var lastSpaceWarning: Date?
+    /// Songs the listener asked to keep (Download), not stored yet, in order. Saved,
+    /// so a closed app carries on next time.
+    private var wanted: [Item] = []
+    private lazy var wantedFile = store.directory.appendingPathComponent("keep-queue.json")
     private let backoff: [TimeInterval] = [30, 120, 600]
 
     init() {
@@ -104,13 +108,59 @@ final class NativeTrackCache {
         cfg.httpMaximumConnectionsPerHost = 1
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
-        cfg.httpShouldSetCookies = false // the web view's session goes in the Cookie header
+        cfg.httpShouldSetCookies = false // the sign-in goes in the Cookie header
         let delegateQueue = OperationQueue()
         delegateQueue.underlyingQueue = queue
         delegateQueue.maxConcurrentOperationCount = 1
         session = URLSession(configuration: cfg, delegate: nil, delegateQueue: delegateQueue)
 
-        queue.async { self.refreshSnapshot() }
+        queue.async {
+            self.refreshSnapshot()
+            if let d = try? Data(contentsOf: self.wantedFile), let w = try? JSONDecoder().decode([Item].self, from: d) {
+                self.wanted = w.filter { !self.store.contains($0.id) }
+            }
+        }
+    }
+
+    /// Keep these songs: stored ones become kept (never dropped for space), the rest
+    /// download after the songs about to play.
+    func keep(_ items: [Item]) {
+        queue.async {
+            var added = 0
+            for item in items {
+                if self.store.contains(item.id) {
+                    self.store.setKind(.kept, songId: item.id)
+                } else if !self.wanted.contains(where: { $0.id == item.id }) {
+                    self.wanted.append(item)
+                    self.rejected.remove(item.id) // asked for by name: try again
+                    self.failures[item.id] = nil
+                    added += 1
+                }
+            }
+            self.saveWanted()
+            self.say("cache: keep \(items.count) songs (\(added) to download, \(self.wanted.count) waiting)")
+            self.replan()
+        }
+    }
+
+    /// Forget the downloads still waiting (what's stored stays).
+    func cancelKeeps() {
+        queue.async {
+            let n = self.wanted.count
+            let ids = Set(self.wanted.map(\.id))
+            self.wanted = []
+            self.saveWanted()
+            if let a = self.active, ids.contains(a.item.id) { a.task.cancel(); self.active = nil }
+            self.say("cache: cancelled \(n) waiting downloads")
+            self.replan()
+        }
+    }
+
+    /// Songs asked for with Download and not stored yet.
+    func keepWaiting() -> Int { queue.sync { wanted.count } }
+
+    private func saveWanted() {
+        try? JSONEncoder().encode(wanted).write(to: wantedFile, options: .atomic)
     }
 
     // MARK: API (any thread)
@@ -212,10 +262,11 @@ final class NativeTrackCache {
 
     func setCookieHeader(_ header: String?) {
         queue.async {
+            let first = !self.cookieReady, new = header != self.cookieHeader
             self.cookieHeader = header
-            let first = !self.cookieReady
             self.cookieReady = true
-            if first { self.replan() }
+            if new { self.authBlocked = false } // it was the last sign-in that was refused
+            if first || new { self.replan() }
         }
     }
 
@@ -229,6 +280,16 @@ final class NativeTrackCache {
             self.rejected.insert(songId)
             self.refreshSnapshot()
             self.say("cache: removed \(songId) (\(Self.mb(freed))): \(why); streaming it instead")
+        }
+    }
+
+    /// Settings → Developer: drop what the app stored by itself (kept songs stay). Unlike
+    /// remove(_:), the songs may download again when they come up.
+    func clearAuto() {
+        queue.async {
+            let freed = self.store.removeAll(kind: .auto)
+            self.refreshSnapshot()
+            self.say("cache: cleared songs stored automatically (\(Self.mb(freed))); \(self.store.totals.count) left")
         }
     }
 
@@ -309,11 +370,18 @@ final class NativeTrackCache {
 
     private func replan() {
         guard conditions.network != .offline else { return }
-        let all = ([current].compactMap { $0 } + upcoming)
+        let all = ([current].compactMap { $0 } + upcoming + wanted)
         let now = Date()
-        let ids = DownloadPlan.order(current: current?.id, upcoming: upcoming.map(\.id),
-                                     stored: { self.store.contains($0) }, c: conditions)
-            .filter { id in !rejected.contains(id) && (failures[id].map { $0.retryAt <= now && $0.count < backoff.count } ?? true) }
+        let usable = { (id: String) in
+            !self.rejected.contains(id) && (self.failures[id].map { $0.retryAt <= now && $0.count < self.backoff.count } ?? true)
+        }
+        var ids = DownloadPlan.order(current: current?.id, upcoming: upcoming.map(\.id),
+                                     stored: { self.store.contains($0) }, c: conditions).filter(usable)
+        // Downloads asked for come after the songs about to play; not in Low Data Mode.
+        if ids.isEmpty, conditions.network != .constrained {
+            wanted.removeAll { store.contains($0.id) }
+            ids = wanted.map(\.id).filter(usable)
+        }
 
         if let a = active, !ids.contains(a.item.id) {
             let done = a.task.countOfBytesExpectedToReceive > 0
@@ -391,6 +459,7 @@ final class NativeTrackCache {
         let type = http.value(forHTTPHeaderField: "Content-Type")
         guard let ext = TrackStore.fileExtension(contentType: type) else {
             rejected.insert(item.id) // won't play natively; not again this session
+            if wanted.contains(where: { $0.id == item.id }) { wanted.removeAll { $0.id == item.id }; saveWanted() }
             say("cache: skipped \(item.id): \(type ?? "unknown type") can't be played on iPhone")
             return
         }
@@ -399,8 +468,9 @@ final class NativeTrackCache {
             try? FileManager.default.removeItem(at: part)
             try FileManager.default.moveItem(at: tmp, to: part)
             let expected = version == "original" && http.expectedContentLength > 0 ? http.expectedContentLength : nil
+            let keep = wanted.contains { $0.id == item.id }
             let entry = try store.commit(songId: item.id, version: version, ext: ext, from: part, expectedBytes: expected,
-                                         meta: item.meta)
+                                         kind: keep ? .kept : .auto, meta: item.meta)
             let file = store.directory.appendingPathComponent(entry.fileName)
             if let problem = Self.check(file, durationSec: item.durationSec) {
                 store.remove(songIds: [item.id])
@@ -408,6 +478,7 @@ final class NativeTrackCache {
                 return fail(item, problem)
             }
             failures[item.id] = nil
+            if keep { wanted.removeAll { $0.id == item.id }; saveWanted() }
             refreshSnapshot()
             if entry.artFile == nil { fetchArt(item) }
             let secs = Date().timeIntervalSince(started)
@@ -444,6 +515,10 @@ final class NativeTrackCache {
         let n = (failures[item.id]?.count ?? 0) + 1
         let wait = n <= backoff.count ? backoff[n - 1] : 0
         failures[item.id] = (n, Date().addingTimeInterval(wait))
+        if n >= backoff.count, wanted.contains(where: { $0.id == item.id }) {
+            wanted.removeAll { $0.id == item.id } // gave up; Download again to retry
+            saveWanted()
+        }
         say("cache: download failed \(item.id): \(why) (\(n)/\(backoff.count)\(n < backoff.count ? ", retry in \(Int(wait))s" : ""))")
     }
 

@@ -37,11 +37,8 @@ import type { LibraryReconciliationState } from '@/lib/db/schema';
 import { getNavidromeUserCreds } from './navidrome-users';
 import type { SubsonicCreds } from './navidrome-users';
 import { repointSongId, describeRepoint, loadStarState } from './song-repoint';
-import {
-  parseArtistTitle,
-  parseRealArtistTitle,
-  stripVideoQualifiers,
-} from '@/lib/utils/song-artist-title';
+import { parseArtistTitle } from '@/lib/utils/song-artist-title';
+import { chooseSong, searchTerms, type SongFacts } from '@/lib/utils/song-matching';
 
 /**
  * Delay before the first run after (re)initialization. Kept short so a fresh
@@ -303,54 +300,6 @@ class LibraryReconciliationManager {
 // Core Reconciliation Logic
 // ============================================================================
 
-/**
- * The title reconciliation searches the library with: the cached title minus
- * YouTube video tags ("(Official Audio)", "(Music Video)" and the rest, see
- * `stripVideoQualifiers`) and remaster/deluxe/year qualifiers. The library
- * entry carries neither, so leaving them in made the search miss songs that
- * were there (#237). Returns the original title when nothing is left.
- */
-export function cleanReconcileTitle(title: string): string {
-  return (
-    stripVideoQualifiers(title)
-      .replace(/\s*\((?:remaster|remastered|deluxe|anniversary|expanded|bonus|\d{4})[^)]*\)/gi, '')
-      .replace(/\s*\[(?:remaster|remastered|deluxe|anniversary|expanded|bonus|\d{4})[^\]]*\]/gi, '')
-      .replace(/\s*-\s*(?:.*\b(?:remaster|remastered)\b.*)$/gi, '')
-      .trim() || title
-  );
-}
-
-function normalizeForMatch(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/\(feat\..*?\)/gi, '')
-    .replace(/\(ft\..*?\)/gi, '')
-    .replace(/\[.*?\]/g, '')
-    .replace(/[''`]/g, "'")
-    .replace(/[""]/g, '"')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function isArtistMatch(a: string, b: string): boolean {
-  const na = normalizeForMatch(a);
-  const nb = normalizeForMatch(b);
-  if (na === nb) return true;
-  const primaryA = na.split(/[,;&]/)[0].trim();
-  const primaryB = nb.split(/[,;&]/)[0].trim();
-  if (primaryA === primaryB) return true;
-  if (na.includes(primaryB) || nb.includes(primaryA)) return true;
-  return false;
-}
-
-function isTitleMatch(a: string, b: string): boolean {
-  const na = normalizeForMatch(a);
-  const nb = normalizeForMatch(b);
-  if (na === nb) return true;
-  if (na.includes(nb) || nb.includes(na)) return true;
-  return false;
-}
-
 async function isStreamable(songId: string): Promise<boolean> {
   try {
     // buildSubsonicUrl signs with the cached login; without one the request
@@ -402,6 +351,69 @@ async function isAlive(songId: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** A song as the library's searches answer it. */
+interface LibrarySong {
+  id: string;
+  artist?: string;
+  title?: string;
+  name?: string;
+  album?: string;
+  duration?: number;
+  createdAt?: string;
+}
+
+type LiveCopy = { id: string; artist: string; title: string };
+
+/** Songs asked for per search. More to choose from does no harm: what doesn't match is turned down. */
+const SEARCH_LIMIT = 50;
+/**
+ * A limit of its own, as the playlist import has (#128). The one for everybody's searches is 120 a minute
+ * and throws after 10 s of waiting: a run with many dead songs would call the rest missing without a search.
+ */
+const SEARCH_OPTIONS = { rateLimitKey: 'reconcile-search', rateLimitMaxWaitMs: 60_000 };
+
+/**
+ * The live copy of a dead song, and why it is one or why there is none. `song-matching`
+ * decides what counts as the same song, by its strictest rules: likes, plays and
+ * playlists move along, and that can't be undone.
+ */
+async function findLiveCopy(deadId: string, wanted: SongFacts): Promise<{ match: LiveCopy | null; reason: string }> {
+  let nearest = '';
+
+  const pick = async (songs: LibrarySong[]): Promise<{ match: LiveCopy; reason: string } | null> => {
+    const candidates = songs.filter((r) => r.id !== deadId).map((r) => ({ ...r, title: r.title || r.name || '' }));
+    const { matches, closest } = chooseSong(wanted, candidates, 'repoint');
+    for (const { song, reason } of matches) {
+      if (!(await isStreamable(song.id))) continue;
+      const match = { id: song.id, artist: song.artist || 'Unknown Artist', title: song.title };
+      return { match, reason: matches.length > 1 ? `${reason}, the first of ${matches.length}` : reason };
+    }
+    const near = matches.length > 0 ? { ...matches[0], reason: "its file can't be played" } : closest;
+    if (near) nearest ||= `closest is "${near.song.artist} - ${near.song.title}" (${near.song.id}): ${near.reason}`;
+    return null;
+  };
+
+  const terms = searchTerms(wanted);
+  for (const words of terms.words) {
+    const found = await pick(await navidromeSearch(words, 0, SEARCH_LIMIT, SEARCH_OPTIONS));
+    if (found) return found;
+  }
+  // The native API gives lengths to 1/100 s. Picard can retag a file with a completely other artist,
+  // and then only its exact length says that it's the same one.
+  for (const title of terms.titles) {
+    try {
+      const songs = await apiFetch<LibrarySong[]>(
+        `/api/song?_start=0&_end=${SEARCH_LIMIT}&_order=ASC&_sort=title&missing=false&title=${encodeURIComponent(title)}`
+      );
+      const found = await pick(songs);
+      if (found) return found;
+    } catch {
+      // native API not available, skip
+    }
+  }
+  return { match: null, reason: nearest || 'nothing like it in the library' };
 }
 
 /**
@@ -640,125 +652,20 @@ export async function reconcileLibrary(
       continue;
     }
 
-    const cleanTitle = cleanReconcileTitle(meta.title);
-    const query = `${meta.artist} ${cleanTitle}`;
-    let match: { id: string; artist: string; title: string } | null = null;
-
+    let match: LiveCopy | null = null;
+    let reason = 'the search failed';
     try {
-      const toMatch = (r: { id: string; artist?: string; title?: string; name: string }) => ({
-        id: r.id,
-        artist: r.artist || 'Unknown Artist',
-        title: r.title || r.name,
-      });
-
-      // Search by artist + title
-      const results = await navidromeSearch(query, 0, 15);
-      const nonDead = results.filter((r) => r.id !== deadId);
-
-      for (const r of nonDead) {
-        if (
-          isArtistMatch(r.artist || '', meta.artist) &&
-          isTitleMatch(r.title || r.name || '', meta.title) &&
-          (await isStreamable(r.id))
-        ) {
-          match = toMatch(r);
-          break;
-        }
-      }
-
-      // Fallback: title-only search
-      if (!match && meta.title) {
-        const titleResults = await navidromeSearch(meta.title, 0, 15);
-        for (const r of titleResults.filter((r) => r.id !== deadId)) {
-          if (
-            isArtistMatch(r.artist || '', meta.artist) &&
-            (await isStreamable(r.id))
-          ) {
-            match = toMatch(r);
-            break;
-          }
-        }
-      }
-
-      // Fallback: MeTube titles often embed "Real Artist - Real Title"
-      if (!match && meta.title.includes(' - ')) {
-        const parsed = parseRealArtistTitle(meta.artist, meta.title);
-        if (parsed.artist !== meta.artist || parsed.title !== meta.title) {
-          const parsedQuery = `${parsed.artist} ${parsed.title}`;
-          const parsedResults = await navidromeSearch(parsedQuery, 0, 15);
-          for (const r of parsedResults.filter((r) => r.id !== deadId)) {
-            if (
-              isArtistMatch(r.artist || '', parsed.artist) &&
-              isTitleMatch(r.title || r.name || '', parsed.title) &&
-              (await isStreamable(r.id))
-            ) {
-              match = toMatch(r);
-              break;
-            }
-          }
-        }
-      }
-
-      // Fallback: native API title search (bypasses search3 AND-matching)
-      // Build candidate title variants: the cleanTitle, plus MeTube-parsed title
-      // (strips embedded "Artist - " prefix and parenthetical tags like "(Chillsynth)")
-      if (!match) {
-        const titleVariants = new Set<string>();
-        if (cleanTitle) titleVariants.add(cleanTitle);
-        if (meta.title.includes(' - ')) {
-          const parsed = parseRealArtistTitle(meta.artist, meta.title);
-          const stripped = parsed.title.replace(/\s*\([^)]+\)\s*$/g, '').trim();
-          if (stripped.length > 2) titleVariants.add(stripped);
-          if (parsed.title !== stripped && parsed.title.length > 2) titleVariants.add(parsed.title);
-        }
-
-        for (const searchTitle of titleVariants) {
-          if (match) break;
-          try {
-            const nativeSongs = await apiFetch<Array<{ id: string; title: string; artist: string; duration: number }>>(
-              `/api/song?_start=0&_end=10&_order=ASC&_sort=title&title=${encodeURIComponent(searchTitle)}`
-            );
-            const candidates = nativeSongs.filter((r) => r.id !== deadId);
-            for (const r of candidates) {
-              if (
-                isArtistMatch(r.artist || '', meta.artist) &&
-                isTitleMatch(r.title || '', meta.title) &&
-                (await isStreamable(r.id))
-              ) {
-                match = { id: r.id, artist: r.artist, title: r.title };
-                break;
-              }
-            }
-            // Picard/MusicBrainz can retag with a completely wrong artist.
-            // If title matches and duration is within 3s, accept despite artist mismatch.
-            if (!match && meta.duration) {
-              for (const r of candidates) {
-                if (
-                  isTitleMatch(r.title || '', searchTitle) &&
-                  r.duration && Math.abs(r.duration - meta.duration) < 3 &&
-                  (await isStreamable(r.id))
-                ) {
-                  console.log(`[LibraryReconciliation] Duration match: "${meta.artist} - ${meta.title}" → "${r.artist} - ${r.title}" (${meta.duration}s ≈ ${r.duration}s)`);
-                  match = { id: r.id, artist: r.artist, title: r.title };
-                  break;
-                }
-              }
-            }
-          } catch {
-            // native API not available, skip
-          }
-        }
-      }
+      ({ match, reason } = await findLiveCopy(deadId, { artist: meta.artist, title: meta.title, duration: meta.duration }));
     } catch (err) {
       console.warn(
-        `[LibraryReconciliation] Search failed for "${query}":`,
+        `[LibraryReconciliation] Search failed for "${meta.artist} - ${meta.title}":`,
         err
       );
     }
 
     if (!match) {
       notFound++;
-      console.log(`[LibraryReconciliation] Missing: "${meta.artist} - ${meta.title}" (${deadId})`);
+      console.log(`[LibraryReconciliation] Missing: "${meta.artist} - ${meta.title}" (${deadId}): ${reason}`);
       missingFromLibrary.push({
         oldId: deadId,
         artist: meta.artist,
@@ -767,6 +674,9 @@ export async function reconcileLibrary(
       });
       continue;
     }
+    console.log(
+      `[LibraryReconciliation] Match: "${meta.artist} - ${meta.title}" → "${match.artist} - ${match.title}" (${match.id}): ${reason}`
+    );
 
     // ── 3b. Re-verify just before writing (a scan may have started) ────
 

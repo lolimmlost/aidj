@@ -22,24 +22,27 @@ const swift = read('../../../../mobile/ios-plugin/NativeAudioPlugin.swift');
 const uniqueSorted = (xs: Iterable<string>) => [...new Set(xs)].sort();
 const all = (re: RegExp, src: string) => [...src.matchAll(re)].map((m) => m[1]);
 
-/** The body of `export interface NativeAudioPlugin { ... }`. */
-function pluginInterface(): string {
-  const start = ts.indexOf('export interface NativeAudioPlugin {');
-  if (start < 0) throw new Error('NativeAudioPlugin interface not found');
+/** The body of `export interface <name> { ... }`. */
+function interfaceBody(name: string): string {
+  const start = ts.indexOf(`export interface ${name} {`);
+  if (start < 0) throw new Error(`${name} interface not found`);
   let depth = 0;
   for (let i = ts.indexOf('{', start); i < ts.length; i++) {
     if (ts[i] === '{') depth++;
     else if (ts[i] === '}' && --depth === 0) return ts.slice(start, i + 1);
   }
-  throw new Error('unterminated NativeAudioPlugin interface');
+  throw new Error(`unterminated ${name} interface`);
 }
+/** The quoted names in a field's union type: `field: 'a' | 'b';`. */
+const union = (field: string, src: string) =>
+  uniqueSorted(all(new RegExp(`\\b${field}\\??: ((?:'\\w+'\\s*\\|?\\s*)+)`, 'g'), src).flatMap((u) => all(/'(\w+)'/g, u)));
 
-const iface = pluginInterface();
+const iface = interfaceBody('NativeAudioPlugin');
 const tsMethods = uniqueSorted(all(/^ {2}(\w+)\(/gm, iface)).filter((m) => m !== 'addListener');
 const tsEvents = uniqueSorted(all(/eventName: '(\w+)'/g, iface));
-const tsRemoteCommands = uniqueSorted(
-  all(/command: ((?:'\w+'\s*\|?\s*)+)/g, iface).flatMap((u) => all(/'(\w+)'/g, u)),
-);
+const tsRemoteCommands = union('command', interfaceBody('NativeRemoteCommand'));
+const tsQueueOps = union('op', interfaceBody('NativeQueueCommand'));
+const tsListFields = uniqueSorted(all(/^ {2}(\w+)\??:/gm, interfaceBody('NativeList')));
 
 const objcMethods = uniqueSorted(all(/CAP_PLUGIN_METHOD\((\w+),/g, objc));
 const swiftMethods = uniqueSorted(all(/@objc func (\w+)\(_ call: CAPPluginCall\)/g, swift));
@@ -47,13 +50,25 @@ const swiftEvents = uniqueSorted(all(/notifyListeners\("(\w+)"/g, swift));
 const swiftRemoteCommands = uniqueSorted([
   ...all(/emitRemote\("(\w+)"\)/g, swift),
   ...all(/"remoteCommand", data: \["command": "(\w+)"/g, swift),
+  ...all(/askWebToPlay\(\["command": "(\w+)"/g, swift),
 ]);
+const swiftQueueOps = uniqueSorted([
+  ...all(/"op": "(\w+)"/g, swift),
+  ...all(/"op": edit\.isUndo \? "(\w+)"/g, swift),
+  ...all(/"op": edit\.isUndo \? "\w+" : "(\w+)"/g, swift),
+]);
+/** What getState puts in `queue` (listDict). */
+const swiftListStart = swift.indexOf('var q: [String: Any] = [');
+const swiftList = swift.slice(swiftListStart, swift.indexOf('return q\n', swiftListStart));
+const swiftListFields = uniqueSorted([...all(/^\s+"(\w+)":/gm, swiftList), ...all(/q\["(\w+)"\]/g, swiftList)]);
 
 describe('NativeAudio bridge contract (TS ↔ ObjC ↔ Swift)', () => {
   it('found the methods and events it checks', () => {
     expect(tsMethods).toContain('play');
     expect(tsEvents).toContain('trackChanged');
     expect(swiftRemoteCommands).toContain('pause');
+    expect(tsRemoteCommands).toContain('takeover');
+    expect(swiftQueueOps).toEqual(expect.arrayContaining(['drip', 'undo', 'redo', 'list']));
   });
 
   it('every TypeScript method is exposed in NativeAudioPlugin.m', () => {
@@ -70,5 +85,13 @@ describe('NativeAudio bridge contract (TS ↔ ObjC ↔ Swift)', () => {
 
   it('every remote command Swift sends is one TypeScript handles', () => {
     for (const c of swiftRemoteCommands) expect(tsRemoteCommands).toContain(c);
+  });
+
+  it('every queue edit Swift sends is one TypeScript knows, and the other way round', () => {
+    expect(swiftQueueOps).toEqual(tsQueueOps);
+  });
+
+  it('the list Swift hands to a new page has the fields TypeScript reads', () => {
+    expect(swiftListFields).toEqual(tsListFields);
   });
 });

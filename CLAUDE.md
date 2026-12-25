@@ -40,7 +40,7 @@
 
 | System | Key Files | Risk |
 |--------|-----------|------|
-| Audio store | `src/lib/stores/audio.ts` (~2,100 lines) | Manages ALL playback state, queue, AI DJ, crossfade, autoplay, cross-device sync timestamps |
+| Audio store | `src/lib/stores/audio.ts` (~1,400 lines). Its AI DJ is in `ai-dj-*.ts` next to it; what its five ways of asking do differently is one table, `RULES` in `ai-dj-rules.ts` | Manages ALL playback state, queue, AI DJ, crossfade, autoplay, cross-device sync timestamps |
 | Dual-deck audio | `src/lib/hooks/useDualDeckAudio.ts`, `useCrossfade.ts` | Two HTMLAudioElement instances for gapless crossfade. Break = no playback |
 | Playback state sync | `usePlaybackStateSync.ts` | iOS screen lock recovery, visibility change handling, stall recovery |
 | Cross-device sync | `playback-websocket.ts`, `usePlaybackSync.ts` | WebSocket per-field timestamp conflict resolution |
@@ -56,6 +56,7 @@
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return new Response('Unauthorized', { status: 401 });
   ```
+- The iPhone app sends a token instead of the cookie (`src/lib/auth/app-session.ts`: signed tokens only, never given to a page, 90 days from the last use). `getSession({ headers })` takes both: don't read the cookie yourself
 - Cookie config: sameSite=none, secure=true, httpOnly=true (for Cloudflare tunnel support)
 - Social providers: GitHub, Google (optional, only if env vars set)
 - Auth routes: `src/routes/api/auth/` (login, register, `$.ts` catch-all for better-auth)
@@ -125,5 +126,5 @@ Radix UI's `ScrollArea.Viewport` injects a child `<div style="display: table">` 
 - Do NOT use `require()` in client code (ESM-only, `"type": "module"`)
 - Do NOT modify the WebSocket vite plugin without testing cross-device sync on multiple browsers
 - Do NOT use Subsonic `createUser` endpoint — Navidrome does not implement it. Use native REST API (`POST /api/user`) via `navidrome-users.ts`
-- Do NOT loosen the exact `better-auth` pin or bump it without testing sign-in (password, and a 2FA email code) against a copy of prod's auth tables: 1.7.2 broke every email sign-in for 3 days (Sept 2026). New better-auth schema columns need a hand-applied migration before the deploy
+- New `better-auth` schema columns need a hand-applied migration before the deploy
 - Do NOT deploy code that needs a new `drizzle/*.sql` migration before that migration is on prod (migrations don't run on deploy)

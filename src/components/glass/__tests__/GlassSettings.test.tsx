@@ -115,6 +115,14 @@ describe('GlassSettingsIndex (Control centre)', () => {
       expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     });
 
+    it('shows a Send feedback link next to GitHub that opens the issue template chooser in a new tab (#434)', () => {
+      render(<GlassSettingsIndex isAdmin={false} />);
+      const link = screen.getByRole('link', { name: 'Send feedback' });
+      expect(link.getAttribute('href')).toBe('https://github.com/lolimmlost/aidj/issues/new/choose');
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    });
+
     it('falls back to “dev” when the build has no commit', () => {
       vi.stubGlobal('__APP_VERSION__', '1.6.1');
       vi.stubGlobal('__APP_COMMIT__', '');

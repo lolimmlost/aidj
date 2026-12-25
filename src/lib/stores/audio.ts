@@ -1,17 +1,25 @@
+import { RESTART_CURRENT_EVENT } from '@/lib/player/previous';
 import { create } from 'zustand';
-import { NUDGE_DEFAULTS, placeNudgePicks } from '@/lib/utils/nudge-placement';
+import { canApply, queueAfter, recordEdit, songLabel, songsLabel, tagsAfter, type QueueEdit } from '@/lib/utils/queue-history';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import type { Song } from '@/lib/types/song';
 import { fromSyncSong } from '@/lib/types/sync';
 import type { PlaybackStateResponse } from '@/lib/types/sync';
 import { getDeviceInfo } from '@/lib/utils/device';
 import { usePreferencesStore } from './preferences';
+import { aiDJActions, goesOnWithAIDJ } from './ai-dj-actions';
+import { learnFrom, sendFeedback } from './ai-dj-feedback';
 import { toast } from '@/lib/toast';
 import { shuffleSongs, unshuffleUpcoming } from '@/lib/utils/shuffle-scoring';
 import { peekRecentlyPlayedIds } from '@/lib/utils/recently-played';
-import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { unlockAudioForGesture } from '@/lib/utils/audio-unlock';
+import { takeOverAt, type HeardDevice } from '@/lib/services/playback-handoff';
+import { withSources } from '@/lib/player/song-source';
+import { serverTime } from '@/lib/utils/server-clock';
 import type { SeededRadioSeed, ArtistVariety } from '@/lib/services/seeded-radio';
+
+export { goesOnWithAIDJ };
+export { dripInsertIndex } from './ai-dj-answer';
 
 // Any non-additive queue replacement clears radio-session state. Spread into
 // the `set(...)` call of every action that swaps out the playlist wholesale.
@@ -31,13 +39,32 @@ const tagUser = (prev: Record<string, UserQueued>, songs: Song[], how: UserQueue
   return next;
 };
 
-const RADIO_RESET = {
+/** Counts what you start: an answer asked for before the last one (a slow radio) is too late. */
+let starts = 0;
+
+/** What a new list ends: a radio session, undo / redo, and who added which song. */
+export const RADIO_RESET = {
+  get startSeq() { return ++starts; },
   isRadioSession: false,
   radioSeed: null as SeededRadioSeed | null,
   radioVariety: 'medium' as ArtistVariety,
   radioTargetMinutes: null as number | null,
   radioDiscoveryArtists: [] as RadioDiscoveryArtist[],
+  // A new list also ends undo / redo: those edits were made to the old one.
+  queueUndo: [] as QueueEdit[],
+  queueRedo: [] as QueueEdit[],
+  // Kept per song id: a song the AI DJ picked for an earlier list is yours in a list you start.
+  // Skipping it counted as a thumbs-down for the pick.
+  get aiQueuedSongIds() { return new Set<string>(); },
+  get aiDripSongIds() { return new Set<string>(); },
+  get nudgedSongIds() { return new Set<string>(); },
+  get autoplayQueuedSongIds() { return new Set<string>(); },
+  userQueuedSongIds: {} as Record<string, UserQueued>,
 } as const;
+
+/** The tags songs you add get, with the ones they had, for undo. */
+const addedTags = (prev: Record<string, UserQueued>, songs: Song[], tag: UserQueued): QueueEdit['added'] =>
+  ({ tag, had: Object.fromEntries(songs.map((s) => [s.id, prev[s.id]])) });
 
 export interface StartRadioOptions {
   variety?: ArtistVariety;
@@ -45,21 +72,7 @@ export interface StartRadioOptions {
   targetMinutes?: number;
 }
 
-// Client-side helper functions (moved from ai-dj.ts to avoid server imports)
-function checkQueueThreshold(
-  currentSongIndex: number,
-  playlistLength: number,
-  threshold: number
-): boolean {
-  const remainingSongs = playlistLength - currentSongIndex - 1;
-  return remainingSongs <= threshold;
-}
-
-function checkCooldown(lastQueueTime: number, cooldownMs: number = 30000): boolean {
-  return Date.now() - lastQueueTime >= cooldownMs;
-}
-
-interface AudioState {
+export interface AudioState {
   playlist: Song[];
   currentSongIndex: number;
   isPlaying: boolean;
@@ -74,7 +87,13 @@ interface AudioState {
   aiDJEnabled: boolean;
   aiDJLastQueueTime: number;
   aiQueuedSongIds: Set<string>;
+  /** The AI DJ picks dripped in right after the current song (a subset of aiQueuedSongIds; not persisted). */
+  aiDripSongIds: Set<string>;
+  /** The AI DJ's songs you asked for with More like this (a subset of aiQueuedSongIds; not persisted). */
+  nudgedSongIds: Set<string>;
   aiDJIsLoading: boolean;
+  /** Seeding the queue (seedQueueWithRecommendations): separate from aiDJIsLoading so the top-up isn't held up. */
+  aiDJSeeding: boolean;
   aiDJError: string | null;
   // Track recently recommended songs for diversity
   aiDJRecentlyRecommended: Array<{songId: string; timestamp: number; artist?: string}>;
@@ -84,6 +103,8 @@ interface AudioState {
   aiDJArtistFatigueCooldowns: Map<string, number>;
   // Flag to prevent auto-refresh during user actions
   aiDJUserActionInProgress: boolean;
+  /** The last song, left with Next or `ended` at `at`, while the AI DJ or More like this looks for what comes after it. `start`: startSeq then. */
+  aiDJNext: { songId: string; start: number; ended: boolean; at: number } | null;
   // Drip-feed recommendation model: add 1 rec every N songs played
   songsPlayedSinceLastRec: number;
   // Crossfade settings
@@ -94,6 +115,11 @@ interface AudioState {
     songs: Song[];
     timestamp: number;
   } | null;
+  /** Goes up with each thing you start: a list, a song, a radio. Transient. */
+  startSeq: number;
+  /** Your edits to the songs ahead, newest last, for undo and redo. Transient. */
+  queueUndo: QueueEdit[];
+  queueRedo: QueueEdit[];
   // Queue panel visibility
   queuePanelOpen: boolean;
   // Recently played songs for "fewer repeats" shuffle mode (Spotify-style)
@@ -125,17 +151,14 @@ interface AudioState {
   // UI: whether the device picker dropdown is open (lifted from PlayerBar so
   // gating code in actions can open it via toast actions).
   isDevicePickerOpen: boolean;
-  // Remote device indicator (set when another device is active)
-  remoteDevice: {
+  // Remote device indicator (set when another device is active): what it last told us
+  remoteDevice: (HeardDevice & {
     deviceId: string | null;
     deviceName: string | null;
-    isPlaying: boolean;
     songName?: string | null;
     artist?: string | null;
-    currentPositionMs?: number;
     durationMs?: number;
-    updatedAt?: number;
-  } | null;
+  }) | null;
   // Last known playback position/duration — updated by setCurrentTime/setDuration,
   // read by nextSong for skip detection. Avoids reading stale state.currentTime
   // which may already be reset to 0 by loadSong on rapid skips.
@@ -182,6 +205,9 @@ interface AudioState {
   removeFromQueue: (index: number) => void;
   clearQueue: () => void;
   undoClearQueue: () => void;
+  /** Take back / do again your last edit to the songs ahead. Returns what it was, or null when there is none. */
+  undoQueueEdit: () => string | null;
+  redoQueueEdit: () => string | null;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
   toggleShuffle: () => void;
   toggleRepeat: () => void;
@@ -218,7 +244,8 @@ interface AudioState {
   // WiFi reconnect recovery actions
   setWasPlayingBeforeUnload: (value: boolean) => void;
   // Cross-device sync actions
-  applyServerState: (server: PlaybackStateResponse) => void;
+  /** `heardAt`: when its position was true, on this device's clock (left out: by its own stamp). */
+  applyServerState: (server: PlaybackStateResponse, heardAt?: number) => void;
   setRemoteDevice: (device: AudioState['remoteDevice']) => void;
   setDevicePickerOpen: (open: boolean) => void;
   /** Increment the post-onboarding play counter and, if thresholds are met,
@@ -255,18 +282,25 @@ export const useAudioStore = create<AudioState>()(
     aiDJEnabled: false,
     aiDJLastQueueTime: 0,
     aiQueuedSongIds: new Set<string>(),
+    aiDripSongIds: new Set<string>(),
+    nudgedSongIds: new Set<string>(),
     aiDJIsLoading: false,
+    aiDJSeeding: false,
     aiDJError: null,
     aiDJRecentlyRecommended: [],
     aiDJArtistBatchCounts: new Map<string, {count: number; lastQueued: number}>(),
     aiDJArtistFatigueCooldowns: new Map<string, number>(),
     aiDJUserActionInProgress: false,
+    aiDJNext: null,
     // Drip-feed recommendation model
     songsPlayedSinceLastRec: 0,
     // Crossfade initial state (default 0 = opt-in, user sets via Settings > Playback)
     crossfadeEnabled: true,
     crossfadeDuration: 0,
     lastClearedQueue: null,
+    startSeq: 0,
+    queueUndo: [],
+    queueRedo: [],
     queuePanelOpen: false,
     recentlyPlayedIds: [],
     skipCounts: {},
@@ -307,14 +341,11 @@ export const useAudioStore = create<AudioState>()(
     radioTargetMinutes: null,
     radioDiscoveryArtists: [],
 
-    setAIUserActionInProgress: (inProgress: boolean) => set({ aiDJUserActionInProgress: inProgress }),
-
     setPlaylist: (songs: Song[]) => set({
       playlist: songs,
       currentSongIndex: 0,
       isShuffled: false,
       originalQueue: [],
-      userQueuedSongIds: {},
       ...RADIO_RESET,
     }),
 
@@ -369,7 +400,7 @@ export const useAudioStore = create<AudioState>()(
         playlist,
         currentSongIndex: index,
         isPlaying: true,
-        ...(replacing ? { ...RADIO_RESET, userQueuedSongIds: {} } : {}),
+        ...(replacing ? RADIO_RESET : { startSeq: ++starts }),
       });
     },
 
@@ -416,6 +447,7 @@ export const useAudioStore = create<AudioState>()(
           playlist: newPlaylist,
           currentSongIndex: state.currentSongIndex,
           isPlaying: true,
+          startSeq: ++starts,
           userQueuedSongIds: tagUser(state.userQueuedSongIds, [song], 'now'),
         });
       }
@@ -428,7 +460,20 @@ export const useAudioStore = create<AudioState>()(
 
     markUserPause: () => set({ _userPauseAt: Date.now() }),
 
-    setIsPlaying: (playing: boolean) => set({ isPlaying: playing, wasPlayingBeforeUnload: playing }),
+    setIsPlaying: (playing: boolean) => {
+      const { isPlaying, remoteDevice, playlist, currentSongIndex } = get();
+      // Play here, while another device plays: go on from where it is now. The time we have for
+      // its song is from when we last heard from it.
+      const takesOver = playing && !isPlaying && !!remoteDevice?.isPlaying;
+      const at = takesOver ? takeOverAt(remoteDevice, playlist[currentSongIndex]) : null;
+      set({
+        isPlaying: playing,
+        wasPlayingBeforeUnload: playing,
+        ...(at != null ? { currentTime: at, lastKnownPosition: at } : {}),
+        // This device is the player from here on: the other one stops once it hears so.
+        ...(takesOver ? { remoteDevice: { ...remoteDevice, isPlaying: false } } : {}),
+      });
+    },
 
     setCurrentTime: (time: number) => set({ currentTime: time, lastKnownPosition: time }),
 
@@ -466,48 +511,9 @@ export const useAudioStore = create<AudioState>()(
           const newSkipCounts = { ...state.skipCounts };
           newSkipCounts[currentSong.id] = (newSkipCounts[currentSong.id] || 0) + 1;
           updates.skipCounts = newSkipCounts;
-
-          // AI DJ adaptive feedback: track consecutive skips of AI recs
-          if (state.aiQueuedSongIds.has(currentSong.id)) {
-            updates.aiDJConsecutiveSkips = state.aiDJConsecutiveSkips + 1;
-            // Fire-and-forget negative feedback
-            fetch('/api/recommendations/feedback', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({
-                songId: currentSong.id,
-                songArtistTitle: formatArtistTitle(currentSong.artist, currentSong.title || currentSong.name),
-                feedbackType: 'thumbs_down',
-                source: 'ai_dj_skip',
-              }),
-            }).catch(() => {});
-          }
-        }
-
-        if (isListenThrough && state.aiQueuedSongIds.has(currentSong.id)) {
-          // Reset consecutive skip counter — user liked this rec
-          updates.aiDJConsecutiveSkips = 0;
-          // Fire-and-forget positive feedback
-          fetch('/api/recommendations/feedback', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({
-              songId: currentSong.id,
-              songArtistTitle: formatArtistTitle(currentSong.artist, currentSong.title || currentSong.name),
-              feedbackType: 'thumbs_up',
-              source: 'ai_dj_listen_through',
-            }),
-          }).catch(() => {});
-
-          // Track genre for session genre counts
-          if (currentSong.genre) {
-            const genre = currentSong.genre.toLowerCase();
-            const newGenreCounts = { ...state.aiDJSessionGenreCounts };
-            newGenreCounts[genre] = (newGenreCounts[genre] || 0) + 1;
-            updates.aiDJSessionGenreCounts = newGenreCounts;
-          }
+          Object.assign(updates, learnFrom(state, currentSong, 'skipped'));
+        } else if (isListenThrough) {
+          Object.assign(updates, learnFrom(state, currentSong, 'heard'));
         }
       }
 
@@ -540,24 +546,19 @@ export const useAudioStore = create<AudioState>()(
       // End of queue
       if (nextIndex >= state.playlist.length) {
         if (state.repeatMode === 'all') {
-          // Repeat-all: wrap around (a fresh shuffle when shuffle is on)
-          if (state.isShuffled) {
-            const reshuffled = shuffleSongs([...state.playlist], {
-              recentlyPlayedIds: peekRecentlyPlayedIds(state.recentlyPlayedIds),
-            });
-            set({
-              ...updates,
-              playlist: reshuffled,
-              currentSongIndex: 0,
-              isPlaying: true,
-            });
-          } else {
-            set({
-              ...updates,
-              currentSongIndex: 0,
-              isPlaying: true,
-            });
-          }
+          // Repeat-all: from the top, in the same order, also when shuffled. The iOS player goes on
+          // by itself in that order: a new shuffle here passed over songs and played others twice.
+          set({
+            ...updates,
+            currentSongIndex: 0,
+            isPlaying: true,
+          });
+        } else if (goesOnWithAIDJ(state)) {
+          // This one plays on until then, or has just ended. The end of monitorQueueForAIDJ, or of More like this, goes on.
+          if (userSkip && !state.aiDJNext) toast.info('Finding the next song…');
+          set({ aiDJNext: { songId: currentSong.id, start: state.startSeq, ended: !userSkip, at: Date.now() } });
+          void get().monitorQueueForAIDJ();
+          return;
         } else {
           // No repeat: stop at end
           set({
@@ -586,6 +587,12 @@ export const useAudioStore = create<AudioState>()(
     previousSong: () => {
       const state = get();
       if (state.playlist.length === 0) return;
+      if (state.currentSongIndex <= 0 && state.repeatMode !== 'all') {
+        // First song, no repeat-all: nothing before it. Restart it rather than jump to the
+        // last song (which leaves Up next empty). PlayerBar seeks on this event.
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event(RESTART_CURRENT_EVENT));
+        return;
+      }
       const newIndex = (state.currentSongIndex - 1 + state.playlist.length) % state.playlist.length;
       set({ currentSongIndex: newIndex });
     },
@@ -596,7 +603,7 @@ export const useAudioStore = create<AudioState>()(
       isPlaying: false,
       isShuffled: false,
       originalQueue: [],
-
+      ...RADIO_RESET,
     }),
     addPlaylist: (songs: Song[]) => {
       set({
@@ -648,7 +655,11 @@ export const useAudioStore = create<AudioState>()(
           ...state.playlist.slice(state.currentSongIndex + 1),
         ];
 
-        set({ playlist: newPlaylist, userQueuedSongIds: tagUser(state.userQueuedSongIds, songs, 'next') });
+        set({
+          playlist: newPlaylist,
+          userQueuedSongIds: tagUser(state.userQueuedSongIds, songs, 'next'),
+          ...recordEdit(state, `adding ${songsLabel(songs)}`, newPlaylist.slice(state.currentSongIndex + 1), { added: addedTags(state.userQueuedSongIds, songs, 'next') }),
+        });
       }
 
       // Clear the flag after a short delay
@@ -670,7 +681,11 @@ export const useAudioStore = create<AudioState>()(
         // Append to end
         const newPlaylist = [...state.playlist, ...songs];
 
-        set({ playlist: newPlaylist, userQueuedSongIds: tagUser(state.userQueuedSongIds, songs, 'end') });
+        set({
+          playlist: newPlaylist,
+          userQueuedSongIds: tagUser(state.userQueuedSongIds, songs, 'end'),
+          ...recordEdit(state, `adding ${songsLabel(songs)}`, newPlaylist.slice(state.currentSongIndex + 1), { added: addedTags(state.userQueuedSongIds, songs, 'end') }),
+        });
       }
 
       // Clear the flag after a short delay
@@ -722,6 +737,13 @@ export const useAudioStore = create<AudioState>()(
         currentSongIndex: newPlaylist.length === 0 ? -1 : newIndex,
         isPlaying: newPlaylist.length === 0 ? false : state.isPlaying,
         aiDJRecommendationReasons: newReasons,
+        ...(index > state.currentSongIndex
+          ? recordEdit(state, `removing ${songLabel(removedSong)}`, newPlaylist.slice(state.currentSongIndex + 1))
+          // Repeat all: it was up next too, a lap ahead.
+          : index < state.currentSongIndex && state.repeatMode === 'all'
+            ? recordEdit(state, `removing ${songLabel(removedSong)}`, state.playlist.slice(state.currentSongIndex + 1),
+              { earlier: { song: removedSong, after: state.playlist[index - 1]?.id ?? null } })
+            : {}),
       });
     },
 
@@ -744,7 +766,11 @@ export const useAudioStore = create<AudioState>()(
         set({ playlist: [], currentSongIndex: -1, isPlaying: false });
       } else {
         const currentSong = state.playlist[state.currentSongIndex];
-        set({ playlist: currentSong ? [currentSong] : [], currentSongIndex: currentSong ? 0 : -1 });
+        set({
+          playlist: currentSong ? [currentSong] : [],
+          currentSongIndex: currentSong ? 0 : -1,
+          ...(upcomingSongs.length > 0 ? recordEdit(state, 'clearing Up next', []) : {}),
+        });
       }
     },
 
@@ -766,17 +792,18 @@ export const useAudioStore = create<AudioState>()(
       }
       
       // Restore the cleared songs to the queue
-      const currentSong = state.currentSongIndex >= 0 ? state.playlist[state.currentSongIndex] : null;
-      const newPlaylist = currentSong 
-        ? [currentSong, ...state.lastClearedQueue.songs]
-        : state.lastClearedQueue.songs;
-      
-      set({
-        playlist: newPlaylist,
-        currentSongIndex: currentSong ? 0 : -1,
-        lastClearedQueue: null, // Clear the undo state after use
-      });
-      
+      const edit = state.queueUndo.at(-1);
+      if (edit?.after.length === 0 && canApply(state, edit)) {
+        get().undoQueueEdit(); // it knows what you added since, and keeps that
+      } else {
+        const currentSong = state.currentSongIndex >= 0 ? state.playlist[state.currentSongIndex] : null;
+        set({
+          playlist: currentSong ? [currentSong, ...state.lastClearedQueue.songs] : state.lastClearedQueue.songs,
+          currentSongIndex: currentSong ? 0 : -1,
+          lastClearedQueue: null, // Clear the undo state after use
+        });
+      }
+
       toast.success('Queue restored', {
         description: `Restored ${state.lastClearedQueue.songs.length} songs to your queue`,
       });
@@ -810,7 +837,46 @@ export const useAudioStore = create<AudioState>()(
         newCurrentIndex++;
       }
 
-      set({ playlist: newPlaylist, currentSongIndex: newCurrentIndex });
+      set({
+        playlist: newPlaylist,
+        currentSongIndex: newCurrentIndex,
+        ...(fromIndex > state.currentSongIndex && toIndex > state.currentSongIndex
+          ? recordEdit(state, `moving ${songLabel(movedSong)}`, newPlaylist.slice(state.currentSongIndex + 1))
+          : {}),
+      });
+    },
+
+    undoQueueEdit: () => {
+      const state = get();
+      const edit = state.queueUndo.at(-1);
+      if (!canApply(state, edit)) {
+        if (edit) set({ queueUndo: [], queueRedo: [] });
+        return null;
+      }
+      set({
+        ...queueAfter(state, edit, 'undo'),
+        userQueuedSongIds: tagsAfter(state.userQueuedSongIds, edit, 'undo'),
+        lastClearedQueue: null,
+        queueUndo: state.queueUndo.slice(0, -1),
+        queueRedo: [...state.queueRedo, edit],
+      });
+      return edit.label;
+    },
+
+    redoQueueEdit: () => {
+      const state = get();
+      const edit = state.queueRedo.at(-1);
+      if (!canApply(state, edit)) {
+        if (edit) set({ queueUndo: [], queueRedo: [] });
+        return null;
+      }
+      set({
+        ...queueAfter(state, edit, 'redo'),
+        userQueuedSongIds: tagsAfter(state.userQueuedSongIds, edit, 'redo'),
+        queueUndo: [...state.queueUndo, edit],
+        queueRedo: state.queueRedo.slice(0, -1),
+      });
+      return edit.label;
     },
 
     // Shuffle functionality
@@ -874,721 +940,8 @@ export const useAudioStore = create<AudioState>()(
       set({ isShuffled: true, originalQueue: songs });
     },
 
-    // AI DJ actions (Story 3.9)
-    setAIDJEnabled: (enabled: boolean, opts?: { save?: boolean }) => {
-      set({ aiDJEnabled: enabled, aiDJError: null });
-
-      // Also update preferences to keep them in sync — unless this call is itself a copy of them (#486)
-      if (opts?.save !== false) {
-        usePreferencesStore.getState().setRecommendationSettings({ aiDJEnabled: enabled })
-          .catch(error => {
-            console.error('Failed to sync AI DJ setting to preferences:', error);
-          });
-      }
-
-      // If enabled, trigger monitoring and potentially seeding
-      if (enabled) {
-        const state = get();
-
-        // Check if queue seeding is enabled
-        const { recommendationSettings } = usePreferencesStore.getState().preferences;
-        if (recommendationSettings.aiDJSeedQueueEnabled) {
-          // Seed the queue with recommendations throughout
-          console.log('🌱 AI DJ enabled with seeding - seeding queue');
-          state.seedQueueWithRecommendations().catch(error => {
-            console.error('Queue seeding error:', error);
-          });
-        }
-
-        // Also run normal monitoring
-        state.monitorQueueForAIDJ().catch(error => {
-          console.error('AI DJ monitoring error:', error);
-        });
-      }
-    },
-
-    monitorQueueForAIDJ: async (opts?: { minAhead?: number }) => {
-      const state = get();
-
-      // Safety checks
-      if (!state.aiDJEnabled) {
-        console.log('🎵 AI DJ: Disabled, skipping monitoring');
-        return;
-      }
-
-      if (state.aiDJIsLoading) {
-        console.log('🎵 AI DJ: Already loading recommendations, skipping');
-        return;
-      }
-
-      // Skip if user is manually adding songs or giving feedback
-      if (state.aiDJUserActionInProgress) {
-        console.log('🎵 AI DJ: User action in progress, skipping monitoring');
-        return;
-      }
-
-      // Get preferences
-      const preferencesState = usePreferencesStore.getState();
-      const { recommendationSettings } = preferencesState.preferences;
-
-      // Check if AI is globally disabled
-      if (!recommendationSettings.aiEnabled) {
-        console.log('🎵 AI DJ: Global AI disabled, skipping');
-        return;
-      }
-
-      // Check if AI DJ is enabled in preferences
-      if (!recommendationSettings.aiDJEnabled) {
-        console.log('🎵 AI DJ: AI DJ disabled in preferences, skipping');
-        return;
-      }
-
-      // Drip-feed model: add 1 recommendation every N songs played
-      // Dynamic interval based on consecutive AI rec skips
-      const baseDripInterval = recommendationSettings.aiDJDripInterval ?? 3;
-      let dripInterval = baseDripInterval;
-      const consecutiveSkips = state.aiDJConsecutiveSkips;
-      if (consecutiveSkips >= 5) {
-        dripInterval = baseDripInterval * 3;
-        // Only toast once when reaching this threshold
-        if (consecutiveSkips === 5) {
-          toast.info('AI DJ is backing off', {
-            description: 'Try adjusting your preferences in Settings',
-          });
-        }
-      } else if (consecutiveSkips >= 3) {
-        dripInterval = baseDripInterval * 2;
-      }
-
-      // Check if we've played enough songs to add a recommendation
-      // Also check if queue is nearly empty (fallback to old threshold behavior)
-      const threshold = Math.max(recommendationSettings.aiDJQueueThreshold ?? 2, (opts?.minAhead ?? 0) - 1);
-      const needsRefillByThreshold = checkQueueThreshold(
-        state.currentSongIndex,
-        state.playlist.length,
-        threshold
-      );
-      const needsRefillByDrip = state.songsPlayedSinceLastRec >= dripInterval;
-
-      if (!needsRefillByThreshold && !needsRefillByDrip) {
-        // Neither drip interval reached nor queue low
-        return;
-      }
-
-      // Check cooldown (reduced from 30s to 10s for drip-feed model)
-      if (!checkCooldown(state.aiDJLastQueueTime, 10000)) {
-        const remaining = Math.ceil((10000 - (Date.now() - state.aiDJLastQueueTime)) / 1000);
-        console.log(`🎵 AI DJ: Cooldown active, ${remaining}s remaining`);
-        return;
-      }
-
-      // Determine if this is a drip-feed trigger or threshold trigger
-      const isDripTrigger = needsRefillByDrip && !needsRefillByThreshold;
-
-      // All checks passed, fetch recommendations
-      console.log(`🎵 AI DJ: ${isDripTrigger ? 'Drip interval reached' : 'Queue needs refill'}, fetching recommendation...`);
-      set({ aiDJIsLoading: true, aiDJError: null });
-
-      try {
-        const currentSong = state.playlist[state.currentSongIndex];
-        if (!currentSong) {
-          console.warn('🎵 AI DJ: No current song, skipping');
-          set({ aiDJIsLoading: false });
-          return;
-        }
-
-        // Build context from current song and recent queue
-        const recentQueue = state.playlist.slice(
-          Math.max(0, state.currentSongIndex - 5),
-          state.currentSongIndex
-        );
-
-        // Get recently recommended songs to avoid duplicates
-        const recentlyRecommended = state.aiDJRecentlyRecommended
-          .filter(rec => Date.now() - rec.timestamp < 14400000) // Increased from 2 hours to 4 hours
-          .map(rec => rec.songId);
-        
-        // Also exclude recently played songs for more variety
-        const recentlyPlayed = state.playlist.slice(
-          Math.max(0, state.currentSongIndex - 20), // Increased from 15 to 20
-          state.currentSongIndex + 5 // Include upcoming songs too
-        ).map(song => song.id);
-
-        // Get recently recommended artists to avoid for diversity
-        const recentlyRecommendedArtists = new Set(
-          state.aiDJRecentlyRecommended
-            .filter(rec => Date.now() - rec.timestamp < 28800000) // 8 hour cooldown
-            .map(rec => rec.artist?.toLowerCase())
-            .filter(Boolean)
-        );
-        // Note: User-specific artist blocklist is loaded server-side in the recommendations API
-        // using the artist-blocklist service for consistent filtering
-
-        // Get artists already in the upcoming queue to prevent concentration
-        // Look ahead at the next N songs to avoid recommending artists already queued
-        const upcomingSlice = state.playlist.slice(
-          state.currentSongIndex + 1,
-          state.currentSongIndex + 11 // Next 10 songs
-        );
-        const upcomingArtistCounts = new Map<string, number>();
-        for (const song of upcomingSlice) {
-          if (song.artist) {
-            const key = song.artist.toLowerCase();
-            upcomingArtistCounts.set(key, (upcomingArtistCounts.get(key) || 0) + 1);
-          }
-        }
-        // Exclude artists that already appear in upcoming queue
-        const upcomingArtists = Array.from(upcomingArtistCounts.keys());
-
-        // Include persisted recentlyPlayedIds (survives across sessions, capped at 200)
-        const persistedPlayed = Array.from(state.recentlyPlayedIds ?? []);
-
-        // Combine all exclusions — ephemeral + persisted
-        const allExclusions = [...new Set([...recentlyRecommended, ...recentlyPlayed, ...persistedPlayed])];
-
-        // Phase 1.2: Convert artist batch counts to plain object for JSON serialization
-        const artistBatchCounts: Record<string, number> = {};
-        for (const [artist, data] of state.aiDJArtistBatchCounts.entries()) {
-          artistBatchCounts[artist] = data.count;
-        }
-
-        // Phase 4.1: Clean up expired fatigue cooldowns and build exclude list
-        const now = Date.now();
-        const cleanedFatigueCooldowns = new Map(state.aiDJArtistFatigueCooldowns);
-        const fatigueExcludedArtists: string[] = [];
-
-        for (const [artist, cooldownEnd] of cleanedFatigueCooldowns.entries()) {
-          if (cooldownEnd <= now) {
-            // Cooldown expired, remove it
-            cleanedFatigueCooldowns.delete(artist);
-          } else {
-            // Still on cooldown, exclude from recommendations
-            fatigueExcludedArtists.push(artist);
-          }
-        }
-
-        // Update state with cleaned cooldowns
-        if (cleanedFatigueCooldowns.size !== state.aiDJArtistFatigueCooldowns.size) {
-          set({ aiDJArtistFatigueCooldowns: cleanedFatigueCooldowns });
-        }
-
-        // Combine fatigue-excluded artists with recently recommended artists and upcoming queue artists
-        const allExcludedArtists = Array.from(new Set([
-          ...recentlyRecommendedArtists,
-          ...fatigueExcludedArtists,
-          ...upcomingArtists,
-        ]));
-
-        // Drip-feed model: request 1 song for drip triggers, batch size for threshold triggers
-        const requestBatchSize = isDripTrigger ? 1 : (recommendationSettings.aiDJBatchSize ?? 3);
-
-        // Call API endpoint to generate recommendations (server-side only)
-        const response = await fetch('/api/ai-dj/recommendations', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          credentials: 'include',
-          body: JSON.stringify({
-            currentSong,
-            recentQueue,
-            fullPlaylist: state.playlist,
-            currentSongIndex: state.currentSongIndex,
-            batchSize: requestBatchSize,
-            useFeedbackForPersonalization: recommendationSettings.useFeedbackForPersonalization,
-            excludeSongIds: allExclusions,
-            excludeArtists: allExcludedArtists, // Phase 4.1: Include fatigue-excluded artists
-            artistBatchCounts, // Phase 1.2: Pass artist counts for cross-batch diversity
-            genreExploration: recommendationSettings.aiDJGenreExploration ?? 50, // Phase 4.2: Genre exploration level
-            skipAutoRefresh: isDripTrigger, // Silent for drip-feed, show toast for threshold
-            // DJ matching settings for BPM/energy/key scoring
-            djMatchingEnabled: recommendationSettings.djMatchingEnabled ?? true,
-            djMatchingMinScore: recommendationSettings.djMatchingMinScore ?? 0.5,
-            // Use profile-based recommendations for drip-feed
-            useProfileBased: isDripTrigger,
-            // Session genre counts for adaptive recommendations
-            sessionGenreCounts: state.aiDJSessionGenreCounts,
-          }),
-        });
-
-        if (!response.ok) {
-          // Handle 409 Conflict (duplicate feedback) gracefully
-          if (response.status === 409) {
-            await response.json().catch(() => {}); // Consume the response body
-            console.log('✓ Feedback already exists, continuing with recommendations');
-            // Don't throw an error for 409, just log and continue
-          } else {
-            const error = await response.json().catch(() => ({}));
-            throw new Error(error.message || `Failed to fetch AI DJ recommendations (${response.status})`);
-          }
-        }
-
-        const { recommendations, skipAutoRefresh, artistFatigueCooldowns } = await response.json();
-
-        if (recommendations.length === 0) {
-          console.warn('🎵 AI DJ: No recommendations generated');
-          const errorMsg = 'No recommendations available';
-          set({
-            aiDJIsLoading: false,
-            aiDJError: errorMsg,
-          });
-          toast.error('AI DJ Error', {
-            description: errorMsg,
-          });
-          return;
-        }
-
-        // Re-read current state for playlist mutation — the user may have
-        // skipped songs while the API call was in flight, so using the stale
-        // `state` captured at the start would reset currentSongIndex and
-        // insert at the wrong position.
-        const freshState = get();
-
-        // Add recommendations to queue
-        // For drip-feed: insert RIGHT AFTER current song (plays next)
-        // For threshold refill: append to end of queue
-        let newPlaylist: Song[];
-        if (isDripTrigger) {
-          // Insert after current song position
-          const insertIndex = freshState.currentSongIndex + 1;
-          newPlaylist = [
-            ...freshState.playlist.slice(0, insertIndex),
-            ...recommendations,
-            ...freshState.playlist.slice(insertIndex),
-          ];
-          console.log(`🎵 AI DJ: Drip recommendation inserted at position ${insertIndex} (plays next)`);
-        } else {
-          // Threshold refill - append to end
-          newPlaylist = [...freshState.playlist, ...recommendations];
-        }
-        const newQueuedIds = new Set(freshState.aiQueuedSongIds);
-
-        // Track newly recommended songs with artist info
-        const newRecentlyRecommended = [...freshState.aiDJRecentlyRecommended];
-
-        // Phase 1.2: Update artist batch counts to prevent exhaustion
-        const newArtistBatchCounts = new Map(freshState.aiDJArtistBatchCounts);
-
-        // Store recommendation reasons per song
-        const newReasons = { ...freshState.aiDJRecommendationReasons };
-
-        recommendations.forEach((song: Song & { reason?: string }) => {
-          newQueuedIds.add(song.id);
-          newRecentlyRecommended.push({
-            songId: song.id,
-            timestamp: now,
-            artist: song.artist // Track artist for diversity enforcement
-          });
-
-          // Store reason for "Why this song?" tooltip (server provides reason strings)
-          if (song.reason) {
-            newReasons[song.id] = song.reason;
-          } else {
-            newReasons[song.id] = 'AI DJ recommendation';
-          }
-
-          // Phase 1.2: Track how many songs queued per artist
-          if (song.artist) {
-            const artistKey = song.artist.toLowerCase();
-            const existing = newArtistBatchCounts.get(artistKey);
-            newArtistBatchCounts.set(artistKey, {
-              count: (existing?.count || 0) + 1,
-              lastQueued: now
-            });
-          }
-        });
-
-        // Clean up old recommendations (older than 8 hours)
-        const cleanedRecentlyRecommended = newRecentlyRecommended.filter(
-          rec => now - rec.timestamp < 28800000
-        );
-
-        // Phase 1.2: Clean up artist counts older than 2 hours
-        const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
-        for (const [artist, data] of newArtistBatchCounts.entries()) {
-          if (now - data.lastQueued > TWO_HOURS_MS) {
-            newArtistBatchCounts.delete(artist);
-          }
-        }
-
-        // Phase 4.1: Update artist fatigue cooldowns from API response
-        const newFatigueCooldowns = new Map(cleanedFatigueCooldowns);
-
-        if (artistFatigueCooldowns) {
-          // Merge new fatigue cooldowns from server
-          for (const [artist, cooldownEnd] of Object.entries(artistFatigueCooldowns)) {
-            if (typeof cooldownEnd === 'number' && cooldownEnd > now) {
-              newFatigueCooldowns.set(artist.toLowerCase(), cooldownEnd);
-            }
-          }
-
-          // Log any new artists added to cooldown
-          const addedToCooldown = Object.keys(artistFatigueCooldowns).filter(
-            artist => !cleanedFatigueCooldowns.has(artist.toLowerCase())
-          );
-          if (addedToCooldown.length > 0) {
-            console.log(`⚠️ Artists added to fatigue cooldown: ${addedToCooldown.join(', ')}`);
-          }
-        }
-
-        // Check if we need to start playback (empty queue case)
-        const shouldStartPlayback = freshState.playlist.length === 0 || freshState.currentSongIndex === -1;
-
-        set({
-          playlist: newPlaylist,
-          currentSongIndex: shouldStartPlayback ? 0 : freshState.currentSongIndex,
-          isPlaying: shouldStartPlayback ? true : freshState.isPlaying,
-          aiDJLastQueueTime: now,
-          aiQueuedSongIds: newQueuedIds,
-          aiDJRecentlyRecommended: cleanedRecentlyRecommended,
-          aiDJArtistBatchCounts: newArtistBatchCounts, // Phase 1.2: Track artist diversity
-          aiDJArtistFatigueCooldowns: newFatigueCooldowns, // Phase 4.1: Track artist fatigue
-          aiDJRecommendationReasons: newReasons,
-          aiDJIsLoading: false,
-          aiDJError: null,
-          songsPlayedSinceLastRec: 0, // Reset drip-feed counter after adding recommendations
-        });
-
-        // Only show toast if this wasn't an auto-refresh that should be silent
-        if (!skipAutoRefresh) {
-          console.log(`✅ AI DJ: Added ${recommendations.length} songs to queue`);
-          toast.success(`✨ AI DJ added ${recommendations.length} ${recommendations.length === 1 ? 'song' : 'songs'} to your queue`);
-        }
-
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'AI DJ failed to generate recommendations';
-        console.error('🎵 AI DJ Error:', errorMessage);
-        set({
-          aiDJIsLoading: false,
-          aiDJError: errorMessage,
-        });
-        toast.error('AI DJ Error', {
-          description: errorMessage,
-          action: {
-            label: 'Retry',
-            onClick: () => {
-              // Reset error and retry
-              set({ aiDJError: null });
-              get().monitorQueueForAIDJ().catch(err => {
-                console.error('AI DJ retry failed:', err);
-              });
-            },
-          },
-        });
-      }
-    },
-
-    /**
-     * Nudge Mode - "More like this" for current song
-     *
-     * This is the primary way users can steer the AI DJ's direction.
-     * When a user nudges, it means "I like this - give me more similar songs!"
-     *
-     * Behavior:
-     * 1. Records a "thumbs_up" feedback for the current song (learns preferences)
-     * 2. Fetches similar songs using that song as the seed
-     * 3. Inserts songs at RANDOM positions in the upcoming queue (not just at end)
-     *    This creates a more natural "DJ" feel where recommendations blend in
-     * 4. Bypasses normal AI DJ cooldown for instant response
-     */
-    nudgeMoreLikeThis: async () => {
-      const state = get();
-
-      if (state.aiDJIsLoading) {
-        console.log('🎵 Nudge: Already loading, skipping');
-        return;
-      }
-
-      const currentSong = state.playlist[state.currentSongIndex];
-      if (!currentSong) {
-        console.warn('🎵 Nudge: No current song');
-        toast.error('No song playing', { description: 'Play a song first to get similar recommendations' });
-        return;
-      }
-
-      console.log(`🎵 Nudge: Getting more songs like "${currentSong.artist} - ${currentSong.title || currentSong.name}"`);
-      set({ aiDJIsLoading: true, aiDJError: null });
-
-      try {
-        // 1. Record the nudge as positive feedback to learn user preferences
-        // This helps the AI DJ understand what the user likes
-        try {
-          await fetch('/api/recommendations/feedback', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({
-              songId: currentSong.id,
-              songArtistTitle: formatArtistTitle(currentSong.artist, currentSong.title || currentSong.name),
-              feedbackType: 'thumbs_up',
-              source: 'nudge', // Special source to track nudge-based feedback
-            }),
-          });
-          console.log('🎵 Nudge: Recorded positive feedback for learning');
-        } catch (feedbackError) {
-          // Don't fail the nudge if feedback recording fails
-          console.warn('🎵 Nudge: Failed to record feedback (non-critical):', feedbackError);
-        }
-
-        // 2. Get preferences for batch size
-        const preferencesState = usePreferencesStore.getState();
-        const { recommendationSettings } = preferencesState.preferences;
-
-        // Build exclusions list - ALL songs in queue (prevent duplicates)
-        // This fixes the "duplicate key" React errors when same song is added twice
-        const allPlaylistSongIds = state.playlist.map(song => song.id);
-
-        const recentlyRecommended = state.aiDJRecentlyRecommended
-          .filter(rec => Date.now() - rec.timestamp < 7200000) // 2 hour window
-          .map(rec => rec.songId);
-
-        const persistedPlayed = Array.from(state.recentlyPlayedIds ?? []);
-        const allExclusions = [...new Set([...recentlyRecommended, ...allPlaylistSongIds, ...persistedPlayed])];
-
-        // Call API - use larger batch for nudge mode
-        const batchSize = recommendationSettings.moreLikeThisCount ?? NUDGE_DEFAULTS.count;
-
-        const response = await fetch('/api/ai-dj/recommendations', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            currentSong,
-            // The queue as context (genres, artists), like the automatic AI DJ sends, so a song
-            // with no genre tag still gets picks in the session's style.
-            recentQueue: state.playlist.slice(Math.max(0, state.currentSongIndex - 5), state.currentSongIndex),
-            fullPlaylist: state.playlist,
-            sessionGenreCounts: state.aiDJSessionGenreCounts,
-            queueSongIds: allPlaylistSongIds,
-            batchSize,
-            excludeSongIds: allExclusions,
-            skipAutoRefresh: true, // User-initiated, show toast
-            // DJ matching settings for BPM/energy/key scoring
-            djMatchingEnabled: recommendationSettings.djMatchingEnabled ?? true,
-            djMatchingMinScore: recommendationSettings.djMatchingMinScore ?? 0.5,
-          }),
-        });
-
-        if (!response.ok) {
-          const error = await response.json().catch(() => ({}));
-          throw new Error(error.message || `Failed to get similar songs (${response.status})`);
-        }
-
-        const { recommendations } = await response.json();
-
-        if (recommendations.length === 0) {
-          set({ aiDJIsLoading: false, aiDJError: 'No similar songs found' });
-          toast.info('No similar songs found', {
-            description: `Couldn't find more songs like "${currentSong.artist}"`
-          });
-          return;
-        }
-
-        // 3. Blend the picks in at random spots within the next N songs (Settings → AI DJ → More like this)
-        const shuffledRecs = [...recommendations].sort(() => Math.random() - 0.5);
-        const newPlaylist = placeNudgePicks(
-          state.playlist,
-          state.currentSongIndex,
-          shuffledRecs,
-          recommendationSettings.moreLikeThisSpread ?? NUDGE_DEFAULTS.spread,
-        );
-        const newQueuedIds = new Set(state.aiQueuedSongIds);
-        const now = Date.now();
-        const newRecentlyRecommended = [...state.aiDJRecentlyRecommended];
-
-        shuffledRecs.forEach((song: Song) => {
-          // Track the song
-          newQueuedIds.add(song.id);
-          newRecentlyRecommended.push({
-            songId: song.id,
-            timestamp: now,
-            artist: song.artist,
-          });
-        });
-
-        // Clean up old recommendations
-        const cleanedRecentlyRecommended = newRecentlyRecommended.filter(
-          rec => now - rec.timestamp < 28800000 // 8 hours
-        );
-
-        set({
-          playlist: newPlaylist,
-          aiDJLastQueueTime: now,
-          aiQueuedSongIds: newQueuedIds,
-          aiDJRecentlyRecommended: cleanedRecentlyRecommended,
-          aiDJIsLoading: false,
-          aiDJError: null,
-        });
-
-        toast.success(`✨ Added ${recommendations.length} similar songs`, {
-          description: `Blended into queue based on "${currentSong.artist}"`,
-        });
-
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Failed to get similar songs';
-        console.error('🎵 Nudge Error:', errorMessage);
-        set({ aiDJIsLoading: false, aiDJError: errorMessage });
-        toast.error('Nudge failed', { description: errorMessage });
-      }
-    },
-
-    /**
-     * Seed Queue with Recommendations
-     *
-     * Injects AI recommendations throughout the existing queue immediately.
-     * Uses seed density setting to determine how many recommendations to add.
-     * Applies DJ matching to find optimal insertion points.
-     */
-    seedQueueWithRecommendations: async () => {
-      const state = get();
-
-      if (state.aiDJIsLoading) {
-        console.log('🌱 Seed Queue: Already loading, skipping');
-        return;
-      }
-
-      const { recommendationSettings } = usePreferencesStore.getState().preferences;
-
-      // Check if seeding is enabled
-      if (!recommendationSettings.aiDJSeedQueueEnabled) {
-        console.log('🌱 Seed Queue: Seeding disabled, skipping');
-        return;
-      }
-
-      // Need at least a few songs in queue to seed
-      const upcomingStart = state.currentSongIndex + 1;
-      const upcomingSongs = state.playlist.slice(upcomingStart);
-
-      if (upcomingSongs.length < 3) {
-        console.log('🌱 Seed Queue: Not enough songs in queue to seed');
-        toast.info('Queue too short', { description: 'Add more songs to enable queue seeding' });
-        return;
-      }
-
-      console.log(`🌱 Seed Queue: Starting to seed ${upcomingSongs.length} upcoming songs`);
-      set({ aiDJIsLoading: true, aiDJError: null });
-
-      try {
-        const density = recommendationSettings.aiDJSeedDensity ?? 2;
-        const songsPerRecommendation = Math.floor(10 / density); // e.g., density 2 = every 5 songs
-
-        // Collect seed points - songs we'll base recommendations on
-        const seedPoints: { song: Song; insertAfterIndex: number }[] = [];
-
-        for (let i = 0; i < upcomingSongs.length; i += songsPerRecommendation) {
-          const song = upcomingSongs[i];
-          if (song && !state.aiQueuedSongIds.has(song.id)) {
-            seedPoints.push({
-              song,
-              insertAfterIndex: upcomingStart + i,
-            });
-          }
-        }
-
-        if (seedPoints.length === 0) {
-          console.log('🌱 Seed Queue: No valid seed points found');
-          set({ aiDJIsLoading: false });
-          return;
-        }
-
-        console.log(`🌱 Seed Queue: Found ${seedPoints.length} seed points`);
-
-        // Get exclusions
-        const recentlyPlayed = state.playlist.slice(
-          Math.max(0, state.currentSongIndex - 10),
-          state.currentSongIndex + upcomingSongs.length
-        ).map(s => s.id);
-
-        const recentlyRecommended = state.aiDJRecentlyRecommended
-          .filter(rec => Date.now() - rec.timestamp < 7200000)
-          .map(rec => rec.songId);
-
-        const persistedPlayed = Array.from(state.recentlyPlayedIds ?? []);
-        const allExclusions = [...new Set([...recentlyRecommended, ...recentlyPlayed, ...persistedPlayed])];
-
-        // Fetch one recommendation per seed point
-        const allRecommendations: { song: Song; insertAfterIndex: number }[] = [];
-
-        for (const seedPoint of seedPoints) {
-          try {
-            const response = await fetch('/api/ai-dj/recommendations', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({
-                currentSong: seedPoint.song,
-                batchSize: 1, // One recommendation per seed
-                excludeSongIds: [...allExclusions, ...allRecommendations.map(r => r.song.id)],
-                skipAutoRefresh: true,
-                djMatchingEnabled: recommendationSettings.djMatchingEnabled ?? true,
-                djMatchingMinScore: recommendationSettings.djMatchingMinScore ?? 0.5,
-              }),
-            });
-
-            if (response.ok) {
-              const { recommendations } = await response.json();
-              if (recommendations && recommendations.length > 0) {
-                allRecommendations.push({
-                  song: recommendations[0],
-                  insertAfterIndex: seedPoint.insertAfterIndex,
-                });
-              }
-            }
-          } catch (error) {
-            console.warn(`🌱 Seed Queue: Failed to get recommendation for "${seedPoint.song.title}":`, error);
-          }
-        }
-
-        if (allRecommendations.length === 0) {
-          console.log('🌱 Seed Queue: No recommendations found');
-          set({ aiDJIsLoading: false });
-          toast.info('No recommendations found', { description: 'Try adding different songs to your queue' });
-          return;
-        }
-
-        // Sort by insert index descending so we can insert without shifting issues
-        allRecommendations.sort((a, b) => b.insertAfterIndex - a.insertAfterIndex);
-
-        // Build new playlist with recommendations inserted
-        const newPlaylist = [...state.playlist];
-        const newQueuedIds = new Set(state.aiQueuedSongIds);
-        const now = Date.now();
-        const newRecentlyRecommended = [...state.aiDJRecentlyRecommended];
-
-        for (const rec of allRecommendations) {
-          // Account for previous insertions
-          const adjustedIndex = rec.insertAfterIndex + 1;
-          newPlaylist.splice(adjustedIndex, 0, rec.song);
-          newQueuedIds.add(rec.song.id);
-          newRecentlyRecommended.push({
-            songId: rec.song.id,
-            timestamp: now,
-            artist: rec.song.artist,
-          });
-        }
-
-        // Update original playlist if shuffled
-        set({
-          playlist: newPlaylist,
-          aiDJLastQueueTime: now,
-          aiQueuedSongIds: newQueuedIds,
-          aiDJRecentlyRecommended: newRecentlyRecommended,
-          aiDJIsLoading: false,
-          aiDJError: null,
-        });
-
-        console.log(`🌱 Seed Queue: Successfully seeded ${allRecommendations.length} recommendations`);
-        toast.success(`🌱 Seeded ${allRecommendations.length} AI recommendations`, {
-          description: 'Recommendations have been scattered throughout your queue',
-        });
-
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Failed to seed queue';
-        console.error('🌱 Seed Queue Error:', errorMessage);
-        set({ aiDJIsLoading: false, aiDJError: errorMessage });
-        toast.error('Queue seeding failed', { description: errorMessage });
-      }
-    },
+    // The AI DJ: asking for songs and adding them, More like this, seeding, Autoplay's queueing
+    ...aiDJActions(set, get),
 
     setCrossfadeEnabled: (enabled: boolean) => {
       set({ crossfadeEnabled: enabled });
@@ -1645,117 +998,6 @@ export const useAudioStore = create<AudioState>()(
     },
 
     /**
-     * Trigger autoplay queueing when playlist ends
-     * Fetches recommended songs and adds them to the queue with smart transitions
-     */
-    triggerAutoplayQueueing: async () => {
-      const state = get();
-
-      // Safety checks
-      if (!state.autoplayEnabled) {
-        console.log('🎶 Autoplay: Disabled, skipping');
-        return;
-      }
-
-      if (state.autoplayIsLoading) {
-        console.log('🎶 Autoplay: Already loading, skipping');
-        return;
-      }
-
-      // Check if we're on the last song
-      const isLastSong = state.currentSongIndex === state.playlist.length - 1;
-      if (!isLastSong) {
-        console.log('🎶 Autoplay: Not on last song, skipping');
-        return;
-      }
-
-      // Check cooldown (30 seconds)
-      if (Date.now() - state.autoplayLastQueueTime < 30000) {
-        console.log('🎶 Autoplay: Cooldown active, skipping');
-        return;
-      }
-
-      const currentSong = state.playlist[state.currentSongIndex];
-      if (!currentSong) {
-        console.log('🎶 Autoplay: No current song, skipping');
-        return;
-      }
-
-      console.log('🎶 Autoplay: Triggering queue refill...');
-      set({ autoplayIsLoading: true });
-
-      try {
-        // Get preferences
-        const preferencesState = usePreferencesStore.getState();
-        const { recommendationSettings } = preferencesState.preferences;
-
-        // Build exclusions list
-        const recentlyPlayed = state.playlist.slice(
-          Math.max(0, state.currentSongIndex - 20),
-          state.currentSongIndex + 5
-        ).map(song => song.id);
-
-        const autoplayedRecently = Array.from(state.autoplayQueuedSongIds);
-        const allExclusions = [...new Set([...recentlyPlayed, ...autoplayedRecently])];
-
-        // Call AI DJ API for recommendations
-        const batchSize = recommendationSettings.aiDJBatchSize || 5;
-        const response = await fetch('/api/ai-dj/recommendations', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            currentSong,
-            batchSize,
-            excludeSongIds: allExclusions,
-            skipAutoRefresh: false,
-            // DJ matching settings for BPM/energy/key scoring
-            djMatchingEnabled: usePreferencesStore.getState().preferences.recommendationSettings.djMatchingEnabled ?? true,
-            djMatchingMinScore: usePreferencesStore.getState().preferences.recommendationSettings.djMatchingMinScore ?? 0.5,
-          }),
-        });
-
-        if (!response.ok) {
-          const error = await response.json().catch(() => ({}));
-          throw new Error(error.message || `Failed to fetch autoplay recommendations (${response.status})`);
-        }
-
-        const { recommendations } = await response.json();
-
-        if (recommendations.length === 0) {
-          console.log('🎶 Autoplay: No recommendations available');
-          set({ autoplayIsLoading: false });
-          return;
-        }
-
-        // Add recommendations to queue
-        const newPlaylist = [...state.playlist, ...recommendations];
-        const newQueuedIds = new Set(state.autoplayQueuedSongIds);
-        const now = Date.now();
-
-        recommendations.forEach((song: Song) => {
-          newQueuedIds.add(song.id);
-        });
-
-        set({
-          playlist: newPlaylist,
-          autoplayLastQueueTime: now,
-          autoplayQueuedSongIds: newQueuedIds,
-          autoplayIsLoading: false,
-        });
-
-        console.log(`🎶 Autoplay: Added ${recommendations.length} songs to queue`);
-        toast.success(`🎶 Autoplay added ${recommendations.length} ${recommendations.length === 1 ? 'song' : 'songs'}`);
-
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Autoplay failed';
-        console.error('🎶 Autoplay Error:', errorMessage);
-        set({ autoplayIsLoading: false });
-        toast.error('Autoplay Error', { description: errorMessage });
-      }
-    },
-
-    /**
      * Skip (remove) an autoplayed song from the queue
      * Provides feedback that the user didn't want this recommendation
      */
@@ -1786,17 +1028,7 @@ export const useAudioStore = create<AudioState>()(
       // Record negative feedback for the skipped song
       const skippedSong = state.playlist[songIndex];
       if (skippedSong) {
-        fetch('/api/recommendations/feedback', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            songId: skippedSong.id,
-            songArtistTitle: formatArtistTitle(skippedSong.artist, skippedSong.title || skippedSong.name),
-            feedbackType: 'thumbs_down',
-            source: 'autoplay_skip',
-          }),
-        }).catch(err => console.warn('Failed to record skip feedback:', err));
+        sendFeedback(skippedSong, 'thumbs_down', 'autoplay_skip').catch(err => console.warn('Failed to record skip feedback:', err));
       }
 
       set({
@@ -1813,7 +1045,7 @@ export const useAudioStore = create<AudioState>()(
     setWasPlayingBeforeUnload: (value: boolean) => set({ wasPlayingBeforeUnload: value }),
 
     // Cross-device sync actions
-    applyServerState: (server) => {
+    applyServerState: (server, heardAt) => {
       const local = get();
       const merged: Partial<AudioState> = {};
       let changed = false;
@@ -1837,6 +1069,17 @@ export const useAudioStore = create<AudioState>()(
         merged.isShuffled = server.isShuffled;
         merged.originalQueue = server.isShuffled ? (server.originalQueue ?? []).map(fromSyncSong) : [];
         merged.queueUpdatedAt = server.queueUpdatedAt;
+        // Who added a song comes with it. From a page of before that it doesn't: then those that were in our queue keep it.
+        const ours = new Set(local.playlist.map((x) => x.id));
+        const both = new Set(server.queue.filter((x) => ours.has(x.id)).map((x) => x.id));
+        const kept = (ids: Set<string>) => new Set([...ids].filter((id) => both.has(id)));
+        merged.nudgedSongIds = kept(local.nudgedSongIds);
+        Object.assign(merged, withSources(server.queue, {
+          aiQueuedSongIds: kept(local.aiQueuedSongIds),
+          aiDripSongIds: kept(local.aiDripSongIds),
+          autoplayQueuedSongIds: kept(local.autoplayQueuedSongIds),
+          userQueuedSongIds: Object.fromEntries(Object.entries(local.userQueuedSongIds).filter(([id]) => both.has(id))),
+        }));
         changed = true;
       }
 
@@ -1866,15 +1109,21 @@ export const useAudioStore = create<AudioState>()(
         const localDevice = typeof window !== 'undefined' ? getDeviceInfo() : null;
         if (localDevice && server.activeDevice.id !== localDevice.deviceId) {
           const currentSong = server.queue?.[server.currentIndex];
+          const now = Date.now();
+          const stamped = Date.parse(server.positionUpdatedAt) - (serverTime(now) - now); // on our clock
           merged.remoteDevice = {
             deviceId: server.activeDevice.id,
             deviceName: server.activeDevice.name,
-            isPlaying: server.isPlaying,
+            // We play, and started later: this is from before it heard so.
+            isPlaying: server.isPlaying && !(localIsPlaying && server.playStateUpdatedAt < (local.playStateUpdatedAt ?? '')),
+            songId: currentSong?.id ?? null,
             songName: currentSong?.title || currentSong?.name || null,
             artist: currentSong?.artist || null,
             currentPositionMs: server.currentPositionMs ?? undefined,
             durationMs: currentSong?.duration ? currentSong.duration * 1000 : undefined,
-            updatedAt: Date.now(),
+            // The stored position is from that device's last push, often the start of the song.
+            updatedAt: heardAt ?? (stamped < now ? stamped : now),
+            playStateUpdatedAt: server.playStateUpdatedAt,
           };
           changed = true;
         } else if (local.remoteDevice) {
@@ -1971,7 +1220,8 @@ export const useAudioStore = create<AudioState>()(
       // Gate AI DJ auto-refresh while the queue is being replaced. Released
       // 2s after we finish — same cadence as playNow / addToQueue actions —
       // so the monitor can't fire against a half-settled queue.
-      set({ aiDJUserActionInProgress: true });
+      const asked = ++starts;
+      set({ aiDJUserActionInProgress: true, startSeq: asked });
       try {
         const res = await fetch('/api/radio/seeded', {
           method: 'POST',
@@ -1988,6 +1238,10 @@ export const useAudioStore = create<AudioState>()(
           throw new Error(err?.message || `Failed to start radio (${res.status})`);
         }
         const json = await res.json();
+        if (get().startSeq !== asked) {
+          toast.info('Radio not started', { description: 'You started something else meanwhile' });
+          return;
+        }
         const songs: Song[] = json?.data?.songs ?? [];
         const label: string = json?.data?.seedInfo?.label ?? 'Radio';
         const discoveryArtists: RadioDiscoveryArtist[] = json?.data?.discoveryArtists ?? [];
@@ -2069,6 +1323,7 @@ export const useAudioStore = create<AudioState>()(
       if (state) {
         // Reset transient state
         state.aiDJIsLoading = false;
+        state.aiDJSeeding = false;
         state.aiDJError = null;
         state.aiDJUserActionInProgress = false;
         state._userPauseAt = 0;
@@ -2079,6 +1334,7 @@ export const useAudioStore = create<AudioState>()(
         state.radioVariety = 'medium';
         state.radioTargetMinutes = null;
         state.aiQueuedSongIds = new Set<string>();
+        state.aiDripSongIds = new Set<string>();
         state.autoplayIsLoading = false;
         state.autoplayTransitionActive = false;
         state.autoplayQueuedSongIds = new Set<string>();

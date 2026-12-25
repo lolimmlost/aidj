@@ -7,7 +7,8 @@
 
 import type { WebSocket, WebSocketServer } from 'ws';
 
-// Connection registry by userId
+// Connection registry by userId. One account's own devices only: a jukebox for guests (planned, see
+// "LATER: a live jukebox" in mobile/ios-plugin/NativeAudioPlugin.swift) needs rooms besides this.
 const connections = new Map<string, Set<WebSocket>>();
 
 // Track last heartbeat per connection
@@ -85,6 +86,11 @@ interface PlaybackCommand {
 // Session lookup function (to be implemented with your auth)
 type GetUserIdFromRequest = (request: import('http').IncomingMessage) => Promise<string | null>;
 
+/** Whether the session a connection was made with is still good. */
+export type IsStillSignedIn = (request: import('http').IncomingMessage) => Promise<boolean>;
+/** Asked at a heartbeat (every 20 to 30 s), at most this often. */
+const SESSION_CHECK_MS = 60_000;
+
 // Optional DB hook to clear the active-device fields when a device disconnects.
 // Returns `cleared: true` only if the disconnecting device was in fact the
 // active player. `playStateUpdatedAt` is the new server timestamp used by the
@@ -101,6 +107,7 @@ export function setupPlaybackWebSocket(
   wss: WebSocketServer,
   getUserId: GetUserIdFromRequest,
   clearActiveDevice?: ClearActiveDevice,
+  isStillSignedIn?: IsStillSignedIn,
 ) {
   // Expose a server-side broadcast entry point for API routes / services that
   // aren't part of this module's instance (see feedback-broadcast.ts for why
@@ -126,12 +133,19 @@ export function setupPlaybackWebSocket(
   });
 
   wss.on('connection', async (ws: WebSocket, request: import('http').IncomingMessage) => {
+    // The client can talk as soon as it is connected, before we know who it is. What it says first
+    // after a reconnect ("I'm playing now") must not get lost: it is handled below.
+    const early: Buffer[] = [];
+    const keep = (data: Buffer) => { if (early.length < 20) early.push(data); };
+    ws.on('message', keep);
+
     // Get user ID from session
     const userId = await getUserId(request);
     if (!userId) {
       ws.close(4001, 'Unauthorized');
       return;
     }
+    if (ws.readyState > 1) return; // gone again meanwhile
 
     // Register connection
     if (!connections.has(userId)) {
@@ -139,6 +153,18 @@ export function setupPlaybackWebSocket(
     }
     connections.get(userId)!.add(ws);
     lastHeartbeat.set(ws, Date.now());
+
+    // Signed out elsewhere, or its session ended: it hears and says nothing any more. On 2026-12-23 a
+    // browser that had been signed out went on changing everybody's queue over its open connection.
+    let checkedAt = Date.now();
+    const checkSession = async () => {
+      if (!isStillSignedIn || Date.now() - checkedAt < SESSION_CHECK_MS) return;
+      checkedAt = Date.now();
+      if (await isStillSignedIn(request)) return;
+      console.log(`[WS] User ${userId} is signed out there, closing${pageTag(ws)}`);
+      connections.get(userId)?.delete(ws);
+      ws.close(4001, 'Unauthorized');
+    };
 
     const deviceCount = connections.get(userId)!.size;
     console.log(`[WS] User ${userId} connected (${deviceCount} device${deviceCount > 1 ? 's' : ''})`);
@@ -234,6 +260,7 @@ export function setupPlaybackWebSocket(
           case 'heartbeat':
             // Already updated lastHeartbeat, just acknowledge
             ws.send(JSON.stringify({ type: 'heartbeat_ack' }));
+            await checkSession();
             break;
 
           default:
@@ -254,8 +281,11 @@ export function setupPlaybackWebSocket(
 
       // If the closing device was the active player, clear server-side state
       // so other devices drop out of remote-control mode with a dead target.
+      // Not when the same page already has a newer connection: its network changed, and it plays on.
       const deviceId = wsDeviceIds.get(ws);
-      if (deviceId && clearActiveDevice) {
+      const page = wsPageIds.get(ws);
+      const stillHere = !!page && [...(connections.get(userId) ?? [])].some((other) => wsPageIds.get(other) === page && wsDeviceIds.get(other) === deviceId);
+      if (deviceId && !stillHere && clearActiveDevice) {
         try {
           const { cleared, playStateUpdatedAt } = await clearActiveDevice(userId, deviceId);
           if (cleared && playStateUpdatedAt) {
@@ -284,6 +314,9 @@ export function setupPlaybackWebSocket(
     ws.on('error', (err) => {
       console.error(`[WS] Error for user ${userId}:`, err);
     });
+
+    ws.off('message', keep);
+    early.forEach((data) => ws.emit('message', data, false));
   });
 }
 

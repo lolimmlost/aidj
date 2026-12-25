@@ -2,14 +2,14 @@ import Foundation
 
 /// The AIDJ server, called from Swift with the user's session.
 ///
-/// Authentication is the better-auth session cookie: the Capacitor shell copies
-/// it from the web view (`cookieHeader`); a standalone app would sign in and
-/// keep its own (bearer auth is #552). Everything goes through the app's own
-/// API routes, never Navidrome directly.
+/// Requests are signed with the app's own sign-in (`credential`, from AIDJSession), or
+/// until it has one with the web view's session cookie (`cookieHeader`). Everything goes
+/// through the app's own API routes, never Navidrome directly.
 @available(iOS 15.0, macOS 12.0, *)
 public final class AIDJClient: @unchecked Sendable {
     public let origin: URL
-    /// `Cookie:` header for every request.
+    public var credential: AIDJSession.Credential?
+    /// `Cookie:` header for every request, without a `credential`.
     public var cookieHeader: String?
     private let session: URLSession
 
@@ -18,9 +18,9 @@ public final class AIDJClient: @unchecked Sendable {
         self.cookieHeader = cookieHeader
         self.session = session ?? {
             let c = URLSessionConfiguration.default
-            c.httpShouldSetCookies = false // the session cookie is sent by hand
+            c.httpShouldSetCookies = false // the sign-in is sent by hand
             c.timeoutIntervalForRequest = 30
-            return URLSession(configuration: c)
+            return URLSession(configuration: c, delegate: AIDJSession.Redirects(), delegateQueue: nil)
         }()
     }
 
@@ -41,7 +41,7 @@ public final class AIDJClient: @unchecked Sendable {
 
     public func request(url: URL) -> URLRequest {
         var r = URLRequest(url: url)
-        if let c = cookieHeader { r.setValue(c, forHTTPHeaderField: "Cookie") }
+        if let credential { credential.sign(&r) } else if let c = cookieHeader { r.setValue(c, forHTTPHeaderField: "Cookie") }
         return r
     }
 

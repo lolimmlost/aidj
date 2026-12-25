@@ -19,7 +19,7 @@ and `.m` from both folders flat into the App target, so the core needs no
 `import`. A SwiftUI app would depend on the `AIDJKit` package instead.
 
 Rules for `Sources/AIDJKit`:
-- No UIKit, WebKit or Capacitor. Pass data in (a cookie header, not a web view).
+- No UIKit, WebKit or Capacitor. Pass data in (cookies, not a web view).
 - Pure logic gets a test. Parsing is static so it can be tested without a network.
 - Mark async network APIs `@available(iOS 15.0, macOS 12.0, *)`: the shell targets iOS 13.
 
@@ -28,14 +28,26 @@ Rules for `Sources/AIDJKit`:
 | Piece | Today | Target |
 |---|---|---|
 | Models (`AIDJSong`, `AIDJPlaylist`, `BeatGrid`) | AIDJKit | |
-| Server client (`AIDJClient`) | AIDJKit, used by the DJ | also the plugin's artwork, scrobbles, likes, AI DJ top-ups |
+| Signing in (`AIDJSession`: who is signed in, `SignInClient`: Better Auth's routes) | AIDJKit; the sheet and the web view's cookies in `NativeSignIn.swift` | the queue and device sync `join` it too, once they are wired in |
+| Server client (`AIDJClient`) | AIDJKit, used by the DJ and Play on | also the plugin's artwork, scrobbles, likes, AI DJ top-ups |
 | Mix math (`MixMath`: sync, crossfader, bar mixes, next picks) | AIDJKit | |
-| Queue rules (upcoming, previous, repeat, end of queue) | JS (`useNativeAudioEngine.ts`) + plugin | `PlayQueue` in AIDJKit, checked against shared JSON fixtures that the JS tests use too |
+| Queue rules (upcoming, previous, repeat, end of queue) | JS (`useNativeAudioEngine.ts`) + plugin | `PlayQueue` in AIDJKit, checked against shared JSON fixtures that the JS tests use too. Its file (`PlayQueueStore`) is in use already: the plugin keeps its own list in it over a restart |
 | Player engine (two AVPlayer decks, crossfade, recovery) | `NativeAudioPlugin.swift` | `PlayerEngine` in AIDJKit, with a delegate for events |
 | Now Playing + remote commands + artwork | plugin | `NowPlayingCenter` with one owner at a time (player or DJ), replacing the DJ's hand-off hook |
 | Audio session, interruptions, routes | plugin | `AudioSessionMonitor` |
 | DJ engine (AVAudioEngine decks) | `NativeDJ.swift` with its UI | `DJEngine` in AIDJKit; the SwiftUI views stay in the app |
 | Capacitor plugin | 1,200 lines, does everything | a thin bridge: JSObject ↔ models, events → `notifyListeners` |
+
+## Signing in
+
+App and web page share one session on the server. The app has it as a token in the
+Keychain, the page as its cookie, and `settle` keeps the two the same: after each page
+load, when the app comes to the front, when the connection is back, and when the server
+answers 401. So nothing of the app waits for the page: sign a request with
+`signIn.credential`, and give a stream or a download `signIn.cookie`.
+
+What is kept for a person has to go when somebody else signs in: `signIn.join(name)`
+says when. In the plugin that is `forgetPerson`; add there whatever you start to keep.
 
 ## Testing
 

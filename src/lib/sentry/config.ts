@@ -39,6 +39,7 @@ const SECRET_HEADERS = new Set([
   "proxy-authorization",
   "cookie",
   "set-cookie",
+  "set-auth-token",
   "x-api-key",
 ]);
 

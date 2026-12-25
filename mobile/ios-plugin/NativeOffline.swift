@@ -14,6 +14,11 @@ import Network
  */
 /// What the native player is playing, for the native screens.
 struct NowInfo {
+    /// Songs up next in the whole queue (the list shows only the next ones).
+    var upNextTotal = 0
+    /// What undo / redo in Up next would do ("removing “Title”"); nil when there's nothing.
+    var undo: String?
+    var redo: String?
     var id: String?
     var title = ""
     var artist = ""
@@ -27,6 +32,67 @@ struct NowInfo {
     var duration: Double = 0
     /// Starred, when known.
     var liked: Bool?
+    var shuffle = false
+    var repeatMode = "off"
+    var sleep: SleepTimer?
+    /// "FLAC · 1011 kbps · on this iPhone", measured from the stored file; nil while streaming.
+    var quality: String?
+    /// "Liked songs", "Blue Train", "Coltrane radio"…: what the screen that started it named.
+    var playingFrom: String?
+    /// Another device is playing: its name, and its song as "Title · Artist".
+    var playingOn: String?
+    var playingOnSong: String?
+    /// This phone only shows that device's song (set by NowModel).
+    var following = false
+}
+
+/// A page a native screen opens over whatever is showing (set up by the tab bar).
+enum LibraryPage {
+    case artist(LibraryArtist)
+    case album(LibraryAlbum)
+    /// Pick a playlist to add these songs to (or make a new one).
+    case addToPlaylist([LibrarySong])
+    case settings
+}
+
+/// A song in Up next.
+struct QueuedSong: Equatable {
+    let id: String
+    let title: String
+    let artist: String
+    /// next, queue, drip, ai, autoplay, radio; nil = the list you played.
+    var source: String?
+
+    /// For Go to album / artist: the ids are looked up from the song id.
+    var librarySong: LibrarySong { LibrarySong(id: id, title: title, artist: artist, album: nil) }
+
+    /// How Up next names and colours it.
+    var origin: (label: String, color: Color)? {
+        switch source {
+        case "next": return ("Play next", .orange)
+        case "queue": return ("Queued by you", .blue)
+        case "drip": return ("AI DJ · drip", .pink)
+        case "ai": return ("AI DJ", .purple)
+        case "autoplay": return ("Autoplay", Color(UIColor.systemTeal))
+        case "radio": return ("Radio", .green)
+        default: return nil
+        }
+    }
+}
+
+/// An edit to what plays after the current song (positions count from the next song).
+enum QueueEdit {
+    case playNext([NativeSong])
+    case addToQueue([NativeSong])
+    case remove(at: Int)
+    case move(from: Int, to: Int)
+    case clear
+    case jump(to: Int)
+    /// The last edit, taken back or done again.
+    case undo
+    case redo
+
+    var isUndo: Bool { if case .undo = self { return true } else { return false } }
 }
 
 /// A song a native screen asks the player to play: stored (file) or streamed.
@@ -42,6 +108,8 @@ struct NativeSong {
     /// Stored cover, if any.
     var art: URL?
     var liked: Bool?
+    /// Where it came from (see QueuedSong.source).
+    var source: String?
 
     init(_ s: NativeTrackCache.StoredSong) {
         id = s.id; title = s.title; artist = s.artist; album = s.album; albumId = s.albumId
@@ -50,24 +118,52 @@ struct NativeSong {
 
     init(_ s: LibrarySong) {
         id = s.id; title = s.title; artist = s.artist; album = s.album; albumId = s.albumId
-        durationSec = s.durationSec; file = nil; art = nil; liked = s.starred
+        // Not s.starred: album and search results are read with the shared admin account,
+        // so their flag is the admin's like. The player asks the user's own Liked songs.
+        durationSec = s.durationSec; file = nil; art = nil; liked = nil
     }
 }
 
 protocol OfflinePlayer: AnyObject {
     /// Play this list from `index`; native owns the queue, and the web app follows.
     func nativePlay(_ songs: [NativeSong], from index: Int)
+    var playingFrom: String? { get set }
     /// Like or unlike. Sent through the web app, or saved to send later.
     func setLike(_ songId: String, liked: Bool, title: String, artist: String)
+    /// The signed-in user's liked song ids (their Liked songs list, fresh from the server).
+    func knownLikes(_ ids: [String])
     /// GET the app's Subsonic proxy: /api/navidrome/rest/<endpoint>?f=json&…
     func libraryGet(_ endpoint: String, _ params: [String: String]) async throws -> Data
+    /// GET one of the app's own routes, e.g. "api/lyrics".
+    func apiGet(_ path: String, _ params: [String: String]) async throws -> Data
     func isStored(_ songId: String) -> Bool
     func offlineToggle()
     func offlineNext()
     func offlinePrevious()
     func offlineSeek(_ sec: Double)
     func offlineNowPlaying() -> NowInfo
-    func offlineUpNext() -> [(title: String, artist: String)]
+    func offlineUpNext() -> [QueuedSong]
+    func editQueue(_ edit: QueueEdit)
+    /// Add songs like the one playing to Up next. False when the web app isn't there to do it.
+    func moreLikeThis() -> Bool
+    /// The whole queue, the song playing first.
+    func fullQueue() async -> [LibrarySong]
+    /// POST one of the app's own routes.
+    func apiPost(_ path: String, _ body: [String: Any]) async throws -> Data
+    /// Play a radio the server builds from this song/album/artist/playlist; the song count.
+    func startRadio(kind: String, id: String) async throws -> Int
+    var keepPlaying: Bool { get set }
+    var radioVariety: String { get set }
+    var refillBatch: Int { get set }
+    var sleepTimer: SleepTimer? { get set }
+    /// PUT or DELETE one of the app's own routes.
+    func apiSend(_ method: String, _ path: String, _ body: [String: Any]?) async throws -> Data
+    func setShuffle(_ on: Bool, original: [String]?)
+    func setRepeat(_ mode: String)
+    func dislike(_ songId: String, title: String, artist: String) async throws
+    /// Keep these songs on the phone.
+    func download(_ songs: [NativeSong])
+    func downloadsWaiting() -> Int
     /// Delete these stored songs from the phone.
     func offlineRemove(_ songIds: Set<String>)
     /// Ask the server for title, artist and cover of stored songs that have none; `done` on main.
@@ -165,6 +261,7 @@ final class OfflineModel: ObservableObject {
         let list = visible
         guard let i = list.firstIndex(where: { $0.id == song.id }) else { return }
         player?.nativePlay(list.map(NativeSong.init), from: i)
+        player?.playingFrom = "On this iPhone"
         nowModel.tick()
     }
 
@@ -172,6 +269,7 @@ final class OfflineModel: ObservableObject {
         let list = visible.shuffled()
         guard !list.isEmpty else { return }
         player?.nativePlay(list.map(NativeSong.init), from: 0)
+        player?.playingFrom = "On this iPhone"
         nowModel.tick()
     }
 }
@@ -181,7 +279,7 @@ final class OfflineModel: ObservableObject {
 @MainActor
 final class NowModel: ObservableObject {
     @Published var now = NowInfo()
-    @Published var upNext: [(title: String, artist: String)] = []
+    @Published var upNext: [QueuedSong] = []
     @Published var showNow = false
     var playing: Bool { now.playing }
     var position: Double { now.position }
@@ -191,6 +289,109 @@ final class NowModel: ObservableObject {
     /// Shows Now Playing (set by the tab bar, so one sheet serves every tab). Without it,
     /// the bar presents the sheet itself (offline screen shown on its own).
     var presenter: (() -> Void)?
+    /// Opens a page over whatever is on screen (set by the tab bar).
+    var opener: ((LibraryPage) -> Void)?
+
+    func open(_ page: LibraryPage) { opener?(page) }
+
+    /// Go to the playing song's artist.
+    func openArtist() {
+        guard let id = now.id else { return }
+        goTo(artist: true, song: details?.id == id ? details! : LibrarySong(id: id, title: now.title, artist: now.artist, album: now.album))
+    }
+
+    /// Go to the playing song's album.
+    func openAlbum() {
+        guard let id = now.id else { return }
+        goTo(artist: false, song: details?.id == id ? details! : LibrarySong(id: id, title: now.title, artist: now.artist, album: now.album))
+    }
+
+    /// A song's artist or album page. Songs that came without the ids (history,
+    /// stored songs) are looked up first.
+    func goTo(artist: Bool, song: LibrarySong) {
+        let show: (LibrarySong) -> Void = { [weak self] s in
+            if artist, let id = s.artistId {
+                self?.open(.artist(LibraryArtist(id: id, name: s.artist)))
+            } else if !artist, let id = s.albumId {
+                self?.open(.album(LibraryAlbum(id: id, name: s.album ?? "Album", artist: s.artist, songCount: nil,
+                                               year: s.year, artistId: s.artistId)))
+            } else {
+                self?.flash(artist ? "Artist not known" : "Album not known")
+            }
+        }
+        if (artist ? song.artistId : song.albumId) != nil { show(song); return }
+        Task { @MainActor in
+            if let p = player, let data = try? await p.libraryGet("getSong", ["id": song.id]),
+               let full = try? Subsonic.oneSong(data) {
+                detailsCache[song.id] = full
+                show(full)
+            } else {
+                flash("Can't reach the server")
+            }
+        }
+    }
+
+    /// A short line above the now-playing bar.
+    func flash(_ text: String, seconds: Double = 2) {
+        radioMessage = text
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if radioMessage == text { radioMessage = nil }
+        }
+    }
+
+    /// The playing song as a library song (for menus).
+    var nowSong: LibrarySong? {
+        guard let id = now.id else { return nil }
+        if let d = details, d.id == id { return d }
+        return LibrarySong(id: id, title: now.title, artist: now.artist, album: now.album)
+    }
+
+    // MARK: Shuffle, repeat, sleep, feedback, downloads
+
+    func toggleShuffle() {
+        player?.setShuffle(!now.shuffle, original: nil)
+        tick()
+        upNext = player?.offlineUpNext() ?? []
+    }
+
+    func cycleRepeat() {
+        let next = ["off": "all", "all": "one", "one": "off"][now.repeatMode] ?? "off"
+        player?.setRepeat(next)
+        tick()
+    }
+
+    /// Minutes, or 0 for the end of this song; nil turns it off.
+    func setSleep(minutes: Int?) {
+        guard let p = player else { return }
+        switch minutes {
+        case nil: p.sleepTimer = nil; flash("Sleep timer off")
+        case 0?: if let id = now.id { p.sleepTimer = .endOfSong(id); flash("Stops after this song") }
+        case let m?: p.sleepTimer = .at(Date().addingTimeInterval(Double(m) * 60)); flash("Stops in \(m) min")
+        }
+        tick()
+    }
+
+    func dislike(_ song: LibrarySong) {
+        guard let p = player else { return }
+        Task { @MainActor in
+            do {
+                try await p.dislike(song.id, title: song.title, artist: song.artist)
+                flash("Got it: the AI DJ won't pick \(song.title) again")
+                tick()
+                upNext = p.offlineUpNext()
+            } catch {
+                flash("Couldn't save that: \(error.localizedDescription)", seconds: 3)
+            }
+        }
+    }
+
+    func download(_ songs: [LibrarySong]) {
+        guard let p = player, !songs.isEmpty else { return }
+        let todo = songs.filter { !p.isStored($0.id) }
+        p.download(songs.map(NativeSong.init))
+        flash(todo.isEmpty ? "Already on this iPhone (kept)" : "Downloading \(todo.count) song\(todo.count == 1 ? "" : "s")", seconds: 3)
+    }
     private var timer: Timer?
 
     init(player: OfflinePlayer?) {
@@ -204,14 +405,143 @@ final class NowModel: ObservableObject {
 
     func tick() {
         guard let p = player else { return }
-        now = p.offlineNowPlaying()
-        if showNow { upNext = p.offlineUpNext() }
+        let before = now.id
+        var n = p.offlineNowPlaying()
+        // With no web app nobody says what the other device does, and Play plays ours (see takeOver).
+        n.following = n.playingOn != nil && !n.playing && NativeAudioPlugin.shared?.hasListeners("remoteCommand") == true
+        if PlayOnModel.shared.show(in: &n) { n.following = true } else if n.following { n.position = countedOn(n) } else { heard = nil }
+        now = n
+        // Only on change: a list being dragged must not be replaced under the finger.
+        if showNow { let u = p.offlineUpNext(); if u != upNext { upNext = u } }
+        if now.id != before, let id = now.id { songChanged(id) }
+    }
+
+    /// Where the other device's song was when we last heard, and when that was.
+    private var heard: (id: String?, position: Double, at: Date)?
+
+    /// Its position arrives only now and then: count on from there, to the end of the song.
+    private func countedOn(_ n: NowInfo) -> Double {
+        if heard?.id != n.id || heard?.position != n.position { heard = (n.id, n.position, Date()) }
+        let at = n.position + max(0, Date().timeIntervalSince(heard?.at ?? Date()))
+        return n.duration > 0 ? min(at, n.duration) : at
+    }
+
+    /// Jump within the song. It can't reach another device: it would only move this phone's copy.
+    func seek(_ sec: Double) {
+        if now.following { PlayOnModel.shared.press(.seek(sec)); return }
+        player?.offlineSeek(sec)
+    }
+
+    // MARK: Details and lyrics of what is playing
+
+    /// Everything the server knows about the playing song (year, genre, format, plays).
+    @Published var details: LibrarySong?
+    @Published var lyrics: Lyrics?
+    @Published var lyricsState: LyricsState = .none
+    enum LyricsState { case none, loading, loaded, missing, offline }
+
+    var detailsCache: [String: LibrarySong] = [:]
+    private var lyricsTask: Task<Void, Never>?
+
+    private func songChanged(_ id: String) {
+        details = detailsCache[id]
+        lyrics = nil
+        lyricsState = .loading
+        lyricsTask?.cancel()
+        let info = now
+        lyricsTask = Task { [weak self] in
+            await self?.loadDetails(id)
+            await self?.loadLyrics(id, info)
+        }
+    }
+
+    private func loadDetails(_ id: String) async {
+        guard detailsCache[id] == nil, let p = player,
+              let data = try? await p.libraryGet("getSong", ["id": id]),
+              let song = try? Subsonic.oneSong(data) else { return }
+        detailsCache[id] = song
+        if now.id == id { details = song }
+    }
+
+    /// Lyrics come from the phone when saved, else from the server, and are saved for
+    /// offline: every song heard online keeps its lyrics.
+    private func loadLyrics(_ id: String, _ info: NowInfo) async {
+        if let saved = LyricsStore.load(id) {
+            if now.id == id { lyrics = saved; lyricsState = saved.isEmpty ? .missing : .loaded }
+            return
+        }
+        guard let p = player else { return }
+        let title = info.title, artist = details?.artist ?? info.artist
+        guard !title.isEmpty, !artist.isEmpty else { if now.id == id { lyricsState = .missing }; return }
+        var params = ["songId": id, "title": title, "artist": artist]
+        if let a = info.album { params["album"] = a }
+        if info.duration > 0 { params["duration"] = String(Int(info.duration)) }
+        do {
+            let l = try Lyrics.parse(try await p.apiGet("api/lyrics", params))
+            LyricsStore.save(l, id)
+            guard now.id == id else { return }
+            lyrics = l
+            lyricsState = l.isEmpty ? .missing : .loaded
+        } catch {
+            if now.id == id { lyricsState = .offline }
+        }
     }
 
     func openNow() {
         upNext = player?.offlineUpNext() ?? []
         showNow = true
         presenter?()
+    }
+
+    /// Top up Up next from the AI DJ when it runs low (when the web app can't).
+    var keepPlaying: Bool {
+        get { player?.keepPlaying ?? true }
+        set { player?.keepPlaying = newValue; objectWillChange.send() }
+    }
+
+    @Published var radioMessage: String?
+
+    func startRadio(kind: String, id: String, name: String) {
+        guard let p = player else { return }
+        radioMessage = "Starting \(name) radio…"
+        Task { @MainActor in
+            do {
+                let n = try await p.startRadio(kind: kind, id: id)
+                if n > 0 { p.playingFrom = "\(name) radio" }
+                radioMessage = n < 0 ? nil : n == 0 ? "No songs found for \(name) radio" : "Playing \(name) radio · \(n) songs"
+                tick()
+            } catch {
+                radioMessage = "Radio failed: \(error.localizedDescription)"
+            }
+            if let shown = radioMessage {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if radioMessage == shown { radioMessage = nil } // not a newer message
+            }
+        }
+    }
+
+    /// Edit Up next; the list on screen follows at once.
+    func edit(_ e: QueueEdit) {
+        guard let p = player else { return }
+        p.editQueue(e)
+        upNext = p.offlineUpNext()
+        tick()
+    }
+
+    /// Songs like the one playing, blended into Up next.
+    func moreLikeThis() {
+        guard let p = player, now.id != nil else { return }
+        guard p.moreLikeThis() else { return flash("AIDJ isn't loaded yet: open the AIDJ tab once", seconds: 3) }
+        flash("Finding songs like \(now.title)…", seconds: 25) // until the web app says what came of it
+    }
+
+    /// Pick a playlist (or make one) for the song playing and everything after it.
+    func saveQueue() {
+        guard let p = player else { return }
+        Task { @MainActor in
+            let songs = await p.fullQueue()
+            if songs.isEmpty { flash("Nothing to save") } else { open(.addToPlaylist(songs)) }
+        }
     }
 
     func toggleLike() {
@@ -222,12 +552,41 @@ final class NowModel: ObservableObject {
     }
 }
 
+/// Lyrics saved on the phone (Application Support/aidj-lyrics), so stored songs have them offline.
+enum LyricsStore {
+    private static let dir: URL = {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("aidj-lyrics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    private static func file(_ songId: String) -> URL {
+        let safe = songId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? songId
+        return dir.appendingPathComponent(safe + ".json")
+    }
+
+    static func load(_ songId: String) -> Lyrics? {
+        guard let data = try? Data(contentsOf: file(songId)) else { return nil }
+        return try? JSONDecoder().decode(Lyrics.self, from: data)
+    }
+
+    /// Songs with none are saved too ("no lyrics"), so offline doesn't keep asking.
+    static func save(_ lyrics: Lyrics, _ songId: String) {
+        try? JSONEncoder().encode(lyrics).write(to: file(songId), options: .atomic)
+    }
+}
+
 /// The bar above the tabs: what is playing, with controls; tap it for Now Playing.
 @available(iOS 15.0, *)
 struct NowBar: View {
     @ObservedObject var now: NowModel
 
     var body: some View {
+        if let msg = now.radioMessage {
+            Text(msg).font(.footnote).foregroundColor(.secondary)
+                .frame(maxWidth: .infinity).padding(.vertical, 6).background(.bar)
+        }
         if now.now.id != nil {
             VStack(spacing: 6) {
                 ProgressView(value: now.duration > 0 ? min(1, now.position / now.duration) : 0)
@@ -236,8 +595,14 @@ struct NowBar: View {
                         HStack {
                             NowArt(url: now.now.art, image: now.now.image, size: 40)
                             VStack(alignment: .leading) {
+                                // The whole bar opens Now Playing; the song and artist links live there.
                                 Text(now.now.title).font(.subheadline.bold()).lineLimit(1)
-                                Text(now.now.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                                if let device = now.now.playingOn {
+                                    Label("Playing on \(device)", systemImage: "hifispeaker.fill")
+                                        .font(.caption).foregroundColor(.green).lineLimit(1)
+                                } else {
+                                    Text(now.now.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                                }
                             }
                             Spacer()
                         }
@@ -272,6 +637,7 @@ struct OfflineView: View {
     }
 
     var body: some View {
+        let list = model.visible // filtered and sorted: once per redraw
         NavigationView {
             VStack(spacing: 0) {
                 if model.online {
@@ -284,31 +650,34 @@ struct OfflineView: View {
                     }
                 }
                 List {
-                    Section {
-                        HStack {
-                            // Not a Label: in a List its icon takes the accent colour, blue on blue.
-                            Button { model.shuffle() } label: {
-                                HStack(spacing: 6) { Image(systemName: "shuffle"); Text("Shuffle") }
-                                    .foregroundColor(.white)
+                    if !model.songs.isEmpty {
+                        Section {
+                            // As on the other song lists: they play, and count, what the search leaves.
+                            if let first = list.first {
+                                PlayShuffleRow(count: list.count == 1 ? "1 song" : "\(list.count) songs",
+                                               play: { model.play(first) }, shuffle: { model.shuffle() })
                             }
-                            .buttonStyle(.borderedProminent)
-                            Spacer()
-                            Picker("Sort", selection: $model.sort) {
-                                ForEach(OfflineModel.Sort.allCases) { Text($0.rawValue).tag($0) }
+                            HStack {
+                                Text("\(ByteCountFormatter.string(fromByteCount: model.totals.bytes, countStyle: .file)) on this iPhone")
+                                    .font(.caption).foregroundColor(.secondary)
+                                Spacer()
+                                Text("Sort").foregroundColor(.secondary)
+                                Picker("Sort", selection: $model.sort) {
+                                    ForEach(OfflineModel.Sort.allCases) { Text($0.rawValue).tag($0) }
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden() // in a List its own label goes left, beside the size
                             }
-                            .pickerStyle(.menu)
                         }
-                    } footer: {
-                        Text("\(model.totals.count) songs on this iPhone · \(ByteCountFormatter.string(fromByteCount: model.totals.bytes, countStyle: .file))")
                     }
                     Section {
-                        if model.visible.isEmpty {
+                        if list.isEmpty {
                             Text(model.songs.isEmpty
                                  ? "No songs stored yet. Songs you play while online are saved for offline listening."
                                  : "No matches.")
                                 .foregroundColor(.secondary)
                         }
-                        ForEach(model.visible) { song in
+                        ForEach(list) { song in
                             Button { model.play(song) } label: { OfflineRow(song: song, isNow: song.id == now.now.id) }
                                 .buttonStyle(.plain)
                                 .swipeActions {
@@ -317,9 +686,27 @@ struct OfflineView: View {
                                     }
                                 }
                                 .contextMenu {
+                                    Button { now.edit(.playNext([NativeSong(song)])) } label: {
+                                        Label("Play next", systemImage: "text.insert")
+                                    }
+                                    Button { now.edit(.addToQueue([NativeSong(song)])) } label: {
+                                        Label("Add to queue", systemImage: "text.append")
+                                    }
+                                    if model.online {
+                                        let ls = LibrarySong(id: song.id, title: song.title, artist: song.artist,
+                                                             album: song.album, albumId: song.albumId)
+                                        Button { now.goTo(artist: false, song: ls) } label: { Label("Go to album", systemImage: "square.stack") }
+                                        Button { now.goTo(artist: true, song: ls) } label: { Label("Go to artist", systemImage: "music.mic") }
+                                    }
                                     Button(role: .destructive) { model.remove([song.id]) } label: {
                                         Label("Remove from iPhone", systemImage: "trash")
                                     }
+                                }
+                                .swipeActions(edge: .leading) {
+                                    Button { now.edit(.playNext([NativeSong(song)])) } label: {
+                                        Label("Play next", systemImage: "text.insert")
+                                    }
+                                    .tint(.orange)
                                 }
                         }
                     }
@@ -336,7 +723,7 @@ struct OfflineView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .searchable(text: $model.query, prompt: "Search stored songs")
+                .searchable(text: $model.query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search stored songs")
                 .refreshable { model.reload() }
                 NowBar(now: now)
             }

@@ -39,7 +39,17 @@ export interface NativeTrack {
   durationSec?: number;
   /** Starred in the library, so the lock-screen Like shows it (#617). Omitted when unknown. */
   liked?: boolean;
+  /**
+   * Where it came from, for native's Up next: you (`next` / `queue`), the AI DJ
+   * (`drip` right after the current song, `ai` at the end), `autoplay`, `radio`.
+   * Omitted for the list you played.
+   */
+  source?: NativeTrackSource;
+  /** For the listening history: native records the plays. */
+  genre?: string;
 }
+
+export type NativeTrackSource = 'next' | 'queue' | 'drip' | 'ai' | 'autoplay' | 'radio';
 
 /** A Like / Unlike tapped on the lock screen, for the song that was playing then (#617). */
 export interface NativeRemoteLike {
@@ -61,6 +71,71 @@ export interface NativeSongRef {
   durationSec?: number;
 }
 
+/** A queue edit made on a native screen (positions count from the song after the current one). */
+export interface NativeQueueCommand {
+  /**
+   * `ai`: songs native's AI DJ added at the end (kept as AI DJ picks, not yours).
+   * `shuffle`: turn shuffle `on` / off; with `original`, native already played the
+   * list shuffled and only says from which order. `repeat`: set `mode`.
+   * `aidj`: the AI DJ switch was flipped on a native screen (`on`); the app saves it.
+   * `ai`: native's AI DJ topped up with `songs`, after song `after` (the last one it held).
+   * `drip`: native's AI DJ dripped `songs` in right after song `after` (a locked phone).
+   * `undo` / `redo`: the last edit to the songs ahead. `more`: More like this for the
+   * song playing (the result comes back through `notice`).
+   * `list`: native wants the whole queue (it holds only the next ones): answer with `queueSongs`.
+   * `settings`: the native Settings page read or changed the account's settings: read them again.
+   */
+  op: 'next' | 'end' | 'remove' | 'move' | 'clear' | 'jump' | 'ai' | 'drip' | 'shuffle' | 'repeat' | 'aidj'
+    | 'undo' | 'redo' | 'more' | 'list' | 'settings';
+  after?: string;
+  on?: boolean;
+  original?: string[];
+  mode?: 'off' | 'all' | 'one';
+  songs?: NativeSongRef[];
+  songId?: string;
+  position?: number;
+  from?: number;
+  to?: number;
+}
+
+/** A lock-screen, headset or native-screen press for the web app. */
+export interface NativeRemoteCommand {
+  /** 'takeover': Play here on a native screen while another device plays: take playback over. */
+  command: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'takeover' | 'speaker';
+  /** On speaker: the house speaker a native screen moved the music to; left out when it left one. */
+  speaker?: { id: string; name: string };
+  positionSec?: number;
+  /** On play: native has nothing loaded (it only showed the store's song): load it. */
+  cued?: boolean;
+  /** When it was pressed (ms). A sleeping page hears of it only when it wakes. Builds up to rev49 don't say. */
+  at?: number;
+}
+
+/** The list native has, for a page that has just loaded (`getState` with `withQueue`). */
+export interface NativeList {
+  /** Some of the songs before the current one, that one, and what's next. */
+  songs: Array<NativeSongRef & { source?: NativeTrackSource }>;
+  /** Where the current one is. */
+  index: number;
+  /** Songs the store had after these: native gets only the next ones of a long queue. */
+  moreAhead?: number;
+  /** Playing, or going on by itself after a phone call. */
+  playing: boolean;
+  repeat?: 'off' | 'all' | 'one';
+  /** Shuffle is on. (Builds up to rev46 leave it out.) */
+  shuffle?: boolean;
+  /** Native shuffled it: the song ids in their own order. */
+  original?: string[];
+  /** Started on a native screen, and no page has followed it yet, so the server doesn't have it. */
+  unknown?: boolean;
+  /** When the list, the song or play/pause last changed on the phone (ms). */
+  changedAt?: number;
+  /** When the list itself did: a new one, an edit, the AI DJ. (Builds up to rev50 leave it out.) */
+  listAt?: number;
+  /** When the music last started (ms). */
+  playingSince?: number;
+}
+
 export interface NativePlaybackState {
   songId: string | null;
   /** Transport intent: the user asked for playback (may still be buffering). */
@@ -75,6 +150,8 @@ export interface NativePlaybackState {
   audioState: 'running' | 'suspended' | 'interrupted' | 'ended' | 'idle';
   /** Automatic stream rebuilds left for the current track. */
   retriesLeft?: number;
+  /** Native counts the plays (history and scrobble): the page must not. Older builds leave it out. */
+  countsPlays?: boolean;
 }
 
 /** Optional tuning for prepare(); all have native defaults. */
@@ -85,14 +162,20 @@ export interface NativePrepareOptions {
   stuckTimeoutSec?: number;
   /** Automatic rebuilds per track. Default 3, max 10. */
   retryBudget?: number;
+  /** This page leaves counting the plays to native, where it says `counted` / `countsPlays`. */
+  nativePlays?: boolean;
 }
 
 export interface NativeAudioPlugin {
   /** Configure AVAudioSession category=.playback so audio survives lock/background. */
   prepare(options?: NativePrepareOptions): Promise<void>;
 
-  /** Load + begin playing a track on the primary player. */
-  play(track: NativeTrack): Promise<void>;
+  /**
+   * Load + begin playing a track on the primary player, from `atSec` (0 when left out).
+   * `startedAt`: it starts there, silent until then (app builds before rev45 ignore `atSec`).
+   * `alreadyPlaying`: native had started this song itself while JS was suspended.
+   */
+  play(track: NativeTrack & { atSec?: number }): Promise<{ alreadyPlaying?: boolean; startedAt?: number } | void>;
 
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -114,11 +197,42 @@ export interface NativeAudioPlugin {
    */
   setQueue(options: {
     tracks: NativeTrack[];
+    /** Songs in the queue after `tracks` (native gets only the next ones), for its count. */
+    moreAhead?: number;
+    /** On repeat-all, how many of `tracks` are one lap: Up next shows those. Null when it doesn't go round. */
+    lapAhead?: number | null;
+    /** What undo / redo in Up next would do ("removing “Title”"); null when there's nothing. */
+    undo?: string | null;
+    redo?: string | null;
     /** The songs before the current one, nearest first: where a native Back goes. */
     previous?: NativeTrack[];
     currentSongId: string | null;
+    /** When this list last changed (ms, this device's clock): native keeps it with the list. */
+    listAt?: number;
     crossfadeSec: number;
     repeatMode: 'off' | 'all' | 'one';
+    /** Shuffle on (native's Now Playing shows it). */
+    shuffle?: boolean;
+    /** The AI DJ is on: native tops up a locked phone's queue only then. */
+    aiDJ?: boolean;
+    /** The AI DJ's queue threshold: native tops up a locked phone once this many songs or fewer are left. */
+    aiDJTopUpAt?: number;
+    /** The AI DJ's batch size: how many songs native adds each time. */
+    aiDJBatch?: number;
+    /** The AI DJ's drip: one pick every this many songs (native drips while locked). */
+    aiDJDripEvery?: number;
+    /**
+     * Another device is playing (Spotify Connect-style): its name, and what it plays as
+     * "Title · Artist". Native shows "Playing on …" with Play here; null when this
+     * phone is the player.
+     */
+    remoteDevice?: string | null;
+    /** The store's song and position, for native to show while it has nothing loaded. */
+    current?: NativeTrack | null;
+    currentAtSec?: number;
+    /** `remoteDevice` plays `current`: it moves on from `currentAtSec`, and a copy paused here is at an old place. */
+    remotePlaysCurrent?: boolean;
+    remoteSong?: string | null;
     /**
      * 'native': lock-screen Next/Back move through the queue natively (reported
      * as trackChanged 'skip' / 'previous'). 'js': send them to JS as remoteCommand
@@ -127,8 +241,18 @@ export interface NativeAudioPlugin {
     remoteSkips?: 'native' | 'js';
   }): Promise<void>;
 
-  /** Includes the lock-screen likes not acked yet (a reloaded page applies them). */
-  getState(): Promise<NativePlaybackState & { pendingLikes?: NativeRemoteLike[] }>;
+  /**
+   * Includes the lock-screen likes not acked yet (a reloaded page applies them).
+   * `withQueue`: also the list native has, when it has a song loaded. `kept`: and the one it kept on the
+   * phone from last time, paused. (A page that doesn't say so would take that for newer than it is.)
+   */
+  getState(options?: { withQueue?: boolean; kept?: boolean }): Promise<NativePlaybackState & { pendingLikes?: NativeRemoteLike[]; queue?: NativeList }>;
+
+  /** A short message on the native screens (what came of something asked for there). */
+  notice(options: { text: string }): Promise<void>;
+
+  /** The whole queue, the song playing first: the answer to queueCommand `list`. */
+  queueSongs(options: { songs: NativeSongRef[] }): Promise<void>;
 
   /** Tell native whether a song is starred (the playing one, or when its star changes). */
   setNowPlayingLiked(options: { songId: string; liked: boolean }): Promise<void>;
@@ -153,6 +277,12 @@ export interface NativeAudioPlugin {
   /** The web app saved these lock-screen likes (or dropped them for a newer tap); native forgets them. */
   ackRemoteLikes(options: { seqs: number[] }): Promise<void>;
 
+  /**
+   * Next was pressed in the page, about to `play` another song. Native records the play of this one,
+   * and only the page knows that it was skipped. `counted` false: native isn't playing it, record it here.
+   */
+  songSkipped(options: { songId: string }): Promise<{ counted: boolean }>;
+
   /** Position ticks (~1Hz) for the scrubber + MPNowPlayingInfo. */
   addListener(
     eventName: 'positionChange',
@@ -170,22 +300,27 @@ export interface NativeAudioPlugin {
       /**
        * 'error' = the previous track couldn't be played and was skipped.
        * 'skip' / 'previous' = lock-screen Next / Back (the user's choice).
+       * 'sleep' = the sleep timer stopped at the end of the song: native moved to the next one, paused.
        */
-      reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous';
+      reason: 'crossfade' | 'ended' | 'repeat' | 'error' | 'skip' | 'previous' | 'sleep';
+      /** Native counted this song toward its own AI DJ drip (app not in front). */
+      nativeDrips?: boolean;
+      /** Native keeps the previous song's play and sends it, also later without signal: don't record it. */
+      counted?: boolean;
     }) => void,
   ): Promise<PluginListenerHandle>;
 
-  /** Track finished and the native queue was empty (end of the queue). */
+  /** Track finished and the native queue was empty (end of the queue). `at`: when (ms). Builds up to rev49 don't say. */
   addListener(
     eventName: 'trackEnded',
-    cb: (s: { songId: string }) => void,
+    cb: (s: { songId: string; counted?: boolean; at?: number }) => void,
   ): Promise<PluginListenerHandle>;
 
+  /** The server has this many more plays, just made or kept since there was no signal. */
+  addListener(eventName: 'playsSaved', cb: (p: { count: number }) => void): Promise<PluginListenerHandle>;
+
   /** Lock-screen / headset command → store reacts (Media Session equivalent). */
-  addListener(
-    eventName: 'remoteCommand',
-    cb: (c: { command: 'play' | 'pause' | 'next' | 'previous' | 'seek'; positionSec?: number }) => void,
-  ): Promise<PluginListenerHandle>;
+  addListener(eventName: 'remoteCommand', cb: (c: NativeRemoteCommand) => void): Promise<PluginListenerHandle>;
 
   /** Like / Unlike on the lock screen or in Control Center (#617). Ack it once applied. */
   addListener(
@@ -205,10 +340,16 @@ export interface NativeAudioPlugin {
     cb: (d: { message: string; positionSec: number; songId?: string }) => void,
   ): Promise<PluginListenerHandle>;
 
-  /** A native screen started playing this list from `index` (native owns it); the web app follows. */
+  /** A queue edit made on a native screen; native already applied it. */
+  addListener(eventName: 'queueCommand', cb: (c: NativeQueueCommand) => void): Promise<PluginListenerHandle>;
+
+  /**
+   * A native screen started playing this list from `index` (native owns it); the web app follows. Also the
+   * queue kept on the phone, when it was started before the page had its own (`Partial`: older builds send less).
+   */
   addListener(
     eventName: 'queueReplaced',
-    cb: (r: { songs: NativeSongRef[]; index: number }) => void,
+    cb: (r: Pick<NativeList, 'songs' | 'index'> & Partial<NativeList>) => void,
   ): Promise<PluginListenerHandle>;
 
   /** A mono window of what is playing (both decks mixed): Int16 LE samples, base64. */
@@ -248,6 +389,9 @@ const webShim: NativeAudioPlugin = {
   async setQueue() {},
   async setNowPlayingLiked() {},
   async ackRemoteLikes() {},
+  async songSkipped() { return { counted: false }; },
+  async notice() {},
+  async queueSongs() {},
   async openDJ() {},
   async setVisualizer() {},
   async openOffline() {},
