@@ -10,7 +10,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Added
 
-- **Swift tests in CI:** every pull request now runs `swift test` for AIDJKit, the iOS app's Swift core, on a GitHub macOS runner (`.github/workflows/swift.yml`), so a change to the native code that breaks the core's tests shows up before merge. The Capacitor plugin isn't covered, because it builds only inside the Xcode app.
 - **Like from the iPhone lock screen:** the lock screen and Control Center now have a Like for the playing song, filled in when the song is already starred. A Like tapped while the phone is locked stars the song it was tapped for once the app runs again, even if another song is playing by then, the same as the heart in the player (#617).
 - **Sentry error monitoring:** errors in the browser and on the server, with readable stack traces, slow-page traces and a replay of the session that hit an error, go to Sentry's `appahouse/aidj` project. It's off unless `SENTRY_DSN` (server, runtime) and `VITE_SENTRY_DSN` (browser, build time) are set; `SENTRY_AUTH_TOKEN` at build time uploads the source maps and removes them from the build. No cookies, sign-in headers, request bodies or user details are sent, secret query-string values (tokens, keys, codes, passwords, Navidrome's stream credentials) are redacted, and redirects, not-found pages and 4xx answers aren't reported (#607).
 - **Version and GitHub link:** the glass Settings page and the desktop sidebar now show the app version, the build's short commit and a link to the GitHub repo, which opens in a new tab. The sidebar shows just the icon when collapsed, with the version in its tooltip (#433).
@@ -38,6 +37,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **iOS native bridge contract test:** a test now checks that the NativeAudio methods and events agree across the TypeScript bridge, the ObjC registration (`NativeAudioPlugin.m`) and the Swift plugin, so a method left out of the `.m` file fails CI instead of failing only on the phone.
 - **iOS docs:** `mobile/README.md` describes the app as it is now (how playback is split between the store and native, how to add a bridge method), and the build steps copy the plugin from `main`, since the spike branch still holds the old draft.
 - **Vite 7.3.8:** Vite goes from 7.3.7 to 7.3.8 for a critical advisory on its development server (GHSA-p4f5-76q4-ffq7), which turned CI's security check red on every pull request. The production build doesn't run that server.
+- **Swift tests in CI:** every pull request now runs `swift test` for AIDJKit, the iOS app's Swift core, on a GitHub macOS runner (`.github/workflows/swift.yml`), so a change to the native code that breaks the core's tests shows up before merge. The Capacitor plugin isn't covered, because it builds only inside the Xcode app.
 - **Typecheck in CI:** a new `typecheck` job fails a pull request only when a file has more TypeScript errors than on `main`, so the existing errors never block a merge and the count can only go down (#243).
 
 ---
