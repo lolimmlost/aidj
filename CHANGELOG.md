@@ -45,6 +45,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **iOS native bridge contract test:** a test now checks that the NativeAudio methods and events agree across the TypeScript bridge, the ObjC registration (`NativeAudioPlugin.m`) and the Swift plugin, so a method left out of the `.m` file fails CI instead of failing only on the phone.
 - **iOS docs:** `mobile/README.md` describes the app as it is now (how playback is split between the store and native, how to add a bridge method), and the build steps copy the plugin from `main`, since the spike branch still holds the old draft.
 - **Vite 7.3.8:** Vite goes from 7.3.7 to 7.3.8 for a critical advisory on its development server (GHSA-p4f5-76q4-ffq7), which turned CI's security check red on every pull request. The production build doesn't run that server.
+- **Swift tests in CI:** every pull request now runs `swift test` for AIDJKit, the iOS app's Swift core, on a GitHub macOS runner (`.github/workflows/swift.yml`), so a change to the native code that breaks the core's tests shows up before merge. The Capacitor plugin isn't covered, because it builds only inside the Xcode app.
 - **Typecheck in CI:** a new `typecheck` job fails a pull request only when a file has more TypeScript errors than on `main`, so the existing errors never block a merge and the count can only go down (#243).
 
 ---
