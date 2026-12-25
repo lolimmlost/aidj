@@ -29,6 +29,12 @@ body:
     attributes:
       label: AIDJ version / commit
       placeholder: "e.g. main @ 15ac6c9"
+      description: Shown at the bottom of Settings, or in the sidebar.
+  - type: input
+    id: page
+    attributes:
+      label: Page you were on
+      placeholder: "e.g. Settings, Library > Albums, the player while a song was playing"
   - type: textarea
     id: logs
     attributes:

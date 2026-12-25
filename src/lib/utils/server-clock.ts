@@ -18,6 +18,8 @@ export function noteServerTime(iso: unknown, askedAt: number, now = Date.now()):
 /** A time of this device's clock, or now, by the server's. */
 export const serverTime = (at = Date.now()): number => at + offset;
 export const serverIso = (at?: number): string => new Date(serverTime(at)).toISOString();
+/** The other way round: a time of the server's as one of this device's clock (ms). */
+export const deviceTime = (iso: string): number => Date.parse(iso) - offset;
 
 /**
  * The stamp of a change: now, and after what it changes. That can come from a device whose clock

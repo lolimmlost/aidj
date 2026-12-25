@@ -45,6 +45,37 @@ final class OutboxTests: XCTestCase {
     private func json(_ s: String) -> Data { Data(s.utf8) }
     private func ids(_ b: Outbox) -> [String] { b.items.map(\.action.songId) }
 
+    /// The app writes off its main thread: nothing may go past `write`, and what it got last is all there is.
+    func testEverythingIsWrittenThroughWrite() throws {
+        let b = Outbox(file: file)
+        var disk: [URL: Data] = [:], writes = 0
+        b.write = { disk[$1] = $0; writes += 1 }
+        let steps: [(String, () -> Void)] = [
+            ("signing in", { b.account = "ann" }),
+            ("a like", { b.add(.star(songId: "s1")) }),
+            ("a play that counts", { b.playing(self.listen("s2", at: 120), now: self.t0) }),
+            ("its end", { b.played(self.listen("s2", at: 200), now: self.t0) }),
+            ("another, left", { b.playing(self.listen("s3", at: 120), now: self.t0); b.playOver() }),
+            ("one that moved to another device", { b.playing(self.listen("s4", at: 120), now: self.t0); b.playMoved() }),
+            ("a failed send", { b.failed(seqs: [b.items[0].seq]) }),
+            ("a sent one", { b.remove(seqs: [b.items[0].seq]) }),
+        ]
+        for (name, step) in steps {
+            let before = writes
+            step()
+            XCTAssertGreaterThan(writes, before, name)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), name)
+            // The app is closed here, with all of it written.
+            for (url, data) in disk { try data.write(to: url) }
+            let again = Outbox(file: file)
+            XCTAssertEqual(again.items, b.items, name)
+            again.add(.star(songId: "whose"))
+            XCTAssertEqual(again.items.last?.account, "ann", name)
+            for url in [file!, file.appendingPathExtension("state")] { try? FileManager.default.removeItem(at: url) }
+        }
+        XCTAssertEqual(ids(b), ["s2", "s3"])
+    }
+
     // MARK: Whose
 
     func testWhatOneMadeIsNeverSentAsAnother() {
