@@ -137,27 +137,6 @@ export function scrubBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb {
   return breadcrumb;
 }
 
-// rrweb event types that hold URLs outside the page's DOM: 4 is the page meta (its href), 5 holds
-// Replay's own navigation, resource and fetch entries.
-const REPLAY_URL_EVENT_TYPES = new Set([4, 5]);
-
-/**
- * Session Replay's `beforeAddRecordingEvent`. Replay records page and request URLs without going
- * through `beforeSend` or `beforeBreadcrumb`, so a query-string secret in a URL would reach the
- * recording. Replay masks the page's text itself.
- */
-export function scrubRecordingEvent<R extends { type?: number; data?: unknown }>(event: R): R {
-  if (event && REPLAY_URL_EVENT_TYPES.has(event.type ?? -1) && event.data) scrubValue(event.data);
-  return event;
-}
-
-/** Event processor for replay events, which skip `beforeSend`: scrubs the page URLs a replay visited. */
-export function scrubReplayEvent<T extends { type?: string; urls?: unknown }>(event: T): T {
-  if (event?.type !== "replay_event") return event;
-  if (Array.isArray(event.urls)) scrubValue(event.urls);
-  return scrubEvent(event as unknown as ErrorEvent) as unknown as T;
-}
-
 /** Redacts query-string secrets in a span's name and attributes (`url.full`, `http.target` and the like). */
 export function scrubSpan<T extends { name?: string; attributes?: unknown }>(span: T): T {
   if (typeof span.name === "string") span.name = scrubString(span.name);

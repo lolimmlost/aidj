@@ -12,17 +12,16 @@ COPY . .
 # into the version label in Settings and the sidebar (#433).
 ARG SOURCE_COMMIT
 # Sentry (#607), all optional build variables in Coolify: VITE_SENTRY_DSN turns on the browser
-# SDK; SENTRY_AUTH_TOKEN (a build secret, with SENTRY_ORG / SENTRY_PROJECT) uploads source maps and deletes them
-# from the output. These live in this build stage only, not in the final image.
+# SDK; SENTRY_AUTH_TOKEN (with SENTRY_ORG / SENTRY_PROJECT) uploads source maps and deletes them
+# from the output.
 ARG VITE_SENTRY_DSN
 ARG SENTRY_ORG
 ARG SENTRY_PROJECT
-# SENTRY_AUTH_TOKEN is never an ARG or ENV here. On Coolify, turn on "Use
-# Docker Build Secrets": Coolify then passes every build variable, the token
-# included, as a BuildKit secret mounted on each RUN, so it exists only while
-# the RUN runs and is in no layer and no build history. This RUN has no secret
-# mount of its own on purpose: Coolify skips a RUN that has one, which would
-# leave VITE_SENTRY_DSN and the other build variables empty.
+# The token is no ARG, and no RUN mounts it. On Coolify, turn on "Use Docker Build Secrets"
+# before you add it: every RUN then gets all build variables as BuildKit secrets, which end up in
+# no layer and no history. With that switch off, Coolify writes an ARG for each of them into this
+# file, the token's too. A secret mount on this RUN would make Coolify skip it, and
+# VITE_SENTRY_DSN and the others would be empty.
 RUN npm run build
 
 # --- Production stage ---
