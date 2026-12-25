@@ -43,6 +43,7 @@
 | Audio store | `src/lib/stores/audio.ts` (~1,400 lines). Its AI DJ is in `ai-dj-*.ts` next to it; what its five ways of asking do differently is one table, `RULES` in `ai-dj-rules.ts` | Manages ALL playback state, queue, AI DJ, crossfade, autoplay, cross-device sync timestamps |
 | Dual-deck audio | `src/lib/hooks/useDualDeckAudio.ts`, `useCrossfade.ts` | Two HTMLAudioElement instances for gapless crossfade. Break = no playback |
 | Playback state sync | `usePlaybackStateSync.ts` | iOS screen lock recovery, visibility change handling, stall recovery |
+| Slow or dead download | `src/lib/utils/deck-download.ts` | Ask `isArriving(deck)` before a `load()` or `src =` on a deck that waits for its song, or a slow connection starts it over and over (#422) |
 | Cross-device sync | `playback-websocket.ts`, `usePlaybackSync.ts` | WebSocket per-field timestamp conflict resolution |
 | Recommendation engine | `blended-recommendation-scorer.ts` (orchestrator), `compound-scoring.ts`, `skip-scoring.ts`, `dj-match-scorer.ts` | Multi-signal scoring, artist fatigue, blocklists |
 | Navidrome service | `src/lib/services/navidrome/` (`core`, `library`, `playlists`, `discovery`, `metadata`, `user-features`; ~2,200 lines) | ALL library data, search, streaming. Break = app is useless |
