@@ -269,9 +269,9 @@ public final class LabSet {
         if let lock, !lock.verified {
             if plan.kind == .chain || plan.kind == .playout && plan.S == plan.N {
                 plan.hold = min(4, plan.N)
-                notes.append("The beats don't lock for sure: the new song comes in later")
+                notes.append("Too few clear beats to compare: the new song only joins for the last 4 bars")
             } else if plan.bass == .sweep {
-                notes.append("The beats don't lock for sure")
+                notes.append("Too few clear beats to compare the two")
             }
         }
         loaded = track

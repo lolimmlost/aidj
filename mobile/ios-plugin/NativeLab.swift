@@ -453,7 +453,7 @@ struct LabView: View {
             if let next = lab.next {
                 row(next.song, next.analysis.map { "\(Self.bpm($0.bpm)) BPM" } ?? "")
                 Text(stage(next)).font(.subheadline.monospacedDigit()).foregroundColor(next.stage == .failed ? .red : .secondary)
-                ForEach(next.notes, id: \.self) { Text($0).font(.footnote).foregroundColor(.orange) }
+                ForEach(next.notes, id: \.self) { Text($0).font(.footnote).foregroundColor(.secondary) }
                 if !isFixed { Button("Another song") { lab.another() } }
             } else {
                 Text(lab.message ?? (lab.now == nil ? "Comes with the first song." : "Nothing left that goes with it. Pick another playlist below.")).foregroundColor(.secondary)
