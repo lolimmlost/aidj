@@ -2,7 +2,9 @@
  * Lidarr downloader helper — shared by the /api/downloads/queue route and scripts.
  *
  * For each song: find the artist (add + monitor if missing), find the album that
- * contains the song, monitor that album, and trigger an AlbumSearch.
+ * contains the song, monitor that album, and trigger an AlbumSearch. When Lidarr
+ * knows no album with the song (often a single), the song fails: better no album
+ * than another one of the same artist. An artist added for nothing goes again.
  *
  * Monitoring rules:
  * - The artist must be monitored too, not just the album: Lidarr's wanted/missing
@@ -18,7 +20,13 @@
  */
 
 import { primaryArtist as getPrimaryArtist } from '../utils/primary-artist';
-import { normalizeString } from './song-matcher';
+import { normalizeString, stringSimilarity, titleMatchSimilarity } from './song-matcher';
+
+/** Below this it's somebody else: "Styro2000" isn't STYRO, "Camp Lo" isn't Camp Blu. */
+const ARTIST_MIN_SCORE = 85;
+/** How long to wait for Lidarr between two looks, and how often to look. */
+export const timing = { pauseMs: 1500, looks: 40 };
+const pause = () => new Promise((resolve) => setTimeout(resolve, timing.pauseMs));
 
 // Helper function to queue songs to Lidarr
 // This searches for the specific album containing the song, not the entire artist discography
@@ -75,6 +83,10 @@ export async function queueToLidarr(songs: { title: string; artist: string; albu
   // Per artist: album ids that must stay monitored — the ones already monitored
   // when this run first saw the artist, plus every album this run monitored.
   const keepMonitored = new Map<number, Set<number>>();
+  // Artists this run added, and those it got an album of; the rest of them go again.
+  const added = new Map<number, string>();
+  const useful = new Set<number>();
+  const refreshed = new Set<number>();
 
   for (const song of songs) {
     try {
@@ -113,8 +125,8 @@ export async function queueToLidarr(songs: { title: string; artist: string; albu
       // Find best artist match using fuzzy string similarity
       const scoredArtists = artists.map((artist: { artistName: string }) => {
         // Shared Unicode-aware normalizer, so non-Latin names don't all become "" (#263)
-        const a = normalizeString(artist.artistName);
-        const b = normalizeString(primaryArtist);
+        const a = normalizeString(artist.artistName).replace(/^the /, '');
+        const b = normalizeString(primaryArtist).replace(/^the /, '');
         // Empty check before equality: two names that normalize to nothing aren't a match
         if (a.length === 0 || b.length === 0) return { artist, score: 0 };
         if (a === b) return { artist, score: 100 };
@@ -141,6 +153,12 @@ export async function queueToLidarr(songs: { title: string; artist: string; albu
       });
 
       const targetArtist = scoredArtists[0].artist;
+      if (scoredArtists[0].score < ARTIST_MIN_SCORE) {
+        result.errors.push(`Artist not found: ${song.artist} (closest: ${targetArtist.artistName})`);
+        result.failed++;
+        result.failedSongs.push(song);
+        continue;
+      }
       console.log(`[Lidarr Queue] Using artist: ${targetArtist.artistName} (ID: ${targetArtist.foreignArtistId})`);
 
       // Step 2: We'll skip album lookup from MusicBrainz since it often returns 0 results
@@ -215,21 +233,21 @@ export async function queueToLidarr(songs: { title: string; artist: string; albu
           const addedArtist = await addArtistResponse.json();
           libraryArtistId = addedArtist.id;
 
-          // Lidarr can override monitored=true when addOptions.monitor='none'
-          // Explicitly ensure artist is monitored after adding
-          if (libraryArtistId && !addedArtist.monitored) {
-            console.log(`[Lidarr Queue] Artist added unmonitored, explicitly enabling monitoring...`);
-            await fetch(`${lidarrUrl}/api/v1/artist/${libraryArtistId}`, {
-              method: 'PUT',
-              headers: {
-                'X-Api-Key': lidarrApiKey,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                ...addedArtist,
-                monitored: true,
-              }),
-            });
+          if (libraryArtistId) {
+            added.set(libraryArtistId, targetArtist.artistName);
+            // Lidarr goes on adding after its answer: albums and their songs come one by one, and with
+            // addOptions.monitor='none' it turns the artist and all of them off at the end.
+            await untilRefreshed(lidarrUrl, lidarrApiKey, libraryArtistId);
+            refreshed.add(libraryArtistId);
+            const now = await fetch(`${lidarrUrl}/api/v1/artist/${libraryArtistId}`, { headers: { 'X-Api-Key': lidarrApiKey } });
+            const artist = now.ok ? await now.json() : addedArtist;
+            if (!artist.monitored) {
+              await fetch(`${lidarrUrl}/api/v1/artist/${libraryArtistId}`, {
+                method: 'PUT',
+                headers: { 'X-Api-Key': lidarrApiKey, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...artist, monitored: true }),
+              });
+            }
           }
         } else {
           // Artist might already exist (race condition), try to get them
@@ -255,150 +273,58 @@ export async function queueToLidarr(songs: { title: string; artist: string; albu
         continue;
       }
 
-      // Step 5: Get all albums for this artist and find the best match
-      console.log(`[Lidarr Queue] Getting albums for artist ID ${libraryArtistId}...`);
-      const artistAlbumsResponse = await fetch(
-        `${lidarrUrl}/api/v1/album?artistId=${libraryArtistId}`,
-        {
-          headers: { 'X-Api-Key': lidarrApiKey },
-        }
-      );
-
-      let targetLibraryAlbum = null;
-
-      if (artistAlbumsResponse.ok) {
-        const artistAlbums = await artistAlbumsResponse.json();
-        console.log(`[Lidarr Queue] Artist has ${artistAlbums.length} albums in library`);
-
-        if (!keepMonitored.has(libraryArtistId)) {
-          keepMonitored.set(
-            libraryArtistId,
-            new Set(artistAlbums.filter((a: { monitored: boolean }) => a.monitored).map((a: { id: number }) => a.id))
-          );
-        }
-
-        // Find the best matching album using our scoring algorithm
-        targetLibraryAlbum = findBestAlbumMatch(artistAlbums, song);
-
-        if (targetLibraryAlbum) {
-          console.log(`[Lidarr Queue] Found matching album in library: "${targetLibraryAlbum.title}"`);
-        } else {
-          console.log(`[Lidarr Queue] No albums in library yet, will refresh artist to get them`);
-        }
-      }
-
-      if (targetLibraryAlbum) {
-        // Album exists, ensure it's monitored (required for Slskd/Soularr to pick it up)
-        console.log(`[Lidarr Queue] Setting album "${targetLibraryAlbum.title}" as monitored...`);
-        await fetch(`${lidarrUrl}/api/v1/album/${targetLibraryAlbum.id}`, {
-          method: 'PUT',
-          headers: {
-            'X-Api-Key': lidarrApiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            ...targetLibraryAlbum,
-            monitored: true,
-          }),
-        });
-
-        // Unmonitor albums nobody asked for (keeps previously monitored + this run's)
-        await unmonitorOtherAlbums(lidarrUrl, lidarrApiKey, libraryArtistId!, targetLibraryAlbum.id, keepMonitored);
-
-        // Trigger album search
-        await fetch(`${lidarrUrl}/api/v1/command`, {
-          method: 'POST',
-          headers: {
-            'X-Api-Key': lidarrApiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            name: 'AlbumSearch',
-            albumIds: [targetLibraryAlbum.id],
-          }),
-        });
-
-        console.log(`[Lidarr Queue] ✅ Successfully queued: ${song.artist} - ${song.title} (Album: ${targetLibraryAlbum.title})`);
-        result.queued++;
-      } else {
-        // Album not in library yet - refresh the artist to get all their albums from MusicBrainz
-        console.log(`[Lidarr Queue] Refreshing artist to fetch album metadata...`);
-        await fetch(`${lidarrUrl}/api/v1/command`, {
-          method: 'POST',
-          headers: {
-            'X-Api-Key': lidarrApiKey,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            name: 'RefreshArtist',
-            artistId: libraryArtistId,
-          }),
-        });
-
-        // Wait for refresh to complete (artist metadata fetch from MusicBrainz)
-        await new Promise(resolve => setTimeout(resolve, 3000));
-
-        // Get updated albums
-        const updatedAlbumsResponse = await fetch(
-          `${lidarrUrl}/api/v1/album?artistId=${libraryArtistId}`,
-          {
-            headers: { 'X-Api-Key': lidarrApiKey },
-          }
+      // Step 5: the artist's album that has this song
+      const artistKey = libraryArtistId;
+      const look = async () => {
+        const [albums, tracks] = await Promise.all(
+          ['album', 'track'].map(async (what) => {
+            const r = await fetch(`${lidarrUrl}/api/v1/${what}?artistId=${artistKey}`, { headers: { 'X-Api-Key': lidarrApiKey } });
+            return r.ok ? await r.json() : [];
+          })
         );
-
-        if (updatedAlbumsResponse.ok) {
-          const updatedAlbums = await updatedAlbumsResponse.json();
-          console.log(`[Lidarr Queue] After refresh, artist now has ${updatedAlbums.length} albums`);
-
-          // Find the best matching album using our scoring algorithm
-          const foundAlbum = findBestAlbumMatch(updatedAlbums, song);
-
-          if (foundAlbum) {
-            console.log(`[Lidarr Queue] Found matching album after refresh: "${foundAlbum.title}"`);
-
-            // Monitor this specific album (required for Slskd/Soularr to pick it up)
-            console.log(`[Lidarr Queue] Setting album "${foundAlbum.title}" as monitored...`);
-            await fetch(`${lidarrUrl}/api/v1/album/${foundAlbum.id}`, {
-              method: 'PUT',
-              headers: {
-                'X-Api-Key': lidarrApiKey,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                ...foundAlbum,
-                monitored: true,
-              }),
-            });
-
-            // Unmonitor albums nobody asked for (keeps previously monitored + this run's)
-            await unmonitorOtherAlbums(lidarrUrl, lidarrApiKey, libraryArtistId!, foundAlbum.id, keepMonitored);
-
-            // Trigger album search
-            await fetch(`${lidarrUrl}/api/v1/command`, {
-              method: 'POST',
-              headers: {
-                'X-Api-Key': lidarrApiKey,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                name: 'AlbumSearch',
-                albumIds: [foundAlbum.id],
-              }),
-            });
-
-            console.log(`[Lidarr Queue] ✅ Successfully queued after refresh: ${song.artist} - ${song.title} (Album: ${foundAlbum.title})`);
-            result.queued++;
-          } else {
-            result.errors.push(`Album "${song.album || song.title}" not found in artist's discography: ${song.artist} - ${song.title}`);
-            result.failed++;
-            result.failedSongs.push(song);
-          }
-        } else {
-          result.errors.push(`Failed to get albums after refresh: ${song.artist} - ${song.title}`);
-          result.failed++;
-          result.failedSongs.push(song);
+        if (!keepMonitored.has(artistKey)) {
+          keepMonitored.set(artistKey, new Set(albums.filter((a: LidarrAlbum) => a.monitored).map((a: LidarrAlbum) => a.id)));
         }
+        return pickAlbum(albums as LidarrAlbum[], tracks as LidarrTrack[], song);
+      };
+      let album = await look();
+      if (!album && !refreshed.has(artistKey)) {
+        // Its list may be old: ask MusicBrainz again, once per artist
+        console.log(`[Lidarr Queue] Refreshing artist to fetch album metadata...`);
+        refreshed.add(artistKey);
+        await fetch(`${lidarrUrl}/api/v1/command`, {
+          method: 'POST',
+          headers: { 'X-Api-Key': lidarrApiKey, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'RefreshArtist', artistId: artistKey }),
+        });
+        await pause();
+        await untilRefreshed(lidarrUrl, lidarrApiKey, artistKey);
+        album = await look();
       }
+      if (!album) {
+        console.log(`[Lidarr Queue] No album with "${song.title}" by ${song.artist}`);
+        result.errors.push(`No album with this song in Lidarr: ${song.artist} - ${song.title}`);
+        result.failed++;
+        result.failedSongs.push(song);
+        continue;
+      }
+
+      // Monitored is what gets it downloaded (Slskd/Soularr)
+      await monitor(lidarrUrl, lidarrApiKey, artistKey, album);
+      useful.add(artistKey);
+
+      // Unmonitor albums nobody asked for (keeps previously monitored + this run's)
+      await unmonitorOtherAlbums(lidarrUrl, lidarrApiKey, artistKey, album.id, keepMonitored);
+
+      // Trigger album search
+      await fetch(`${lidarrUrl}/api/v1/command`, {
+        method: 'POST',
+        headers: { 'X-Api-Key': lidarrApiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'AlbumSearch', albumIds: [album.id] }),
+      });
+
+      console.log(`[Lidarr Queue] ✅ Successfully queued: ${song.artist} - ${song.title} (Album: ${album.title})`);
+      result.queued++;
     } catch (error) {
       result.errors.push(`Error processing ${song.artist} - ${song.title}: ${error instanceof Error ? error.message : 'Unknown error'}`);
       result.failed++;
@@ -406,7 +332,54 @@ export async function queueToLidarr(songs: { title: string; artist: string; albu
     }
   }
 
+  // Artists that came for nothing: Lidarr didn't have them before, and there are no files of theirs.
+  for (const [id, name] of added) {
+    if (useful.has(id)) continue;
+    const r = await fetch(`${lidarrUrl}/api/v1/artist/${id}?deleteFiles=false`, { method: 'DELETE', headers: { 'X-Api-Key': lidarrApiKey } }).catch(() => null);
+    console.log(`[Lidarr Queue] ${name} was added without an album to get: ${r?.ok ? 'removed again' : "couldn't be removed"}`);
+  }
+
   return result;
+}
+
+interface LidarrAlbum {
+  id: number;
+  title: string;
+  monitored: boolean;
+}
+interface LidarrTrack {
+  albumId: number;
+  title: string;
+}
+
+/** Waits until Lidarr has everything about an artist. */
+async function untilRefreshed(lidarrUrl: string, lidarrApiKey: string, artistId: number) {
+  for (let i = 0; i < timing.looks; i++) {
+    const r = await fetch(`${lidarrUrl}/api/v1/command`, { headers: { 'X-Api-Key': lidarrApiKey } }).catch(() => null);
+    const commands: { name: string; status: string; body?: { artistId?: number; artistIds?: number[] } }[] = r?.ok ? await r.json() : [];
+    const isBusy = commands.some((c) => {
+      if (c.name !== 'RefreshArtist' || (c.status !== 'queued' && c.status !== 'started')) return false;
+      const ids = [c.body?.artistId, ...(c.body?.artistIds ?? [])].filter(Boolean);
+      return !ids.length || ids.includes(artistId);
+    });
+    if (!isBusy) return;
+    await pause();
+  }
+}
+
+/** Turns an album on, and looks whether it stayed on. */
+async function monitor(lidarrUrl: string, lidarrApiKey: string, artistId: number, album: LidarrAlbum) {
+  for (let i = 0; i < 3; i++) {
+    await fetch(`${lidarrUrl}/api/v1/album/${album.id}`, {
+      method: 'PUT',
+      headers: { 'X-Api-Key': lidarrApiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...album, monitored: true }),
+    });
+    const r = await fetch(`${lidarrUrl}/api/v1/album?artistId=${artistId}`, { headers: { 'X-Api-Key': lidarrApiKey } });
+    if (!r.ok || (await r.json()).find((a: LidarrAlbum) => a.id === album.id)?.monitored !== false) return;
+    await pause();
+  }
+  throw new Error(`Lidarr keeps turning "${album.title}" off`);
 }
 
 // Unmonitor albums that are fully downloaded (100% tracks) so Lidarr stops searching
@@ -482,113 +455,36 @@ export async function unmonitorOtherAlbums(
   }
 }
 
-// Helper function to find the best matching album for a song
-function findBestAlbumMatch(
-  albums: Array<{
-    id: number;
-    title: string;
-    foreignAlbumId: string;
-    artist?: { foreignArtistId: string; artistName: string };
-    releaseDate?: string;
-  }>,
-  song: { title: string; artist: string; album?: string }
-): typeof albums[0] | null {
-  if (albums.length === 0) return null;
-  if (albums.length === 1) return albums[0];
+/** 100: the same name; 90: the same but for something in brackets; 80: nearly; 0: another one. */
+function sameName(a: string, b: string): number {
+  const x = normalizeString(a);
+  const y = normalizeString(b);
+  if (!x || !y) return 0;
+  if (x === y) return 100;
+  const bare = (s: string) => normalizeString(s.replace(/\s*[([][^)\]]*[)\]]/g, ' '));
+  if (bare(a) && bare(a) === bare(b)) return 90;
+  return stringSimilarity(x, y) >= 0.9 ? 80 : 0;
+}
 
-  const songTitle = song.title.toLowerCase();
-  const songAlbum = song.album?.toLowerCase();
-  // Extract primary artist from collaborations for better matching
-  const primaryArtist = getPrimaryArtist(song.artist).toLowerCase();
-
-  // Score each album
-  const scored = albums.map(album => {
-    let score = 0;
-    const albumTitle = album.title.toLowerCase();
-    const artistName = album.artist?.artistName?.toLowerCase() || '';
-
-    // If song provides an album name, prioritize album name matching
-    if (songAlbum) {
-      // Exact album name match (highest priority)
-      if (albumTitle === songAlbum) {
-        score += 100;
-      }
-      // Album name starts with song album
-      else if (albumTitle.startsWith(songAlbum)) {
-        score += 80;
-      }
-      // Song album starts with album name (handles "Slime & B" vs "Slime & B [Deluxe]")
-      else if (songAlbum.startsWith(albumTitle)) {
-        score += 75;
-      }
-      // Partial album name match
-      else if (albumTitle.includes(songAlbum)) {
-        score += 50;
-      }
-      // Reverse: album name contains song album name
-      else if (songAlbum.includes(albumTitle)) {
-        score += 40;
-      }
-    }
-    // No album name provided - check if album title matches song title (for singles)
-    else {
-      // Exact match with song title (likely a single)
-      if (albumTitle === songTitle) {
-        score += 80;
-      }
-      // Album title contains song title (might be a single with extra text)
-      else if (albumTitle.includes(songTitle)) {
-        score += 30;
-      }
-      // Song title contains album title
-      else if (songTitle.includes(albumTitle)) {
-        score += 25;
-      }
-    }
-
-    // Artist name match (use primary artist for collaborations)
-    if (artistName === primaryArtist) {
-      score += 20;
-    } else if (artistName.includes(primaryArtist) || primaryArtist.includes(artistName)) {
-      score += 10;
-    }
-
-    // Prefer non-compilation albums (usually shorter titles)
-    if (albumTitle.length < 50 && !albumTitle.includes('compilation')) {
-      score += 5;
-    }
-
-    // Penalize "greatest hits" and compilations
-    if (albumTitle.includes('greatest hits') || albumTitle.includes('compilation') || albumTitle.includes('best of')) {
-      score -= 20;
-    }
-
-    return { album, score };
-  });
-
-  // Sort by score descending
-  scored.sort((a, b) => b.score - a.score);
-
-  // Log the top 3 matches for debugging
-  console.log(`[Lidarr Queue] Top album matches for "${song.album || song.title}":`);
-  scored.slice(0, 3).forEach((s, i) => {
-    console.log(`  ${i + 1}. "${s.album.title}" (score: ${s.score})`);
-  });
-
-  const bestMatch = scored[0];
-
-  // If the best match has a very low score (< 20), it's probably a bad match
-  // Only return it if we have high confidence, otherwise return null to trigger a refresh
-  if (bestMatch && bestMatch.score >= 20) {
-    return bestMatch.album;
-  }
-
-  // Low confidence match - prefer to return null and let refresh happen
-  // This helps avoid matching singles to wrong albums
-  if (bestMatch && bestMatch.score < 20) {
-    console.log(`[Lidarr Queue] Low confidence match (score: ${bestMatch.score}), preferring artist refresh`);
-    return null;
-  }
-
-  return albums[0]; // Fallback
+/**
+ * The album to get for a song: one that has it, or has the name the playlist gives (a single often has its song's).
+ * The right artist alone isn't enough: Lidarr knows few singles, and "Rain" by FISHER used to bring "True North",
+ * which doesn't have it.
+ */
+export function pickAlbum<A extends { id: number; title: string }>(
+  albums: A[],
+  tracks: LidarrTrack[],
+  song: { title: string; album?: string }
+): A | null {
+  const has = new Set(tracks.filter((t) => titleMatchSimilarity(t.title, song.title) >= 0.95).map((t) => t.albumId));
+  const scored = albums
+    .map((album) => {
+      const name = Math.max(song.album ? sameName(album.title, song.album) : 0, sameName(album.title, song.title));
+      const isCollection = /greatest hits|best of|compilation/i.test(album.title);
+      return { album, fits: has.has(album.id) || name > 0, score: (has.has(album.id) ? 100 : 0) + name - (isCollection ? 20 : 0) };
+    })
+    .filter((x) => x.fits)
+    .sort((x, y) => y.score - x.score);
+  scored.slice(0, 3).forEach((x) => console.log(`[Lidarr Queue]   "${x.album.title}" (${has.has(x.album.id) ? 'has the song' : 'has the name'}, ${x.score})`));
+  return scored[0]?.album ?? null;
 }
