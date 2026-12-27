@@ -77,7 +77,8 @@ final class RootTabController: UITabBarController {
 
     #if DEBUG
     /// Development only: launch with -vizDemo to open the visualizer on a made-up beat
-    /// (and -aidj.vizLook dark|light|auto to pick its look), for simulator screenshots.
+    /// (-aidj.vizScene paint|tunnel|sleeves picks it, -aidj.vizLook dark|light|auto Paint's
+    /// look), for simulator screenshots.
     /// -waveDemo opens Now Playing with a made-up song, queue and beat; add -aidj.wave.on 1
     /// for the bass wave and -demoPanel upNext | wave to open one of its panels.
     override func viewDidAppear(_ animated: Bool) {
@@ -88,7 +89,7 @@ final class RootTabController: UITabBarController {
             return
         }
         guard args.contains("-vizDemo"), presentedViewController == nil else { return }
-        let host = UIHostingController(rootView: VisualizerScreen(model: nowModel, onClose: {}, demo: true))
+        let host = UIHostingController(rootView: VisualizerHost(model: .demo, onClose: {}, demo: true))
         host.modalPresentationStyle = .fullScreen
         present(host, animated: false)
     }
@@ -282,7 +283,7 @@ struct NowPlayingSheet: View {
             if p == .wave { panelView(p).tunerSheet() } else { panelView(p).halfSheet(p == .upNext) }
         }
         .fullScreenCover(isPresented: $showViz) {
-            VisualizerScreen(model: model) { showViz = false }
+            VisualizerHost(model: model) { showViz = false }
         }
     }
 
