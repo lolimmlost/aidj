@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Added
 
+- **iPhone sign-in without a code for 30 days:** with two-factor on, the page that asks for the code has "Don't ask again on this iPhone for 30 days", as on the web. After that your password is enough on this iPhone, also when you signed out in between. Each sign-in starts the 30 days again.
 - **iPhone visualizer scenes:** two pictures that play along, next to Paint. Pick one in the menu at the top of the visualizer.
   - **Tunnel** is a flight through glowing gates. Every kick takes you one further, every bass note drops a ball of light down the tunnel and bends it another way, the hats run through the gates, the snare tips them, and a voice is the light at the end.
   - **Sleeves** deals record sleeves over a table, with the song's cover on top of each run and its title in large letters that a voice pulls out of the paper. Light or dark, like Paint.

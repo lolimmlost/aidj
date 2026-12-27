@@ -315,7 +315,9 @@ public class NativeAudioPlugin: CAPPlugin {
     /// A page from before native counted the plays: it does that itself while it listens (see prepare).
     private var pageCounts = false
     /// Who is signed in: the app's own sign-in, kept the same as the web page's (settleSignIn).
-    private(set) lazy var signIn: AIDJSession? = serverOrigin.map { AIDJSession(server: $0, secrets: AIDJSession.Keychain(server: $0)) }
+    private(set) lazy var signIn: AIDJSession? = serverOrigin.map {
+        AIDJSession(server: $0, secrets: AIDJSession.Keychain(server: $0), trusted: AIDJSession.Keychain(server: $0, name: "aidj.trusted"))
+    }
     /// When the page was last loaded again because it wasn't signed in as the app is.
     private var signedPageInAt = Date.distantPast
     /// For requests to the server: no cookie but the one we set, and a redirect to another address

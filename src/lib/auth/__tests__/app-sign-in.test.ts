@@ -174,6 +174,32 @@ describe('the app signs in', () => {
     expect([again.status, ((await again.json()) as { code: string }).code, tokenOf(again)]).toEqual([401, 'INVALID_BACKUP_CODE', null]);
   });
 
+  it('without a code for 30 days on a phone it was told to trust', async () => {
+    const { authenticator } = await twoFactorOn(cookiesFrom(await pageSignIn()));
+    const from = (cookie: string) => ({ ...APP, referer: `${BASE}/`, cookie });
+    /** What the app keeps: only this cookie. */
+    const trustOf = (r: Response) => cookiesFrom(r).split('; ').find((c) => c.startsWith('__Secure-better-auth.trust_device=')) ?? '';
+    const passwordWith = (trust: string) => call('/sign-in/email', from(trust), { email: EMAIL, password: PASSWORD });
+
+    const code = await call('/two-factor/verify-totp', from(cookiesFrom(await appSignIn())), { code: await authenticator(), trustDevice: true });
+    const first = trustOf(code);
+    expect(first).not.toBe('');
+
+    later(29 * DAY);
+    const second = await passwordWith(first);
+    expect(await whoIs(tokenOf(second))).toEqual([userId, userId, userId]);
+    // each use gives a new one, good for 30 days from then, and ends the one before
+    const again = await passwordWith(first);
+    expect([await again.json(), tokenOf(again)]).toEqual([{ twoFactorRedirect: true, twoFactorMethods: ['totp', 'otp'] }, null]);
+    later(29 * DAY);
+    const third = await passwordWith(trustOf(second));
+    expect(tokenOf(third)).not.toBeNull();
+
+    later(31 * DAY);
+    const late = await passwordWith(trustOf(third));
+    expect([((await late.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect, tokenOf(late)]).toEqual([true, null]);
+  });
+
   it('not with a wrong password, and not with many tries', async () => {
     const answer = await appSignIn('wrong');
     expect([answer.status, ((await answer.json()) as { code: string }).code, tokenOf(answer)]).toEqual([401, 'INVALID_EMAIL_OR_PASSWORD', null]);

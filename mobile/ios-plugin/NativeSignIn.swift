@@ -90,6 +90,7 @@ struct NativeSignIn: View {
                 .font(.body.monospacedDigit())
                 .submitLabel(.go).focused($typing, equals: .code)
                 .onSubmit { model.enterCode() }
+            Toggle("Don't ask again on this iPhone for 30 days", isOn: $model.trust)
         } header: {
             switch method {
             case .authenticator: Text("The 6 digits your authenticator app shows for AIDJ").textCase(nil)
@@ -129,6 +130,8 @@ extension NativeSignIn {
         @Published var email: String
         @Published var password = ""
         @Published var code = ""
+        /// Don't ask for a code on this iPhone for 30 days.
+        @Published var trust = false
         @Published private(set) var page = Page.password
         @Published private(set) var busy = false
         @Published private(set) var problem: String?
@@ -154,7 +157,7 @@ extension NativeSignIn {
         func signIn() {
             guard canSignIn else { return }
             run { [self] in
-                switch try await client.signIn(email: email, password: password) {
+                switch try await session.signIn(email: email, password: password) {
                 case let .signedIn(s): await finish(s)
                 case let .needsCode(challenge):
                     guard let first = challenge.methods.first else { throw SignInClient.Failure.odd }
@@ -166,7 +169,7 @@ extension NativeSignIn {
 
         func enterCode() {
             guard case let .code(challenge, method) = page, let code = method.code(from: code) else { return }
-            run { [self] in await finish(try await client.enter(code, by: method, for: challenge)) }
+            run { [self] in await finish(try await client.enter(code, by: method, for: challenge, trust: trust)) }
         }
 
         func use(_ method: SignInClient.Method) {

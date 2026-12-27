@@ -47,6 +47,11 @@ load, when the app comes to the front, when the connection is back, and when the
 answers 401. So nothing of the app waits for the page: sign a request with
 `signIn.credential`, and give a stream or a download `signIn.cookie`.
 
+With two-factor on, "Don't ask again on this iPhone for 30 days" gives a `Trust`, Better Auth's
+trust_device cookie. It has a Keychain item of its own (`trusted`), with one for each person: it stays
+when you sign out, goes along with their next password, and the server gives a new one each time. The
+page gets it as its cookie, and one that was given there is taken over: signing in on either counts.
+
 What is kept for a person has to go when somebody else signs in: `signIn.join(name)`
 says when. In the plugin that is `forgetPerson`; add there whatever you start to keep.
 

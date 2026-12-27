@@ -4,7 +4,8 @@ import Foundation
 /// what comes back goes to AIDJSession.
 ///
 /// Email and password first. With two-factor on, that gives a `Challenge` instead of a session, good for
-/// ten minutes, and a code from the authenticator, an email or the backup codes finishes it.
+/// ten minutes, and a code from the authenticator, an email or the backup codes finishes it. With a
+/// `Trust` from an earlier time it isn't asked for.
 @available(iOS 15.0, macOS 12.0, *)
 public final class SignInClient: Sendable {
     /// Someone signed in, as the server just said. It prints without the token.
@@ -13,6 +14,7 @@ public final class SignInClient: Sendable {
         let token: String
         /// By the server's clock.
         let began: Date, ends: Date
+        var trust: Trust?
 
         public var description: String { "a session of \(account.id)" }
         public var customMirror: Mirror { Mirror(self, children: []) }
@@ -36,6 +38,19 @@ public final class SignInClient: Sendable {
         /// What this account can use, the one to ask for first at the front.
         public let methods: [Method]
         let cookie: String
+    }
+
+    /// "Don't ask again on this device for 30 days": with it the password alone is enough. The server has it
+    /// as a cookie, and gives a new one each time it was used. It prints without it.
+    public struct Trust: Codable, Equatable, Sendable, CustomStringConvertible, CustomReflectable {
+        /// Whose it is: it's no good for anybody else.
+        let email: String
+        let cookie: String
+        let ends: Date
+
+        func isGood(for email: String) -> Bool { ends > Date() && email.lowercased() == self.email.lowercased() }
+        public var description: String { "a trusted device" }
+        public var customMirror: Mirror { Mirror(self, children: []) }
     }
 
     public enum Step: Sendable { case signedIn(Session), needsCode(Challenge) }
@@ -78,9 +93,10 @@ public final class SignInClient: Sendable {
 
     // MARK: Signing in
 
-    public func signIn(email: String, password: String) async throws -> Step {
+    /// `trust`: what this person's last sign-in here gave, if anything.
+    public func signIn(email: String, password: String, trust: Trust? = nil) async throws -> Step {
         let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        let a = try await post("sign-in/email", ["email": email, "password": password])
+        let a = try await post("sign-in/email", ["email": email, "password": password], cookie: trust?.cookie)
         guard a.json["twoFactorRedirect"] as? Bool == true else { return .signedIn(try session(from: a)) }
         // The challenge is a cookie the page can't read. Nothing of the kind, nothing to go on with.
         guard let cookie = a.cookies.first(where: { $0.name.hasSuffix(".two_factor") && !$0.value.isEmpty }) else { throw Failure.odd }
@@ -91,12 +107,14 @@ public final class SignInClient: Sendable {
 
     /// Have a code emailed. It's good for three minutes; a new one replaces it.
     public func emailCode(for challenge: Challenge) async throws {
-        _ = try await post("two-factor/send-otp", [:], challenge)
+        _ = try await post("two-factor/send-otp", [:], cookie: challenge.cookie)
     }
 
-    /// `code`: from `Method.code(from:)`.
-    public func enter(_ code: String, by method: Method, for challenge: Challenge) async throws -> Session {
-        try session(from: try await post("two-factor/verify-\(method.rawValue)", ["code": code], challenge, by: method))
+    /// `code`: from `Method.code(from:)`. `trust`: don't ask for one on this device for 30 days.
+    public func enter(_ code: String, by method: Method, for challenge: Challenge, trust: Bool = false) async throws -> Session {
+        var body: [String: Any] = ["code": code]
+        if trust { body["trustDevice"] = true }
+        return try session(from: try await post("two-factor/verify-\(method.rawValue)", body, cookie: challenge.cookie, by: method))
     }
 
     // MARK: Signed in
@@ -137,23 +155,27 @@ public final class SignInClient: Sendable {
         guard let token = a.http.value(forHTTPHeaderField: "Set-Auth-Token") else { throw Failure.noToken }
         // It has just begun; settle() asks for the exact times.
         let now = a.http.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate.date(from:)) ?? Date()
-        return Session(account: account, token: token, began: now, ends: now.addingTimeInterval(24 * 3600))
+        var trust: Trust?
+        if let email = account.email, let c = a.cookies.first(where: { $0.name.hasSuffix(".trust_device") && !$0.value.isEmpty }), let ends = c.expiresDate {
+            trust = Trust(email: email, cookie: "\(c.name)=\(c.value)", ends: ends)
+        }
+        return Session(account: account, token: token, began: now, ends: now.addingTimeInterval(24 * 3600), trust: trust)
     }
 
-    private func post(_ path: String, _ body: [String: String], _ challenge: Challenge? = nil, token: String? = nil,
+    private func post(_ path: String, _ body: [String: Any], cookie: String? = nil, token: String? = nil,
                       by method: Method? = nil) async throws -> Answer {
-        try await ask(path, body: body, challenge: challenge, token: token, by: method)
+        try await ask(path, body: body, cookie: cookie, token: token, by: method)
     }
 
-    private func ask(_ path: String, body: [String: String]? = nil, challenge: Challenge? = nil, token: String? = nil,
+    private func ask(_ path: String, body: [String: Any]? = nil, cookie: String? = nil, token: String? = nil,
                      by method: Method? = nil) async throws -> Answer {
         var r = URLRequest(url: server.appendingPathComponent("api/auth/" + path))
         if let token { AIDJSession.Credential(account: "", token: token, server: server).sign(&r) }
         r.httpShouldHandleCookies = false
         r.setValue("ios", forHTTPHeaderField: "X-AIDJ-Client") // without it the answer has no token (app-session.ts)
         r.setValue(device, forHTTPHeaderField: "User-Agent")
-        if let challenge {
-            r.setValue(challenge.cookie, forHTTPHeaderField: "Cookie")
+        if let cookie {
+            r.setValue(cookie, forHTTPHeaderField: "Cookie")
             // With a cookie Better Auth wants to know what page a request is from. Not Origin: that makes it a browser's.
             r.setValue(server.absoluteString, forHTTPHeaderField: "Referer")
         }
