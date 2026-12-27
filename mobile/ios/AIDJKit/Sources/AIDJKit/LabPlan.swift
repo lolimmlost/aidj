@@ -27,6 +27,13 @@ public struct LabRecipe: Codable, Equatable, Sendable {
         (self.mode, self.kind, self.bass, self.bars, self.kill, self.depth) = (mode, kind, bass, bars, kill, depth)
         (self.cue, self.exit, self.entry, self.outAt) = (cue, exit, entry, outAt)
     }
+
+    /// These wishes, and where there are none, those.
+    func over(_ o: LabRecipe?) -> LabRecipe {
+        guard let o else { return self }
+        return LabRecipe(mode: mode ?? o.mode, kind: kind ?? o.kind, bass: bass ?? o.bass, bars: bars ?? o.bars, kill: kill ?? o.kill, depth: depth ?? o.depth,
+                         cue: cue ?? o.cue, exit: exit ?? o.exit, entry: entry ?? o.entry, outAt: outAt ?? o.outAt)
+    }
 }
 
 /// How far each of a song's three bands is open, 0...1.
@@ -139,7 +146,7 @@ extension LabPlan {
     }
 
     /// B's drop to land on; nil: from the top.
-    private static func target(_ B: LabAnalysis, _ entry: LabRecipe.Entry?) -> Int? {
+    static func target(_ B: LabAnalysis, _ entry: LabRecipe.Entry?) -> Int? {
         if entry == .intro { return nil }
         let drops = B.drops + (B.drop.map { [$0] } ?? [])
         if entry == .firstDrop, let first = drops.min() { return first }

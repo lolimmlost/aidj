@@ -19,10 +19,12 @@ final class LabTests: XCTestCase {
                 init(from decoder: Decoder) throws { var c = try decoder.unkeyedContainer(); (id, score) = (try c.decode(String.self), try c.decode(Double.self)) }
             }
             struct Picked: Decodable { let id: String, why: String }
-            let now: Int, setBpm: Double, window: LabPick.Window, played: [String], last: Last?, thumbs: [Thumb], ranked: [Ranked], jumps: [String], pick: Picked?
+            let now: Int, setBpm: Double, window: LabPick.Window, played: [String], last: Last?, thumbs: [Thumb], proven: [String]?, ranked: [Ranked], jumps: [String], pick: Picked?
         }
         struct Lock: Decodable { struct Found: Decodable { let shift, drift: Double, p90Ms: Double?, points: Int, verified: Bool }; let bpmA, bpmB, late, off, overlap: Double, lock: Found }
-        let songs: [Song], plans: [Plan], curves: [Curve], picks: [Pick], locks: [Lock]
+        struct Take: Decodable { let a, b: Int, take: LabKnown.Take, recipe: LabRecipe, o: LabPlan.Options, plan: LabPlan? }
+        struct Replays: Decodable { struct Stopped: Decodable { let from: Int, fromBar: Int? }; let set: LabSavedSet, sets: [LabSavedSet], stopped: Stopped? }
+        let songs: [Song], plans: [Plan], curves: [Curve], picks: [Pick], locks: [Lock], takes: [Take], replays: [Replays]
     }
 
     private static let all: Case = {
@@ -65,9 +67,29 @@ final class LabTests: XCTestCase {
             XCTAssertEqual(ranked.map(\.song.id), c.ranked.map(\.id), "case \(i)")
             for (mine, web) in zip(ranked, c.ranked) { XCTAssertEqual(mine.score, web.score, accuracy: 1e-9, "case \(i)") }
             XCTAssertEqual(LabPick.rankJumps(after: now, pool, setBpm: c.setBpm, played: played, last: last).map(\.song.id), c.jumps, "case \(i)")
-            let pick = LabPick.auto(after: now, pool, setBpm: c.setBpm, played: played, window: c.window, last: last, thumbs: thumbs)
+            let pick = LabPick.auto(after: now, pool, setBpm: c.setBpm, played: played, window: c.window, last: last, thumbs: thumbs, proven: c.proven ?? [])
             XCTAssertEqual(pick?.song.id, c.pick?.id, "case \(i)")
             XCTAssertEqual(pick?.why.rawValue, c.pick?.why, "case \(i)")
+        }
+    }
+
+    func testAMixYouChoseIsAskedForAsOnTheWeb() {
+        XCTAssertGreaterThan(all.takes.count, 100)
+        for (i, c) in all.takes.enumerated() {
+            let A = all.songs[c.a].analysis, B = all.songs[c.b].analysis.fitted(to: c.o.setBpm), recipe = c.take.recipe(into: B)
+            XCTAssertEqual(recipe, c.recipe, "case \(i)")
+            var o = c.o
+            o.recipe = recipe
+            XCTAssertEqual(LabPlan.make(A, B, o), c.plan, "case \(i)")
+        }
+    }
+
+    func testAReplayStoppedWhereTheWebSaysItDid() {
+        XCTAssertGreaterThan(all.replays.filter { $0.stopped != nil }.count, 10)
+        for (i, c) in all.replays.enumerated() {
+            let mine = c.set.stopped(in: c.sets)
+            XCTAssertEqual(mine?.at, c.stopped?.from, "case \(i)")
+            XCTAssertEqual(mine?.fromBar, c.stopped?.fromBar, "case \(i)")
         }
     }
 

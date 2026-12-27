@@ -4,13 +4,13 @@ import XCTest
 /// Whole sets with made-up songs, as quickly as this Mac can: what the speaker would get is listened to.
 @MainActor
 final class LabSetTests: XCTestCase {
-    private static let rate = 16000.0
-    private var heard: [Float] = []
+    static let rate = 16000.0
+    var heard: [Float] = []
     private var broken = Set<String>()
 
     /// Eight bars without a drop, then a drop of 24, a break of 8 and another drop. `late`: how far its beat is from where
     /// its analysis says.
-    private func track(_ id: String, _ bpm: Double, by artist: String? = nil, late: Double = 0) -> LabSet.Track {
+    func track(_ id: String, _ bpm: Double, by artist: String? = nil, late: Double = 0) -> LabSet.Track {
         let bar = 240 / bpm, bars = 72, rate = 11025.0, x = LabTests.beats(Double(bars) * bar + 1, rate, bpm: bpm, at: 0.25 + late)
         let levels = (0..<bars).map { b -> Double in (8..<32).contains(b) || (40..<64).contains(b) ? -10 : -28 }
         let a = LabAnalysis(duration: Double(bars) * bar, bpm: bpm, bar0: 0.25, barLen: bar, nBars: bars, gridConf: 0.8, el: levels, kw: levels.map { $0 + 2 },
@@ -19,7 +19,7 @@ final class LabSetTests: XCTestCase {
         return LabSet.Track(AIDJSong(id: id, title: id, artist: artist ?? id, duration: a.duration), LabSound(sampleRate: rate, left: s, right: s), a)
     }
 
-    private func set(_ tracks: [LabSet.Track]) -> LabSet {
+    func set(_ tracks: [LabSet.Track]) -> LabSet {
         let set = LabSet(mixer: LabMixer(sampleRate: Self.rate)) { [weak self] song in
             guard self?.broken.contains(song.id) != true, let t = tracks.first(where: { $0.song.id == song.id }) else { throw URLError(.notConnectedToInternet) }
             return t
@@ -30,12 +30,12 @@ final class LabSetTests: XCTestCase {
     }
 
     /// Lets it do its work beside the clock.
-    private func until(_ what: String, _ isSo: () -> Bool) async {
+    @nonobjc func until(_ what: String, _ isSo: () -> Bool) async {
         for _ in 0..<2000 { if isSo() { return }; try? await Task.sleep(nanoseconds: 5_000_000) }
         XCTFail("never: \(what)")
     }
 
-    private func play(_ set: LabSet, seconds: Double) {
+    func play(_ set: LabSet, seconds: Double) {
         var left = Int(seconds * Self.rate), l = [Float](repeating: 0, count: 800), r = l
         while left > 0 {
             l.withUnsafeMutableBufferPointer { l in r.withUnsafeMutableBufferPointer { r in set.mixer.render(l.baseAddress!, r.baseAddress!, 800) } }

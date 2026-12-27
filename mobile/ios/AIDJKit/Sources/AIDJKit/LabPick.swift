@@ -130,14 +130,17 @@ public enum LabPick {
         return (scored.filter { $0.net > 0 }.sorted { $0.net > $1.net }.map(\.c), scored.filter { $0.net <= 0 }.map(\.c))
     }
 
-    public enum Why: String, Codable, Sendable { case liked = "liked transition", window = "tempo window", stretch, jump = "tempo jump" }
+    public enum Why: String, Codable, Sendable { case proven = "proven transition", liked = "liked transition", window = "tempo window", stretch, jump = "tempo jump" }
 
-    /// The next song by itself: one you liked after this one; the best in the tempo window; anything that can be stretched;
-    /// and rather a tempo jump than silence. Never one you didn't like after this song.
+    /// The next song by itself: a transition you called proven, in the order given; one you liked after this one; the best in
+    /// the tempo window; anything that can be stretched; and rather a tempo jump than silence. Never one you didn't like
+    /// after this song.
     public static func auto(after now: Song, _ pool: [Song], setBpm: Double, played: Set<String>, mode: LabRecipe.Mode = .dropchain, window: Window = Window(),
-                            last: LastJump? = nil, thumbs: [LabThumb] = []) -> (song: AIDJSong, why: Why)? {
+                            last: LastJump? = nil, thumbs: [LabThumb] = [], proven: [String] = []) -> (song: AIDJSong, why: Why)? {
         func first(_ why: Why, _ list: [Candidate]) -> (song: AIDJSong, why: Why)? { list.first { $0.thumb != false }.map { ($0.song, why) } }
         let all = split(rank(after: now, pool, setBpm: setBpm, played: played, mode: mode), after: now.song, thumbs)
+        let near = all.liked + all.rest
+        if let p = first(.proven, proven.compactMap { id in near.first { $0.song.id == id } }) { return p }
         if let p = first(.liked, all.liked) { return p }
         if let p = first(.window, split(rank(after: now, pool, setBpm: setBpm, played: played, mode: mode, window: window), after: now.song, thumbs).rest) { return p }
         if let p = first(.stretch, all.rest) { return p }

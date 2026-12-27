@@ -4,9 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { fitOctave, type TrackAnalysis } from '../analysis';
 import { MAX_STRETCH, rankCandidates, rankJumps, type LabSong } from '../crate';
+import { takeRecipe } from '../known-takes';
 import { measureLock } from '../lock';
 import { autoPick } from '../pick';
 import { incomingGains, outgoingGains, planJump, planTransition, sampleCurve, type PlanOptions, type Recipe } from '../plan';
+import { continuation, type SavedSet } from '../sets';
 import type { LabVote } from '../votes';
 import { track } from './fixtures';
 
@@ -131,6 +133,7 @@ function make() {
     });
   const pool = all.map(({ song, analysis }) => ({ song, analysis }));
   const liked = new Set(all.filter((s) => s.liked).map((s) => s.song.id));
+  const p = dice(23);
   const picks = Array.from({ length: 60 }, () => {
     const now = d.between(0, all.length - 1);
     const setBpm = r1(all[now].analysis.bpm * (0.97 + d.roll() * 0.06));
@@ -143,7 +146,8 @@ function make() {
     const thumbs = Array.from({ length: d.between(0, 5) }, () => ({ a: ref(d.roll() < 0.7 ? now : d.between(0, 25)), b: ref(d.between(0, 25)), thumb: d.one(['up', 'down'] as const) }));
     const votes = thumbs.map((t, i) => ({ ...t, kind: 'flag', id: `v${i}`, at: '2026-01-01' }) as unknown as LabVote);
     const o = { setBpm, played: new Set(played), mode: 'dropchain' as const, liked };
-    const pick = autoPick({ ...pool[now] }, pool, { ...o, window, last }, votes);
+    const proven = p.roll() < 0.5 ? Array.from({ length: p.between(1, 4) }, () => p.one(all).song.id) : undefined;
+    const pick = autoPick({ ...pool[now] }, pool, { ...o, window, last, proven }, votes);
     return {
       now,
       setBpm,
@@ -151,6 +155,7 @@ function make() {
       played,
       last,
       thumbs,
+      proven,
       ranked: rankCandidates(pool[now], pool, { ...o, window }).map((c) => [c.song.id, c.score]),
       jumps: rankJumps(pool[now], pool, { ...o, last }).map((c) => c.song.id),
       pick: pick && { id: pick.song.id, why: pick.why },
@@ -169,7 +174,42 @@ function make() {
     const input = { a: beats(20, sr, c.bpmA, 0.5), aSr: sr, b: beats(20, sr, c.bpmB, 0.5 + c.late), bSr: sr, aStart: 0.5 + (60 / c.bpmA) * 4, bStart: 0.5 + (60 / c.bpmB) * 4, rateA, rateB, overlap: c.overlap };
     return { ...c, lock: measureLock(input) };
   });
-  return { songs: all, plans, curves, picks, locks };
+  // a mix you chose for two songs, asked for again
+  const takes = plans
+    .filter((c) => c.plan && !c.plan.jump)
+    .slice(0, 120)
+    .map(({ a, b, o, plan }) => {
+      const take = { kind: plan!.kind, bars: plan!.N, entryA: p.roll() < 0.1 ? null : plan!.entryA, cueB: p.roll() < 0.1 ? null : plan!.cueB };
+      const B = fitOctave(all[b].analysis, o.setBpm);
+      const asked = takeRecipe(take, B);
+      const from = p.roll() < 0.8 ? 0 : o.fromBar;
+      return { a, b, take, recipe: asked, o: { mode: o.mode, fromBar: from, floorBar: o.floorBar, setBpm: o.setBpm, hard: o.hard }, plan: planTransition(all[a].analysis, B, { ...o, fromBar: from, recipe: asked }) };
+    });
+  return { songs: all, plans, curves, picks, locks, takes, replays: replays() };
+}
+
+/** Sets that play others again, whole or not, and where that leaves each of them. */
+function replays() {
+  const d = dice(31);
+  const day = (n: number) => new Date(Date.UTC(2026, 10, n, 20)).toISOString();
+  return Array.from({ length: 40 }, () => {
+    const track = (id: string, i: number) => ({ id, title: id, artist: 'Ana', at: i * 200, ...(i ? { kind: 'swap', bars: 16, cues: d.roll() < 0.8 ? { entryA: 64, cueB: d.between(0, 12) * 4 } : undefined } : {}) });
+    const set = (id: string, n: number, ids: string[], replayOf?: string) => ({ id, startedAt: day(n), updatedAt: day(n), setBpm: 126, mode: 'dropchain', tracks: ids.map(track), ...(replayOf ? { replayOf } : {}) }) as unknown as SavedSet;
+    const ids = Array.from({ length: d.between(2, 8) }, (_, i) => `s${i}`);
+    const old = set('old', 10, ids);
+    const others = Array.from({ length: d.between(0, 4) }, (_, i) => {
+      const from = d.roll() < 0.5 ? 0 : d.between(0, ids.length - 1);
+      const some = ids.slice(from, d.between(from + 1, ids.length));
+      // some leave out a song, or go on with others
+      if (some.length > 2 && d.roll() < 0.3) some.splice(1, 1);
+      if (d.roll() < 0.3) some.push('else');
+      return set(`r${i}`, d.between(5, 25), some, d.one(['old', 'old', undefined, 'another']));
+    });
+    // the same moment twice would leave the order open
+    const sets = others.filter((r, i) => !others.slice(0, i).some((q) => q.startedAt === r.startedAt));
+    const stopped = continuation(old, [old, ...sets]);
+    return { set: old, sets: [old, ...sets], stopped: stopped && { from: stopped.from, fromBar: stopped.fromBar } };
+  });
 }
 
 describe("the iPhone app's Lab", () => {
