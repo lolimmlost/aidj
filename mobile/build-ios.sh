@@ -30,8 +30,14 @@ echo "build: $BUILD_DIR ($(git branch --show-current 2>/dev/null || echo '?'))"
 echo "swift: $NATIVE_DIR ($(git -C "$NATIVE_DIR" rev-parse --short HEAD 2>/dev/null || echo '?'))"
 echo "server: $CAP_SERVER_URL"
 
-step "npm ci (scripts skipped: only the Capacitor CLI is needed here)"
-npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
+# Installed for this very lock file already: nothing to do. It has taken up to 12 minutes.
+if cmp -s package-lock.json node_modules/.installed-lock.json; then
+  step "npm ci: nothing new, skipped"
+else
+  step "npm ci (scripts skipped: only the Capacitor CLI is needed here)"
+  npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
+  cp package-lock.json node_modules/.installed-lock.json
+fi
 
 step "cap add ios (fresh project every build)"
 rm -rf ios
