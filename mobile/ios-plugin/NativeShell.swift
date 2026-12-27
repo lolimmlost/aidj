@@ -79,12 +79,12 @@ final class RootTabController: UITabBarController {
     /// Development only: launch with -vizDemo to open the visualizer on a made-up beat
     /// (-aidj.vizScene paint|tunnel|sleeves picks it, -aidj.vizLook dark|light|auto Paint's
     /// look), for simulator screenshots.
-    /// -waveDemo opens Now Playing with a made-up song, queue and beat; add -aidj.wave.on 1
-    /// for the bass wave and -demoPanel upNext | wave to open one of its panels.
+    /// -nowDemo opens Now Playing with a made-up song and queue; add -demoPanel upNext | info
+    /// to open one of its panels.
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         let args = ProcessInfo.processInfo.arguments
-        if args.contains("-waveDemo"), presentedViewController == nil {
+        if args.contains("-nowDemo"), presentedViewController == nil {
             present(UIHostingController(rootView: NowPlayingSheet(model: .demo, demo: true)), animated: false)
             return
         }
@@ -182,7 +182,7 @@ extension RootTabController: UITabBarControllerDelegate {
 #if DEBUG
 @available(iOS 15.0, *)
 extension NowModel {
-    /// A made-up song and queue for simulator screenshots (-waveDemo).
+    /// A made-up song and queue for simulator screenshots (-nowDemo).
     static let demo: NowModel = {
         let m = NowModel(player: nil)
         m.now.id = "demo"
@@ -223,15 +223,13 @@ final class NowPlayingHost: UIHostingController<NowPlayingSheet> {
 @available(iOS 15.0, *)
 struct NowPlayingSheet: View {
     @ObservedObject var model: NowModel
-    /// Development only: the bass wave on a made-up beat.
+    /// Development only: see -nowDemo.
     var demo = false
     @State private var scrubbing: Double?
     /// What opens over Now Playing: the queue, full lyrics or the song's details.
     @State private var panel: Panel?
-    enum Panel: String, Identifiable { case upNext, lyrics, info, wave; var id: String { rawValue } }
+    enum Panel: String, Identifiable { case upNext, lyrics, info; var id: String { rawValue } }
     @State private var showViz = false
-    /// The cover as a spinning record with the bass wave around it (⋯ menu).
-    @AppStorage(WaveSettings.onKey) private var waveOn = false
 
     var body: some View {
         GeometryReader { geo in
@@ -273,15 +271,13 @@ struct NowPlayingSheet: View {
         }
         .overlay(alignment: .top) { if panel == nil { FlashBubble(model: model) } }
         #if DEBUG
-        .onAppear { // -demoPanel upNext | wave | info, -demoFlash "text"
+        .onAppear { // -demoPanel upNext | info, -demoFlash "text"
             guard demo else { return }
             panel = UserDefaults.standard.string(forKey: "demoPanel").flatMap(Panel.init(rawValue:))
             if let text = UserDefaults.standard.string(forKey: "demoFlash") { model.flash(text, seconds: 60) }
         }
         #endif
-        .sheet(item: $panel) { p in
-            if p == .wave { panelView(p).tunerSheet() } else { panelView(p).halfSheet(p == .upNext) }
-        }
+        .sheet(item: $panel) { p in panelView(p).halfSheet(p == .upNext) }
         .fullScreenCover(isPresented: $showViz) {
             VisualizerHost(model: model) { showViz = false }
         }
@@ -290,44 +286,28 @@ struct NowPlayingSheet: View {
     /// Tap for the full-screen visualizer, touch and hold to like, swipe sideways to skip.
     /// Not a double tap to like: every single tap would have to wait for a second one.
     private func coverWithTouches(_ size: CGFloat) -> some View {
-        coverArt(size)
-            .overlay(CoverTouches(tap: { openVisualizer() }, hold: { likeSong() }, swipe: { skip(next: $0) }))
+        NowArt(url: model.now.art, image: model.now.image, size: size)
+            .overlay(CoverTouches(tap: { showViz = true }, hold: { likeSong() }, swipe: { skip(next: $0) }))
             // One button for VoiceOver, with the other touches as its actions.
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("Open visualizer")
-            .accessibilityAction { openVisualizer() }
+            .accessibilityAction { showViz = true }
             .accessibilityAction(named: Text(model.now.liked == true ? "Unlike" : "Like")) { likeSong() }
             .accessibilityAction(named: Text("Next")) { skip(next: true) }
             .accessibilityAction(named: Text("Back")) { skip(next: false) }
     }
 
-    // None of them while a panel is open: the tuning sheet leaves the cover in reach.
-
-    private func openVisualizer() {
-        if panel == nil { showViz = true }
-    }
-
     private func likeSong() {
-        guard panel == nil, model.now.id != nil else { return }
+        guard model.now.id != nil else { return }
         model.toggleLike()
         model.flash(model.now.liked == true ? "Liked" : "Unliked")
     }
 
     /// As the Next and Back buttons.
     private func skip(next: Bool) {
-        guard panel == nil else { return }
         if next { model.player?.offlineNext() } else { model.player?.offlinePrevious() }
         model.tick() // the new song at once: waiting for it invites a second swipe
-    }
-
-    @ViewBuilder private func coverArt(_ size: CGFloat) -> some View {
-        if waveOn {
-            WaveRecord(art: model.now.art, image: model.now.image, playing: model.playing,
-                       bpm: model.details?.id == model.now.id ? model.details?.bpm : nil, size: size, demo: demo)
-        } else {
-            NowArt(url: model.now.art, image: model.now.image, size: size)
-        }
     }
 
     private var controls: some View {
@@ -434,7 +414,6 @@ struct NowPlayingSheet: View {
             case .upNext: upNext
             case .lyrics: LyricsPane(model: model)
             case .info: info
-            case .wave: WaveTuner()
             }
         }
         .overlay(alignment: .bottom) { FlashBubble(model: model).padding(.bottom, 12) }
@@ -445,7 +424,6 @@ struct NowPlayingSheet: View {
         case .upNext: return "Up next"
         case .lyrics: return model.now.title
         case .info: return "Song info"
-        case .wave: return "Tune the bass wave"
         }
     }
 
@@ -474,10 +452,6 @@ struct NowPlayingSheet: View {
                 Button { panel = .info } label: { Label("Song info", systemImage: "info.circle") }
                 Button { panel = .lyrics } label: { Label("Lyrics", systemImage: "quote.bubble") }
                 Button { showViz = true } label: { Label("Visualizer", systemImage: "waveform") }
-                Toggle(isOn: $waveOn) { Label("Bass wave", systemImage: "record.circle") }
-                if waveOn {
-                    Button { panel = .wave } label: { Label("Tune the bass wave…", systemImage: "slider.horizontal.3") }
-                }
                 if model.player?.isStored(song.id) != true { // as a song's long-press menu
                     Button { model.download([song]) } label: { Label("Download", systemImage: "arrow.down.circle") }
                 }
@@ -846,19 +820,6 @@ struct RoutePicker: UIViewRepresentable {
 
 extension View {
     /// Up next opens as a half sheet that pulls up to full (iOS 16+; a full sheet before).
-    /// A short sheet that leaves the record above it in view and in use.
-    @ViewBuilder func tunerSheet() -> some View {
-        if #available(iOS 16.4, *) {
-            presentationDetents([.height(300)]).presentationDragIndicator(.visible)
-                .presentationBackgroundInteraction(.enabled)
-                .presentationBackground(Color(UIColor.secondarySystemBackground)) // its numbers must read clearly
-        } else if #available(iOS 16.0, *) {
-            presentationDetents([.height(300)]).presentationDragIndicator(.visible)
-        } else {
-            self
-        }
-    }
-
     @ViewBuilder func halfSheet(_ half: Bool) -> some View {
         if #available(iOS 16.0, *), half {
             presentationDetents([.medium, .large]).presentationDragIndicator(.visible)

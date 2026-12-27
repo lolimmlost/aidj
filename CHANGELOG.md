@@ -47,6 +47,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 - **CSV import label:** the import screen and the saved playlist now name the same source. A generic CSV such as `Title,Artist,Album,Year,Label,Length` showed "Chosic" on the confirmation screen but was saved as "Spotify"; the dialog now uses the server's header check and source detector, which live in one shared file (#212).
 - **Download jobs stuck at processing:** download jobs now record when they finish or fail, and on startup any download or import job still marked processing after 6 hours is marked failed with "interrupted (server restart)" (#423).
 
+### Removed
+
+- **iPhone bass wave:** the spinning record with a wave around it, a switch in Now Playing's ⋯ menu. The visualizers show the bass better: they are one tap on the cover away.
+
 ### Internal
 
 - **iOS native bridge contract test:** a test now checks that the NativeAudio methods and events agree across the TypeScript bridge, the ObjC registration (`NativeAudioPlugin.m`) and the Swift plugin, so a method left out of the `.m` file fails CI instead of failing only on the phone.
