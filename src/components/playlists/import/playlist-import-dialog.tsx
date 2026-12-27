@@ -15,7 +15,7 @@ import { FileUploadStep } from './steps/file-upload-step';
 import { ValidationStep } from './steps/validation-step';
 import { MatchingStep } from './steps/matching-step';
 import { ConfirmationStep } from './steps/confirmation-step';
-import { SongMatchReviewer } from './song-match-reviewer';
+import { SongMatchReviewer, type ReviewState } from './song-match-reviewer';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import type { SpotifyPlaylistSummary } from '@/lib/services/spotify';
 import {
@@ -211,9 +211,8 @@ export function PlaylistImportDialog({
   const [importJobId, setImportJobId] = useState<string | null>(null);
   const [isValidating, setIsValidating] = useState(false);
   const [showReviewer, setShowReviewer] = useState(false);
-  const [reviewStats, setReviewStats] = useState<{ reviewed: number; skipped: number } | null>(null);
-  // Songs the user skipped in the reviewer; offered for download on the confirmation step.
-  const [reviewSkippedSongs, setReviewSkippedSongs] = useState<Array<{ title: string; artist: string; album?: string }>>([]);
+  // Null until something of the review is saved. `added` counts all its saves.
+  const [review, setReview] = useState<ReviewState | null>(null);
   const [importMode, setImportMode] = useState<'file' | 'url' | 'spotify_oauth'>('file');
   const [sourceUrl, setSourceUrl] = useState('');
   const [spotifyPlaylistId, setSpotifyPlaylistId] = useState<string | null>(null);
@@ -574,8 +573,7 @@ export function PlaylistImportDialog({
     setImportJobId(null);
     setIsValidating(false);
     setShowReviewer(false);
-    setReviewStats(null);
-    setReviewSkippedSongs([]);
+    setReview(null);
     setImportMode('file');
     setSourceUrl('');
     setSpotifyPlaylistId(null);
@@ -599,6 +597,11 @@ export function PlaylistImportDialog({
     }
     handleClose();
   };
+
+  // The songs the import wasn't sure about and you haven't looked at yet.
+  const toReview = review
+    ? review.open
+    : (importResult?.matchResults ?? []).filter((r) => r.status === 'pending_review').map((r) => r.originalSong);
 
   const steps: Record<ImportStep, { title: string; description: string }> = {
     upload: {
@@ -697,11 +700,8 @@ export function PlaylistImportDialog({
               isMatching={importMutation.isPending || isProcessingInBackground || !importResult}
               importJobData={importJobData?.data}
               importResult={importResult}
-              onReviewClick={
-                importResult?.matchReport?.summary?.pendingReview && importResult.matchReport.summary.pendingReview > 0
-                  ? () => setShowReviewer(true)
-                  : undefined
-              }
+              review={review}
+              onReviewClick={toReview.length > 0 ? () => setShowReviewer(true) : undefined}
             />
           )}
 
@@ -709,19 +709,10 @@ export function PlaylistImportDialog({
             <ConfirmationStep
               importResult={importResult}
               playlistName={playlistName}
-              reviewStats={reviewStats || undefined}
-              extraDownloadSongs={
-                reviewStats
-                  ? reviewSkippedSongs
-                  : (importResult.matchResults || [])
-                      .filter((r) => r.status === 'pending_review')
-                      .map((r) => ({ title: r.originalSong.title, artist: r.originalSong.artist, album: r.originalSong.album }))
-              }
-              onReviewClick={
-                importResult?.matchReport?.summary?.pendingReview && importResult.matchReport.summary.pendingReview > 0 && !reviewStats
-                  ? () => setShowReviewer(true)
-                  : undefined
-              }
+              addedInReview={review?.added ?? 0}
+              notInLibrary={review?.none}
+              toReview={toReview}
+              onReviewClick={toReview.length > 0 ? () => setShowReviewer(true) : undefined}
             />
           )}
         </div>
@@ -778,12 +769,10 @@ export function PlaylistImportDialog({
           onOpenChange={setShowReviewer}
           importJobId={importJobId}
           matchResults={importJobData.data.importJob.matchResults}
-          onComplete={(stats, skippedSongs) => {
-            setShowReviewer(false);
-            setReviewStats(stats);
-            setReviewSkippedSongs(skippedSongs);
-            // Move to confirmation step after review
-            setCurrentStep('confirmation');
+          onSaved={(state) => {
+            setReview((before) => ({ ...state, added: (before?.added ?? 0) + state.added }));
+            // Songs still open: stay, so the review is one tap away.
+            if (!state.open.length) setCurrentStep('confirmation');
           }}
         />
       )}

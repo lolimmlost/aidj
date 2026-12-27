@@ -40,28 +40,26 @@ interface ImportResult {
   unmatchedSongs?: UnmatchedSong[];
 }
 
-interface ReviewStats {
-  reviewed: number;
-  skipped: number;
-}
-
 interface ConfirmationStepProps {
   importResult: ImportResult;
   playlistName: string;
   onReviewClick?: () => void;
-  reviewStats?: ReviewStats;
-  /** Songs not auto-matched but worth downloading: unreviewed or skipped review songs. */
-  extraDownloadSongs?: UnmatchedSong[];
+  /** Songs your review put into the playlist, and those you said aren't in your library. */
+  addedInReview?: number;
+  notInLibrary?: UnmatchedSong[];
+  /** Close matches nobody has looked at yet: they may well be in your library. */
+  toReview?: UnmatchedSong[];
 }
 
-export function ConfirmationStep({ importResult, playlistName, onReviewClick, reviewStats, extraDownloadSongs = [] }: ConfirmationStepProps) {
+export function ConfirmationStep({ importResult, playlistName, onReviewClick, addedInReview = 0, notInLibrary = [], toReview = [] }: ConfirmationStepProps) {
   const { matchReport, createdPlaylistId } = importResult;
   const hasWarnings = matchReport.summary.noMatch > 0 || importResult.parseWarnings.length > 0;
-  // Everything that isn't in the playlist and could be downloaded: no-match + review leftovers.
-  const unmatchedSongs: UnmatchedSong[] = [...(importResult.unmatchedSongs || []), ...extraDownloadSongs];
-  const missingCount = unmatchedSongs.length;
+  // Everything that isn't in the playlist and could be downloaded. Those still to review come last, and only if you
+  // tick them: a download would often be a second copy.
+  const missingCount = (importResult.unmatchedSongs?.length ?? 0) + notInLibrary.length;
+  const unmatchedSongs: UnmatchedSong[] = [...(importResult.unmatchedSongs || []), ...notInLibrary, ...toReview];
   const hasUnmatchedSongs = missingCount > 0;
-  const matchedTotal = matchReport.summary.matched + (reviewStats?.reviewed || 0);
+  const matchedTotal = matchReport.summary.matched + addedInReview;
   const mostlyMissing = matchReport.summary.total > 0 && matchedTotal < matchReport.summary.total / 2;
 
   const [downloadDialogOpen, setDownloadDialogOpen] = useState(false);
@@ -76,8 +74,7 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
   const [downloadService, setDownloadService] = useState<'lidarr' | 'youtube'>('lidarr');
 
   const handleOpenDownloadDialog = () => {
-    // Select all songs by default
-    setSelectedSongs(new Set(unmatchedSongs.map((_, i) => i)));
+    setSelectedSongs(new Set(unmatchedSongs.slice(0, missingCount).keys()));
     setDownloadDialogOpen(true);
   };
 
@@ -205,15 +202,10 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
     }
   };
 
-  const matchedShown = matchReport.summary.matched + (reviewStats?.reviewed || 0);
   const stats: { label: string; value: number; tone?: string }[] = [
     { label: 'Total', value: matchReport.summary.total },
-    { label: 'Matched', value: matchedShown, tone: 'text-success' },
-    ...(matchReport.summary.pendingReview > 0 && !reviewStats
-      ? [{ label: 'To review', value: matchReport.summary.pendingReview, tone: 'text-warning' }]
-      : []),
-    ...(reviewStats && reviewStats.reviewed > 0 ? [{ label: 'Reviewed', value: reviewStats.reviewed, tone: 'text-info' }] : []),
-    ...(reviewStats && reviewStats.skipped > 0 ? [{ label: 'Skipped', value: reviewStats.skipped }] : []),
+    { label: 'Matched', value: matchedTotal, tone: 'text-success' },
+    ...(toReview.length ? [{ label: 'To review', value: toReview.length, tone: 'text-warning' }] : []),
     ...(hasUnmatchedSongs
       ? [hasQueuedDownloads
           ? { label: 'Sent', value: queuedCount, tone: 'text-success' }
@@ -237,13 +229,17 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
             {mostlyMissing
               ? `Only ${matchedTotal} of ${matchReport.summary.total} songs are in your library`
               : hasUnmatchedSongs
-                ? `${matchedShown} of ${matchReport.summary.total} songs added`
-                : 'Every song is in'}
+                ? `${matchedTotal} of ${matchReport.summary.total} songs added`
+                : toReview.length
+                  ? `${toReview.length} song${toReview.length !== 1 ? 's' : ''} to review`
+                  : 'Every song is in'}
           </h3>
           <p className="mt-0.5 text-[13px] text-muted-foreground">
             {hasUnmatchedSongs
               ? `${missingCount} song${missingCount !== 1 ? 's' : ''} aren't in your library yet. Download them below, rescan, then import again to add them.`
-              : 'Your playlist is ready to play.'}
+              : toReview.length
+                ? 'They look like songs in your library. Say which ones they are, and they go into the playlist.'
+                : 'Your playlist is ready to play.'}
           </p>
         </div>
       </div>
@@ -256,7 +252,7 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
         <div className="min-w-0 flex-1">
           <p className="truncate text-[15px] font-semibold">{playlistName}</p>
           <p className="text-[13px] text-muted-foreground">
-            {matchReport.summary.matched} songs added{createdPlaylistId ? ' · new playlist in Library' : ''}
+            {matchedTotal} songs added{createdPlaylistId ? ' · new playlist in Library' : ''}
           </p>
         </div>
       </div>
@@ -271,10 +267,10 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
         ))}
       </dl>
 
-      {matchReport.summary.pendingReview > 0 && !reviewStats && onReviewClick && (
+      {toReview.length > 0 && onReviewClick && (
         <Button variant="outline" className="w-full gap-2" onClick={onReviewClick}>
           <Eye className="h-4 w-4" aria-hidden />
-          Review {matchReport.summary.pendingReview} close match{matchReport.summary.pendingReview !== 1 ? 'es' : ''}
+          Review {toReview.length} close match{toReview.length !== 1 ? 'es' : ''}
         </Button>
       )}
 
@@ -400,7 +396,9 @@ export function ConfirmationStep({ importResult, playlistName, onReviewClick, re
                     />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[15px] font-medium">{song.title}</span>
-                      <span className="block truncate text-[13px] text-muted-foreground">{song.artist}</span>
+                      <span className="block truncate text-[13px] text-muted-foreground">
+                        {song.artist}{index >= missingCount ? ' · not reviewed yet' : ''}
+                      </span>
                     </span>
                   </label>
                 ))}
