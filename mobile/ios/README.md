@@ -57,6 +57,58 @@ back when it can. A screen that loads something from the server adds `.whenServe
 what it couldn't load, and doesn't look by itself. A request sent with the plugin's `apiGet`,
 `apiPost` or `libraryGet` that gets no answer makes it look.
 
+## Visualizers
+
+`VisualizerHost` (`NativeVizScreen.swift`) shows Paint, which has a screen of its own, or a scene.
+A scene is a class that draws itself into a SwiftUI `Canvas`: `VizScene` in `NativeVizScene.swift`.
+Each sound moves exactly one thing and the rest stays still. To add one, write the class and
+give it a case in `VizPick`. With `hasLooks` it can be light as well, by the same setting as Paint.
+
+- **What it hears** is `Heard`, from `SceneEar` in AIDJKit: hits and loudness of kick, bass, snare,
+  hats and voice, the beat, and how quiet it is. `KickDetector` and `BandTracker` are the web's
+  detectors (`src/components/visualizer`) in Swift and have to find the same hits: change both,
+  `mobile/ios/fixtures/drum-hits.json` checks it. `BeatJudge` corrects their tempo, which slips on a
+  kick off the beat; without proof there is no tempo at all, so a scene must do without one.
+- **Where the sound comes from** is `SceneListener`. A stored song is listened through ahead of the
+  player (`SongMap`, about a second of work a song, nothing is saved), and a scene asks for the
+  moment that is heard: every hit is known by then, with the time it began, and so are the beat and
+  how long a break lasts. That works over AirPlay as well. For a song that isn't on the phone yet
+  there is the player's tap: it comes in blocks of 93 ms, some songs without saying which part.
+- **The count** of a stored song comes from `SongGrid` where it can. Dance music and hip hop have one
+  tempo from the first beat to the last: once enough is known (24 kicks, half a minute), all beats go
+  on one straight line, through breaks and fills. The first beat of a bar is where songs change (the
+  kick is back, something new plays): a multiple of 4, 8, 16 or 32 is the beginning of a bar or a
+  part. Songs played by hand have no such line and keep `SceneEar`'s count. The log says which it was
+  ("straight at 126.00").
+- **In time:** a picture shows what is heard `SceneSound.lead` later, as long as it takes to the
+  screen. What a kick moves has to be there within a picture or two; a slow swell looks nicer in a
+  still and feels late. To check: a screen recording of the phone against a film cut to the beat.
+- **On its way before it sounds:** `Heard.Pulse.next` are the hits of the coming second, for what has
+  to be under way in time to land with one, like the balls in the tunnel. Only a stored song has them:
+  a scene must do without (there they fall with the beat).
+- **The lyrics:** `VizSong.lines` are the synced lines (`SungLine` in AIDJKit). Those only say when a
+  line begins. For a stored song the phone listens for the words, once, and `LyricsStore` keeps their
+  times: `SongVoice` separates the voice from the music (the system's sound isolation), `WordTimes`
+  matches every syllable to a moment where a sound begins in it. The part that plays comes first, the
+  whole song takes an iPhone 10 to 30 seconds ("scene words: the first after …" in the log). Without
+  that the words share the line's time at a singer's pace. `VizSetter` sets a line in rows once, then
+  each word is a shape with a place and a time; `VizMoment.place` is how far into the song it is.
+  Every scene brings them in its own way.
+- **A finger:** `VizMoment.finger` is where one holds the picture, `touch` the same as 0...1. A tap isn't
+  one, that is for the buttons. `VizPull` is a thing that follows it closely and swings back when it
+  is let go. Every scene has something to hold.
+- **A break** has no kick to follow, often just one long bass note. `VizMoment.held` is how loud
+  that is: whatever a bass note moves has to go on moving with it.
+- **The player's clock** is only right after a jump because `load` asks for precise timing. Without
+  it a FLAC or a VBR MP3 plays up to half a second beside what the player says.
+- **Speed:** paint what appears many times once (`VizPaint`) and only place it. A phone that can't
+  keep up, is hot or in Low Power Mode draws fewer pixels (`VizPace.pixels`), and if that isn't enough
+  a scene gets a lower `detail`. How it went is in the log when a scene closes
+  ("scene tunnel: 60 pictures a second …").
+- **Flashes** of the whole picture come at most three times a second.
+- Keep colours between 0 and 1: one above that can turn the whole picture black.
+- To look at one: launch the simulator app with `-vizDemo -aidj.vizScene tunnel`.
+
 ## Testing
 
 ```sh

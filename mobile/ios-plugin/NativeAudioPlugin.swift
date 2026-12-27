@@ -389,6 +389,8 @@ public class NativeAudioPlugin: CAPPlugin {
     /// The bass wave on Now Playing wants the same frames. A slot of its own: the full-screen
     /// visualizer opens and closes over it.
     private var vizWave: (owner: ObjectIdentifier, feed: ([Float], Double) -> Void)?
+    /// The visualizer scenes want more than a window: every sample once, and where the song is.
+    private var vizScene: (owner: ObjectIdentifier, feed: (SceneSound) -> Void)?
     private var vizTimer: Timer?
     /// Extra delay on top of the output latency iOS reports (JS can tune it).
     private var vizOffsetSec: Double = 0
@@ -984,6 +986,7 @@ public class NativeAudioPlugin: CAPPlugin {
             return
         }
         let target = CMTime(seconds: sec, preferredTimescale: 1000)
+        if let item = activeDeck.currentItem { guessesPlace(item) }
         activeDeck.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             DispatchQueue.main.async { self?.refreshNowPlaying() }
         }
@@ -1002,10 +1005,16 @@ public class NativeAudioPlugin: CAPPlugin {
         // The app's sign-in goes with it: the web view's cookie gets to the player when iOS sees fit.
         let own = source.isFileURL ? nil : signIn?.cookie
         openedWith = own?.value
-        let item = AVPlayerItem(asset: AVURLAsset(url: source, options: own.map { [AVURLAssetHTTPCookiesKey: [$0]] }))
+        // A stored one is looked through first, which takes a few milliseconds. Without that the
+        // player guesses its places in most FLACs and many MP3s: after a jump its clock is off by
+        // up to half a second and more, for the lyrics and the visualizers as well.
+        let options: [String: Any]? = source.isFileURL ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : own.map { [AVURLAssetHTTPCookiesKey: [$0]] }
+        let item = AVPlayerItem(asset: AVURLAsset(url: source, options: options))
         // A new item can reuse a freed one's address: forget any failure recorded under it.
         if failedItems.count > 64 { failedItems.removeAll() }
         failedItems.remove(ObjectIdentifier(item))
+        if guessed.count > 64 { guessed.removeAll() }
+        guessed.remove(ObjectIdentifier(item))
         pendingSeek.removeValue(forKey: ObjectIdentifier(item))
         if deck === activeDeck { startedAt = nil }
         let further = (position ?? 0) > 0.5
@@ -1025,6 +1034,7 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Takes a song that is ready to where it starts, and lets it be heard there.
     private func seekToStart(_ item: AVPlayerItem, on deck: AVPlayer) {
         guard item.status == .readyToPlay, let pos = pendingSeek[ObjectIdentifier(item)] else { return }
+        guessesPlace(item)
         deck.seek(to: CMTime(seconds: pos, preferredTimescale: 1000),
                   toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item, weak deck] _ in
             DispatchQueue.main.async {
@@ -1035,6 +1045,13 @@ public class NativeAudioPlugin: CAPPlugin {
                 self.refreshNowPlaying()
             }
         }
+    }
+
+    /// Streams that were jumped in. The player works out where that is from the file's size:
+    /// from then on its clock can be off by half a second. A stored song's never is (see `load`).
+    private var guessed: Set<ObjectIdentifier> = []
+    private func guessesPlace(_ item: AVPlayerItem) {
+        if (item.asset as? AVURLAsset)?.url.isFileURL != true { guessed.insert(ObjectIdentifier(item)) }
     }
 
     /// The sign-in the last song loaded was asked for with.
@@ -2027,17 +2044,72 @@ public class NativeAudioPlugin: CAPPlugin {
         applyViz()
     }
 
+    /// The same for a visualizer scene.
+    func setSceneFeed(_ owner: AnyObject, _ feed: ((SceneSound) -> Void)?) {
+        let id = ObjectIdentifier(owner)
+        if let feed { vizScene = (id, feed) } else if vizScene?.owner == id { vizScene = nil } else { return }
+        vizRingA.forgetPlace()
+        vizRingB.forgetPlace()
+        applyViz()
+    }
+
+    /// What there is for a scene right now.
+    private func sceneSound(delay: Double) -> SceneSound {
+        // While songs blend, the one that is heard is the louder one, not yet the new one.
+        let sounding = [deckA, deckB].filter { $0.timeControlStatus == .playing }.max { $0.volume < $1.volume }
+        let deck = sounding ?? activeDeck
+        guard wantsToPlay, sounding != nil, let item = deck.currentItem else {
+            return SceneSound(song: deck.currentItem.map(ObjectIdentifier.init), position: currentPosition(), playing: false)
+        }
+        let own = deck === activeDeck, at = own ? currentPosition() : item.currentTime().seconds
+        var s = SceneSound(song: ObjectIdentifier(item), position: at.isFinite ? at : 0, playing: true, isShown: own)
+        s.file = { [weak self, weak item] in
+            if let url = (item?.asset as? AVURLAsset)?.url, url.isFileURL { return url }
+            // Streamed so far, and on the phone by now. Where the player only guesses its place,
+            // listening in on it is more exact, but over AirPlay that isn't possible.
+            guard own, let self, let item, !self.guessed.contains(ObjectIdentifier(item)) || Self.onAirPlay else { return nil }
+            return self.currentSongId.flatMap { self.trackCache.file(for: $0)?.url }
+        }
+        s.tap = { [weak self] in
+            guard let self else { return nil }
+            let ring = deck === self.deckA ? self.vizRingA : self.vizRingB
+            return ring.hear(2048, at: at, delaySec: delay).map { ($0.window, $0.fresh, ring.sampleRate) }
+        }
+        return s
+    }
+
+    /// Where the playing song is now, for a scene that caught up on it meanwhile.
+    func scenePosition(of song: ObjectIdentifier) -> Double? {
+        for deck in [deckA, deckB] {
+            if let item = deck.currentItem, ObjectIdentifier(item) == song { return deck === activeDeck ? currentPosition() : item.currentTime().seconds }
+        }
+        return nil
+    }
+
+    /// How the tap and the speaker lie apart, for the log.
+    func tapReport() -> String {
+        let session = AVAudioSession.sharedInstance()
+        let to = session.currentRoute.outputs.first?.portType.rawValue ?? "?"
+        return "tap \((activeDeck === deckA ? vizRingA : vizRingB).aheadReport), iOS says \(Int(session.outputLatency * 1000)) + \(Int(session.ioBufferDuration * 1000)) ms to \(to)"
+    }
+
+    /// The file of a song that is on the phone.
+    func storedFile(_ id: String) -> URL? { trackCache.file(for: id)?.url }
+
+    /// One line for the log, from a native screen.
+    func note(_ text: String) { diag(text) }
+
     /// Runs the tap and the frame timer while the web or a native visualizer wants it.
     private func applyViz() {
         vizTimer?.invalidate()
         vizTimer = nil
-        let native = vizNative != nil || vizWave != nil
+        let native = vizNative != nil || vizWave != nil || vizScene != nil
         let was = vizEnabled
         vizEnabled = vizWeb || native
         vizRingA.wanted = vizEnabled
         vizRingB.wanted = vizEnabled
         if vizEnabled != was {
-            diag("visualizer \(vizEnabled ? "on (\(vizNative != nil ? "paint" : vizWave != nil ? "bass wave" : "web"))" : "off")")
+            diag("visualizer \(vizEnabled ? "on (\(vizNative != nil ? "paint" : vizScene != nil ? "scene" : vizWave != nil ? "bass wave" : "web"))" : "off")")
         }
         guard vizEnabled else { return }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.vizUsedKey)
@@ -2050,11 +2122,14 @@ public class NativeAudioPlugin: CAPPlugin {
         vizTimer = t
     }
 
+    private static var onAirPlay: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+    }
+
     private func attachViz(_ item: AVPlayerItem, on deck: AVPlayer) {
         guard item.audioMix == nil else { return }
         // AirPlay plays on the receiver: there is no sound to hand out here.
-        let onAirPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
-        guard !onAirPlay || vizEnabled else { return }
+        guard !Self.onAirPlay || vizEnabled else { return }
         let ring = deck === deckA ? vizRingA : vizRingB
         guard let mix = VizTap.audioMix(for: item, ring: ring) else {
             diag("visualizer: no audio track to tap")
@@ -2080,10 +2155,15 @@ public class NativeAudioPlugin: CAPPlugin {
     private func emitVizFrame() {
         // hasListeners: a reloaded page has no listener until its visualizer opens again.
         let toWeb = vizWeb && hasListeners("audioFrame")
-        guard vizEnabled, toWeb || vizNative != nil || vizWave != nil,
+        guard vizEnabled, toWeb || vizNative != nil || vizWave != nil || vizScene != nil,
               UIApplication.shared.applicationState == .active else { return }
         // Paused: the native screen still gets silence, so its shapes settle.
-        guard wantsToPlay else { vizNative?([], 0); vizWave?.feed([], 0); return }
+        guard wantsToPlay else {
+            vizNative?([], 0)
+            vizWave?.feed([], 0)
+            vizScene?.feed(sceneSound(delay: 0))
+            return
+        }
         let session = AVAudioSession.sharedInstance()
         let delay = session.outputLatency + session.ioBufferDuration + vizOffsetSec
         for i in 0..<vizWindow.count { vizWindow[i] = 0 }
@@ -2095,6 +2175,7 @@ public class NativeAudioPlugin: CAPPlugin {
         }
         vizNative?(sampleRate > 0 ? vizWindow : [], sampleRate)
         vizWave?.feed(sampleRate > 0 ? vizWindow : [], sampleRate)
+        if let scene = vizScene { scene.feed(sceneSound(delay: delay)) }
         guard sampleRate > 0, toWeb else { return }
         vizFramesSent += 1
         notifyListeners("audioFrame", data: ["sr": sampleRate, "pcm": VizTap.encode(vizWindow)])

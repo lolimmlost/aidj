@@ -42,6 +42,10 @@ final class VizRing {
         written = 0
         lastWriteAt = 0
         firstWriteAt = nil
+        songTime = nil
+        timesAreOff = false
+        offSince = nil
+        readTo = nil
         for i in 0..<buf.count { buf[i] = 0 }
         os_unfair_lock_unlock(&lock)
     }
@@ -49,7 +53,8 @@ final class VizRing {
     /// Append `frames` of audio from an AudioBufferList (float32, 1–2 channels,
     /// interleaved or not), mixed down to mono. On the audio thread: it must not wait, so
     /// when the screen is reading right now this block is left out of the picture instead.
-    func append(_ abl: UnsafeMutableAudioBufferListPointer, frames: Int, interleaved: Bool) {
+    /// `songTime`: where in the song the block ends, in seconds.
+    func append(_ abl: UnsafeMutableAudioBufferListPointer, frames: Int, interleaved: Bool, songTime: Double? = nil) {
         guard wanted, frames > 0, frames <= VizRing.capacity, abl.count > 0, let l = abl[0].mData?.assumingMemoryBound(to: Float.self),
               os_unfair_lock_trylock(&lock) else { return }
         defer { os_unfair_lock_unlock(&lock) }
@@ -81,7 +86,91 @@ final class VizRing {
         }
         written += frames
         lastWriteAt = CACurrentMediaTime()
+        lastBlock = frames
+        self.songTime = songTime
         if firstWriteAt == nil { firstWriteAt = lastWriteAt }
+    }
+
+    /// Where in the song the last written frame is, as the tap says; nil when it doesn't.
+    private var songTime: Double?
+    /// Those times don't fit the player's position, and since when.
+    private var timesAreOff = false
+    private var offSince: CFTimeInterval?
+    private var lastBlock = 0
+    /// Up to where `hear` has handed out.
+    private var readTo: Int?
+    /// For the log: how far the tap was ahead of what is heard, added up, and how often.
+    private var aheadSum = 0.0, aheadCount = 0
+
+    /// How far ahead of the speaker the tap works on this phone, and in what blocks.
+    var aheadReport: String {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        let blocks = "in blocks of \(lastBlock) at \(Int(sampleRate)) Hz"
+        guard aheadCount > 0 else { return (timesAreOff ? "song times that don't fit" : "no song times") + ", " + blocks }
+        return String(format: "%.0f ms ahead ", aheadSum / Double(aheadCount) * 1000) + blocks
+    }
+
+    /// Start over: the next call of `hear` begins at what is heard then.
+    func forgetPlace() {
+        os_unfair_lock_lock(&lock)
+        readTo = nil
+        aheadSum = 0
+        aheadCount = 0
+        os_unfair_lock_unlock(&lock)
+    }
+
+    /// For a scene: the `n` frames up to what is heard now, and those since the last call, no
+    /// gap and none twice (the kick detector hears a gap as a click). `position` is where the
+    /// player is in the song. Where the tap says which part of the song it gave us, this is
+    /// exact; on an iPhone (iOS 26) it didn't, and then the blocks and `delaySec` have to do.
+    func hear(_ n: Int, at position: Double, delaySec: Double) -> (window: [Float], fresh: [Float])? {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        let now = CACurrentMediaTime(), cap = VizRing.capacity
+        guard written > 0, now - lastWriteAt < 0.5 else { readTo = nil; return nil }
+        // The tap works ahead of the speaker, by a block and a bit when a new one comes in
+        // (measured on an iPhone: 121 ms and then the block itself, 93 ms). So this moves on
+        // evenly from block to block.
+        let block = Double(lastBlock) / sampleRate
+        var behind = max(1.3 * block, min(delaySec, 0.3)) + block - (now - lastWriteAt) - SceneSound.leadLive
+        if let songTime, !timesAreOff {
+            let ahead = songTime - position
+            guard ahead > -0.25, ahead < Double(cap - n) / sampleRate else {
+                // A jump in the song: the next block is from there. If it stays like this, the
+                // times are of no use for this song, and the guessed delay has to do.
+                readTo = nil
+                if let since = offSince { timesAreOff = now - since > 1 } else { offSince = now }
+                return nil
+            }
+            offSince = nil
+            // Listen a little ahead where there is something ahead: see `SceneSound.lead`.
+            behind = max(0, ahead - SceneSound.leadLive)
+            aheadSum += ahead
+            aheadCount += 1
+        }
+        let end = min(written, max(0, written - Int(behind * sampleRate)))
+        // Whole pieces at once: while this holds the lock, the audio thread leaves a block out.
+        func frames(_ from: Int, _ to: Int) -> [Float] {
+            var out = [Float](repeating: 0, count: to - from)
+            var at = max(from, 0, written - cap)
+            buf.withUnsafeBufferPointer { ring in
+                out.withUnsafeMutableBufferPointer { o in
+                    while at < to {
+                        let k = at % cap, count = min(to - at, cap - k)
+                        (o.baseAddress! + (at - from)).update(from: ring.baseAddress! + k, count: count)
+                        at += count
+                    }
+                }
+            }
+            return out
+        }
+        let window = frames(end - n, end)
+        // A little back is only the clock: wait for it.
+        guard let from = readTo, from <= written, end - from < cap / 2, from - end < Int(sampleRate / 4) else { readTo = end; return (window, []) }
+        guard end > from else { return (window, []) }
+        readTo = end
+        return (window, frames(from, end))
     }
 
     /// Adds `gain` × the `n` frames that end `delaySec` before "now" into `out`.
@@ -139,10 +228,12 @@ enum VizTap {
             },
             unprepare: nil,
             process: { tap, frames, _, abl, framesOut, flagsOut in
-                guard MTAudioProcessingTapGetSourceAudio(tap, frames, abl, flagsOut, nil, framesOut) == noErr else { return }
+                var part = CMTimeRange.invalid
+                guard MTAudioProcessingTapGetSourceAudio(tap, frames, abl, flagsOut, &part, framesOut) == noErr else { return }
                 let c = Unmanaged<VizTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                let ends = part.isValid ? CMTimeRangeGetEnd(part).seconds : .nan
                 c.ring.append(UnsafeMutableAudioBufferListPointer(abl), frames: Int(framesOut.pointee),
-                              interleaved: c.interleaved)
+                              interleaved: c.interleaved, songTime: ends.isFinite ? ends : nil)
             })
         var tapOut: MTAudioProcessingTap?
         guard MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
