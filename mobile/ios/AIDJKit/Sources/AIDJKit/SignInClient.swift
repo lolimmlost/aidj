@@ -134,10 +134,12 @@ public final class SignInClient: Sendable {
 
     // MARK: Requests
 
-    private struct Answer {
+    struct Answer {
         let http: HTTPURLResponse
         let isNull: Bool
         let json: [String: Any]
+        /// When it is a list.
+        let list: [[String: Any]]
         /// Ours are marked Secure, also by a server at home on http, and Foundation drops those for an http address.
         var cookies: [HTTPCookie] {
             var from = URLComponents(url: http.url!, resolvingAgainstBaseURL: true)
@@ -150,7 +152,7 @@ public final class SignInClient: Sendable {
         }
     }
 
-    private func session(from a: Answer) throws -> Session {
+    func session(from a: Answer) throws -> Session {
         guard let account = a.account else { throw Failure.odd }
         guard let token = a.http.value(forHTTPHeaderField: "Set-Auth-Token") else { throw Failure.noToken }
         // It has just begun; settle() asks for the exact times.
@@ -162,12 +164,12 @@ public final class SignInClient: Sendable {
         return Session(account: account, token: token, began: now, ends: now.addingTimeInterval(24 * 3600), trust: trust)
     }
 
-    private func post(_ path: String, _ body: [String: Any], cookie: String? = nil, token: String? = nil,
+    func post(_ path: String, _ body: [String: Any], cookie: String? = nil, token: String? = nil,
                       by method: Method? = nil) async throws -> Answer {
         try await ask(path, body: body, cookie: cookie, token: token, by: method)
     }
 
-    private func ask(_ path: String, body: [String: Any]? = nil, cookie: String? = nil, token: String? = nil,
+    func ask(_ path: String, body: [String: Any]? = nil, cookie: String? = nil, token: String? = nil,
                      by method: Method? = nil) async throws -> Answer {
         var r = URLRequest(url: server.appendingPathComponent("api/auth/" + path))
         if let token { AIDJSession.Credential(account: "", token: token, server: server).sign(&r) }
@@ -192,15 +194,19 @@ public final class SignInClient: Sendable {
         } catch let e as URLError where e.code == .cancelled { throw CancellationError() } catch is URLError { throw Failure.noAnswer }
         let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
         let fields = json as? [String: Any] ?? [:]
-        guard http.statusCode == 200 else { throw Self.failure(http.statusCode, code: fields["code"] as? String, by: method) }
+        guard http.statusCode == 200 else { throw Self.failure(http.statusCode, code: fields["code"] as? String, says: fields["message"] as? String, by: method) }
         guard json != nil else { throw Failure.odd }
-        return Answer(http: http, isNull: json is NSNull, json: fields)
+        return Answer(http: http, isNull: json is NSNull, json: fields, list: json as? [[String: Any]] ?? [])
     }
 
     /// The server's codes in plain words, much like the web page's (src/lib/auth/two-factor.ts).
-    static func failure(_ status: Int, code: String?, by method: Method? = nil) -> Failure {
+    static func failure(_ status: Int, code: String?, says: String? = nil, by method: Method? = nil) -> Failure {
         switch code {
-        case "INVALID_EMAIL_OR_PASSWORD", "INVALID_PASSWORD": return Failure("Wrong email or password.")
+        case "INVALID_EMAIL_OR_PASSWORD": return Failure("Wrong email or password.")
+        case "INVALID_PASSWORD": return Failure("That isn't your password.") // of somebody who is signed in
+        case "PASSWORD_TOO_SHORT": return Failure("A password needs at least 8 characters.")
+        case "PASSWORD_TOO_LONG": return Failure("That password is too long.")
+        case "USER_ALREADY_EXISTS", "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL": return Failure("There is an account with this email already. Sign in with it.")
         case "INVALID_EMAIL": return Failure("That isn't an email address.")
         case "INVALID_CODE":
             return Failure(method == .email ? "That code isn't right. Use the one in the newest email."
@@ -220,7 +226,10 @@ public final class SignInClient: Sendable {
         switch status {
         case 429: return Failure("Too many tries. Wait a few seconds, then try again.")
         case 500...: return Failure("The server has a problem (\(status)). Try again later.")
-        default: return Failure("The server refused this (\(code ?? "\(status)")).")
+        default:
+            // Its own words, for what only this server knows (that it is by invitation).
+            if let says, !says.isEmpty, says.count < 200 { return Failure(says) }
+            return Failure("The server refused this (\(code ?? "\(status)")).")
         }
     }
 
@@ -230,7 +239,7 @@ public final class SignInClient: Sendable {
         return f
     }()
 
-    private static func date(_ json: Any?) -> Date? {
+    static func date(_ json: Any?) -> Date? {
         guard let text = json as? String else { return nil }
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

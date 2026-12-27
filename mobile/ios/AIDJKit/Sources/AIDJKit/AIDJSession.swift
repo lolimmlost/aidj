@@ -270,7 +270,7 @@ extension AIDJSession {
 
     /// Who needs no code on this iPhone for a while, by email. Apart from the sign-in: signing out leaves it, as
     /// in a browser. The Keychain outlives the app being deleted, UserDefaults doesn't: then it doesn't count.
-    private var trusts: [String: SignInClient.Trust] {
+    var trusts: [String: SignInClient.Trust] {
         get {
             guard defaults.bool(forKey: Self.trustedKey) else { return [:] }
             return (try? trusted?.load()).flatMap { try? JSONDecoder().decode([String: SignInClient.Trust].self, from: $0) } ?? [:]
@@ -390,7 +390,7 @@ extension AIDJSession {
         cookie.name == cookieName && isFromHere(cookie)
     }
 
-    private func isFromHere(_ cookie: HTTPCookie) -> Bool { cookie.domain.lowercased() == server.host?.lowercased() }
+    func isFromHere(_ cookie: HTTPCookie) -> Bool { cookie.domain.lowercased() == server.host?.lowercased() }
 
     private static func token(_ cookie: HTTPCookie) -> String { cookie.value.removingPercentEncoding ?? cookie.value }
 }

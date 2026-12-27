@@ -66,8 +66,7 @@ struct NativeSignIn: View {
                 .textInputAutocapitalization(.never).disableAutocorrection(true)
                 .submitLabel(.next).focused($typing, equals: .email)
                 .onSubmit { typing = .password }
-            SecureField("Password", text: $model.password)
-                .textContentType(.password)
+            PasswordField(title: "Password", text: $model.password)
                 .submitLabel(.go).focused($typing, equals: .password)
                 .onSubmit { model.signIn() }
         } header: {
@@ -79,6 +78,10 @@ struct NativeSignIn: View {
             }
         }
         Section { Button("Sign in") { model.signIn() }.disabled(!model.canSignIn) }
+        Section {
+            NavigationLink("Forgot your password?") { ForgotPasswordView(model: model) }
+            NavigationLink("Create an account") { NewAccountView(model: model) }
+        }
     }
 
     @ViewBuilder private func codePage(_ challenge: SignInClient.Challenge, _ method: SignInClient.Method) -> some View {
@@ -117,6 +120,55 @@ struct NativeSignIn: View {
         if let words = model.problem {
             Text(words).foregroundColor(.red).accessibilityFocused($onProblem)
         }
+    }
+}
+
+@available(iOS 15.0, *)
+private struct ForgotPasswordView: View {
+    @ObservedObject var model: NativeSignIn.Model
+    @State private var sent = false
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Email", text: $model.email).textContentType(.username).keyboardType(.emailAddress).textInputAutocapitalization(.never).disableAutocorrection(true)
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    if sent { Text("If there is an account with this email, a link is on its way. Choose a new password with it, then sign in here.").foregroundColor(.primary) }
+                    if let p = model.problem { Text(p).foregroundColor(.red) }
+                }
+            }
+            Section { Button(sent ? "Send it again" : "Email me a link") { model.sendLink { sent = true } }.disabled(!model.email.contains("@")) }
+        }
+        .disabled(model.busy)
+        .navigationTitle("New password")
+        .onDisappear { model.forgetProblem() }
+    }
+}
+
+@available(iOS 15.0, *)
+private struct NewAccountView: View {
+    @ObservedObject var model: NativeSignIn.Model
+    @State private var name = ""
+    @State private var password = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Name", text: $name).textContentType(.name)
+                TextField("Email", text: $model.email).textContentType(.username).keyboardType(.emailAddress).textInputAutocapitalization(.never).disableAutocorrection(true)
+                PasswordField(title: "Password", text: $password, isNew: true)
+            } header: { Text(model.server).textCase(nil) } footer: {
+                VStack(alignment: .leading, spacing: 8) { Text("At least 8 characters."); if let p = model.problem { Text(p).foregroundColor(.red) } }
+            }
+            Section {
+                Button("Create account") { model.createAccount(name, password) }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || !model.email.contains("@") || password.count < 8)
+            }
+        }
+        .disabled(model.busy)
+        .navigationTitle("New account")
+        .onDisappear { model.forgetProblem() }
     }
 }
 
@@ -195,6 +247,19 @@ extension NativeSignIn {
             await session.signedIn(s, web: web)
             done()
         }
+
+        func sendLink(_ sent: @escaping () -> Void) {
+            run { [self] in
+                try await client.forgotPassword(email: email)
+                sent()
+            }
+        }
+
+        func createAccount(_ name: String, _ password: String) {
+            run { [self] in await finish(try await client.createAccount(name: name, email: email, password: password)) }
+        }
+
+        func forgetProblem() { problem = nil }
 
         func cancel() { task?.cancel() }
 

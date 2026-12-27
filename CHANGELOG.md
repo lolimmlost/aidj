@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Added
 
+- **iPhone account page:** Settings > Account has your name, password, two-step verification with its backup codes, the devices that are signed in, and Sign out. When signing in you can look at the password you type, have a link for a new one sent, or create an account.
 - **iPhone sign-in without a code for 30 days:** with two-factor on, the page that asks for the code has "Don't ask again on this iPhone for 30 days", as on the web. After that your password is enough on this iPhone, also when you signed out in between. Each sign-in starts the 30 days again.
 - **iPhone visualizer scenes:** two pictures that play along, next to Paint. Pick one in the menu at the top of the visualizer.
   - **Tunnel** is a flight through glowing gates. Every kick takes you one further, every bass note drops a ball of light down the tunnel and bends it another way, the hats run through the gates, the snare tips them, and a voice is the light at the end.
@@ -34,6 +35,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 - **iPhone music stopped after a short list with the phone locked:** started just before locking it, the list was only topped up by the AI DJ at the end of its last song, when iOS may have put the app to sleep. It happens within seconds now, while the song plays.
 - **iPhone DJ decks stopped other apps' music when opened:** they wait until you play something.
+- **"Password changed" for a wrong password:** the web's security page said so even when the current password was wrong and nothing had changed. It says what is wrong now.
 - **iPhone lyrics beside the song after a jump:** in most FLACs and many MP3s the player only guessed where it had jumped to, and its clock was off by up to half a second and more for the rest of the song. For stored songs it is exact now.
 - **iPhone app back online by itself:** opened without a connection, the app kept its offline layout until you started it again: no AIDJ page, an empty Library, and no other devices under Play on. It looks for the server now: at once when the network is back or you open the app, and otherwise every few seconds, later every 30. Then it loads the page, the Library, the lyrics and cover of the song, your devices and speakers, and goes back to the tab you were on, unless you're busy with the songs on the phone. The music plays on. The same goes for a server that restarts, and for a page that lost a part on a bad connection: it was there to look at, but nothing in it worked.
 - **A slow connection made the player start a song over and over:** while a song crawled in, the player took it for stuck and loaded it again, which threw away what had come. That happened four times in 18 seconds in one case, and each time you came back to the page. The player can tell slow from dead now: as long as something arrives the song is left alone, and it starts when there is enough. When nothing comes any more it is asked for again until it does, also when it hadn't started yet, and it goes on at its place (#422).

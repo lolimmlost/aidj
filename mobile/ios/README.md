@@ -28,7 +28,7 @@ Rules for `Sources/AIDJKit`:
 | Piece | Today | Target |
 |---|---|---|
 | Models (`AIDJSong`, `AIDJPlaylist`, `BeatGrid`) | AIDJKit | |
-| Signing in (`AIDJSession`: who is signed in, `SignInClient`: Better Auth's routes) | AIDJKit; the sheet and the web view's cookies in `NativeSignIn.swift` | the queue and device sync `join` it too, once they are wired in |
+| Signing in and the account (`AIDJSession`: who is signed in, `SignInClient` and `Account`: Better Auth's routes) | AIDJKit; the sheet and the web view's cookies in `NativeSignIn.swift` | the queue and device sync `join` it too, once they are wired in |
 | Server client (`AIDJClient`) | AIDJKit, used by the DJ and Play on | also the plugin's artwork, scrobbles, likes, AI DJ top-ups |
 | Coming back online (`Reconnect`: when to look for the server, when to load the page again) | AIDJKit; `NativeReconnect.swift` asks the server and tells the screens | |
 | Mix math (`MixMath`: sync, crossfader, bar mixes, next picks) | AIDJKit | |

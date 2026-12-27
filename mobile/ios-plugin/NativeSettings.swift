@@ -158,6 +158,9 @@ struct SettingsView: View {
         NavigationView {
             Form {
                 notice
+                if NativeAudioPlugin.shared?.signIn?.credential != nil {
+                    Section { NavigationLink { AccountView(close: dismiss) } label: { Label("Account", systemImage: "person.crop.circle") } }
+                }
                 onThisPhone
                 playback
                 aiDJ

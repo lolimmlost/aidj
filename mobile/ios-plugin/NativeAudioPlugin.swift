@@ -3364,6 +3364,22 @@ extension NativeAudioPlugin {
         return await signIn.isShared(with: web)
     }
 
+    /// Something in the account ended the app's session and began this one.
+    @MainActor func goOn(with session: SignInClient.Session) async {
+        await signIn?.signedIn(session, web: webCookies)
+        reloadWebApp()
+    }
+
+    /// Here and on the page. The queue and the likes kept here go with it (forgetPerson).
+    @MainActor func signOut() async {
+        await signIn?.signOut(web: webCookies)
+        reloadWebApp()
+        await NativeShell.tabs?.libraryModel.load() // it says that nobody is signed in, and has the button for it
+    }
+
+    /// The next sign-in on this iPhone takes a code again.
+    @MainActor func forgetTrust() async { await signIn?.forgetTrust(web: webCookies) }
+
     /// The sign-in sheet, over whatever is showing.
     @MainActor func showSignIn() {
         guard let signIn, var top: UIViewController = NativeShell.tabs ?? bridge?.viewController else { return }
