@@ -373,7 +373,7 @@ public class NativeAudioPlugin: CAPPlugin {
     /// Songs get the visualizers' tap as they load, not only while one is open, if one was
     /// used in the last week: adding it to a song that is already sounding can click.
     private var vizLikely: Bool {
-        if vizEnabled || UserDefaults.standard.bool(forKey: "aidj.wave.on") { return true }
+        if vizEnabled { return true }
         if UserDefaults.standard.object(forKey: Self.vizUsedKey) == nil {
             // None opened yet on this phone: count it as used now, so the first one doesn't click either.
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.vizUsedKey)
@@ -386,10 +386,8 @@ public class NativeAudioPlugin: CAPPlugin {
     private var vizFps = 60.0
     /// The native visualizer screen wants frames: a mono window and its sample rate.
     var vizNative: (([Float], Double) -> Void)? { didSet { applyViz() } }
-    /// The bass wave on Now Playing wants the same frames. A slot of its own: the full-screen
-    /// visualizer opens and closes over it.
-    private var vizWave: (owner: ObjectIdentifier, feed: ([Float], Double) -> Void)?
     /// The visualizer scenes want more than a window: every sample once, and where the song is.
+    /// With its owner: the next scene is there before the last one is gone.
     private var vizScene: (owner: ObjectIdentifier, feed: (SceneSound) -> Void)?
     private var vizTimer: Timer?
     /// Extra delay on top of the output latency iOS reports (JS can tune it).
@@ -2037,14 +2035,7 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
-    /// Frames for the bass wave; nil stops them (only for the one that asked last).
-    func setWaveFeed(_ owner: AnyObject, _ feed: (([Float], Double) -> Void)?) {
-        let id = ObjectIdentifier(owner)
-        if let feed { vizWave = (id, feed) } else if vizWave?.owner == id { vizWave = nil } else { return }
-        applyViz()
-    }
-
-    /// The same for a visualizer scene.
+    /// The sound for a visualizer scene; nil stops it (only for the one that asked last).
     func setSceneFeed(_ owner: AnyObject, _ feed: ((SceneSound) -> Void)?) {
         let id = ObjectIdentifier(owner)
         if let feed { vizScene = (id, feed) } else if vizScene?.owner == id { vizScene = nil } else { return }
@@ -2103,13 +2094,13 @@ public class NativeAudioPlugin: CAPPlugin {
     private func applyViz() {
         vizTimer?.invalidate()
         vizTimer = nil
-        let native = vizNative != nil || vizWave != nil || vizScene != nil
+        let native = vizNative != nil || vizScene != nil
         let was = vizEnabled
         vizEnabled = vizWeb || native
         vizRingA.wanted = vizEnabled
         vizRingB.wanted = vizEnabled
         if vizEnabled != was {
-            diag("visualizer \(vizEnabled ? "on (\(vizNative != nil ? "paint" : vizScene != nil ? "scene" : vizWave != nil ? "bass wave" : "web"))" : "off")")
+            diag("visualizer \(vizEnabled ? "on (\(vizNative != nil ? "paint" : vizScene != nil ? "scene" : "web"))" : "off")")
         }
         guard vizEnabled else { return }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.vizUsedKey)
@@ -2155,12 +2146,11 @@ public class NativeAudioPlugin: CAPPlugin {
     private func emitVizFrame() {
         // hasListeners: a reloaded page has no listener until its visualizer opens again.
         let toWeb = vizWeb && hasListeners("audioFrame")
-        guard vizEnabled, toWeb || vizNative != nil || vizWave != nil || vizScene != nil,
+        guard vizEnabled, toWeb || vizNative != nil || vizScene != nil,
               UIApplication.shared.applicationState == .active else { return }
         // Paused: the native screen still gets silence, so its shapes settle.
         guard wantsToPlay else {
             vizNative?([], 0)
-            vizWave?.feed([], 0)
             vizScene?.feed(sceneSound(delay: 0))
             return
         }
@@ -2174,7 +2164,6 @@ public class NativeAudioPlugin: CAPPlugin {
             }
         }
         vizNative?(sampleRate > 0 ? vizWindow : [], sampleRate)
-        vizWave?.feed(sampleRate > 0 ? vizWindow : [], sampleRate)
         if let scene = vizScene { scene.feed(sceneSound(delay: delay)) }
         guard sampleRate > 0, toWeb else { return }
         vizFramesSent += 1
