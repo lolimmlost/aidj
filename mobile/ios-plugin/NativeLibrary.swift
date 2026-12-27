@@ -354,6 +354,9 @@ struct LibraryView: View {
             }
             Button { Task { await model.shuffleLibrary() } } label: { Label("Shuffle my library", systemImage: "shuffle") }
         }
+        Section("DJ") {
+            Button { NativeAudioPlugin.shared?.openLab() } label: { Label("DJ Lab", systemImage: "waveform.path") }
+        }
         Section("Playlists") {
             Button { model.nowModel.open(.addToPlaylist([])) } label: { Label("New playlist", systemImage: "plus") }
             if model.playlists.isEmpty && model.editable.isEmpty && !model.loading { Text("No playlists.").foregroundColor(.secondary) }

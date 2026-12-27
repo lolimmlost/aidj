@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Added
 
+- **iPhone DJ Lab:** a set that mixes itself, in the app and with the phone locked: Library > DJ Lab. Pick a playlist and a first song. It finds the next one, brings it in on its drop with the beats together, and goes on. Tap a song to have it next, skip straight to the next mix, and give a transition a thumb: that counts for the next choice. It sounds like the web Lab, which has to have analysed the songs. Your sets are saved with the web Lab's, and you can look them up.
 - **iPhone account page:** Settings > Account has your name, password, two-step verification with its backup codes, the devices that are signed in, and Sign out. When signing in you can look at the password you type, have a link for a new one sent, or create an account.
 - **iPhone sign-in without a code for 30 days:** with two-factor on, the page that asks for the code has "Don't ask again on this iPhone for 30 days", as on the web. After that your password is enough on this iPhone, also when you signed out in between. Each sign-in starts the 30 days again.
 - **iPhone visualizer scenes:** two pictures that play along, next to Paint. Pick one in the menu at the top of the visualizer.

@@ -2221,6 +2221,41 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
+    /// The DJ Lab, from the Library. The music goes on until a set begins.
+    @available(iOS 15.0, *)
+    @MainActor
+    func openLab() {
+        guard djController == nil, let origin = serverOrigin, let host = NativeShell.tabs ?? bridge?.viewController, host.presentedViewController == nil else { return }
+        let model = LabModel(origin: origin) { [weak self] in self?.diag($0) }
+        let vc = model.screen()
+        model.onBegin = { [weak self, weak vc, weak model] in
+            guard let self, self.djController == nil else { return }
+            if self.wantsToPlay {
+                self.userPause("lab set")
+                self.emitRemote("pause")
+            }
+            self.djHandler = { cmd in Task { @MainActor in model?.remote(cmd) } }
+            self.djController = vc
+            self.showDJCommands(true)
+        }
+        model.onClose = { [weak self, weak vc, weak model] in
+            model?.shutdown()
+            // From below: over it there is still the question whether to end the set.
+            vc?.presentingViewController?.dismiss(animated: true)
+            guard let self, self.djController != nil else { return }
+            self.djHandler = nil
+            self.djController = nil
+            self.showDJCommands(false)
+            self.refreshNowPlaying()
+        }
+        host.present(vc, animated: true)
+    }
+
+    var isOnCellular: Bool { networkKind == .cellular }
+
+    /// The song's own file, when it is on the phone: not a smaller copy of it.
+    func storedOriginal(_ id: String) -> URL? { trackCache.file(for: id).flatMap { $0.version == "original" ? $0.url : nil } }
+
     // MARK: - Artwork (#621)
 
     /// Cover-art URL per song id, from the tracks JS sends (play, setQueue, crossfadeTo).
