@@ -3287,7 +3287,14 @@ extension NativeAudioPlugin {
         return t
     }
 
-    @objc private func onLeaving() { saveQueue(leaving: true) }
+    @objc private func onLeaving() {
+        saveQueue(leaving: true)
+        // From here on the web app doesn't look after the queue. A short one is topped up while its song plays, not
+        // at the end of it: by then iOS may have put the app to sleep. What the web app has just asked for may still come.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            if let self, self.wantsToPlay, !self.webAppActive { self.refillIfNeeded() }
+        }
+    }
 
     /// The app ends when this returns.
     @objc private func onTerminate() {
