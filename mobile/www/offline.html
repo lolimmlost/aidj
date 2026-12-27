@@ -20,23 +20,28 @@
 </head>
 <body>
   <h1>Can't reach AIDJ</h1>
-  <p id="why">You're offline, or the server isn't answering. Songs stored on this iPhone still play.</p>
-  <button class="primary" onclick="openOffline()">Play stored songs</button>
-  <button class="secondary" onclick="retry()">Try again</button>
+  <p id="why">You're offline, or the server isn't answering. Songs stored on this iPhone still play, and AIDJ opens by itself as soon as it can.</p>
+  <button class="primary" onclick="openOffline(false)">Play stored songs</button>
+  <button class="secondary" id="again" onclick="retry()">Try again</button>
   <script>
-    function call(method) {
+    function call(method, options) {
       var cap = window.Capacitor;
       if (!cap || !cap.nativePromise) return Promise.reject(new Error('no native bridge'));
-      return cap.nativePromise('NativeAudio', method, {});
+      return cap.nativePromise('NativeAudio', method, options || {});
     }
-    function openOffline() {
-      call('openOffline').catch(function (e) {
+    function openOffline(auto) {
+      call('openOffline', { auto: !!auto }).catch(function (e) {
         document.getElementById('why').textContent = 'Offline mode is not available in this app version (' + e.message + ').';
       });
     }
-    function retry() { call('reloadApp').catch(function () { location.reload(); }); }
-    // Straight to the stored songs. The offline screen offers the way back once online.
-    openOffline();
+    function retry() {
+      var b = document.getElementById('again');
+      b.textContent = 'Trying…';
+      setTimeout(function () { b.textContent = 'Try again'; }, 5000);
+      call('reloadApp').catch(function () { location.reload(); });
+    }
+    // Straight to the stored songs. The app looks for the server and loads its page again (NativeReconnect.swift).
+    openOffline(true);
   </script>
 </body>
 </html>

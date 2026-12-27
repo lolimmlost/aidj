@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { hydrateRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -93,5 +95,29 @@ describe('NativeAudio bridge contract (TS ↔ ObjC ↔ Swift)', () => {
 
   it('the list Swift hands to a new page has the fields TypeScript reads', () => {
     expect(swiftListFields).toEqual(tsListFields);
+  });
+});
+
+/**
+ * The app loads its page again when the server can be reached again, and when a part of the page got lost on
+ * a bad connection. What it asks the page for that is in mobile/ios-plugin/NativeReconnect.swift.
+ */
+describe('how the app sees its page', () => {
+  const asked = /whatItIs = """\n([\s\S]*?)\n\s*"""/.exec(read('../../../../mobile/ios-plugin/NativeReconnect.swift'))?.[1];
+  const look = (page: Document) => new Function('document', `return ${asked}`)(page);
+  const page = (html: string) => new DOMParser().parseFromString(html, 'text/html');
+
+  it('tells a proxy that says the server is down from ours', () => {
+    expect(look(page('<!doctype html><h1>502 Bad gateway</h1>'))).toBe(0);
+    expect(look(page('<!doctype html><script type="module" src="/assets/index.js"></script>'))).toBe(1);
+  });
+
+  it('sees that the web app runs, as src/client.tsx starts it', () => {
+    const ours = page('<!doctype html><script type="module" src="/assets/index.js"></script>');
+    const root = hydrateRoot(ours, createElement('html'), { onRecoverableError: () => {} });
+    // React marks the document by itself. Should a new version stop that, this has to become a mark of our own:
+    // without it the app takes the page for a broken one.
+    expect(look(ours)).toBe(2);
+    root.unmount();
   });
 });

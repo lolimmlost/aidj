@@ -533,6 +533,7 @@ public class NativeAudioPlugin: CAPPlugin {
             DispatchQueue.main.async {
                 guard let self else { return }
                 let back = self.networkKind == .offline && kind != .offline
+                if self.networkKind != kind, #available(iOS 15.0, *) { Task { @MainActor in Connection.shared.network(up: kind != .offline) } }
                 self.onPath(path.status == .satisfied)
                 self.networkKind = kind
                 self.signIn?.online = kind != .offline
@@ -542,6 +543,11 @@ public class NativeAudioPlugin: CAPPlugin {
                 // Also right after launch: plays and likes left from a previous offline session.
                 if kind != .offline { self.flushOutbox() }
                 if back, #available(iOS 15.0, *) { Task { await self.settleSignIn() } }
+            }
+        }
+        if #available(iOS 15.0, *), let web = bridge?.webView, let server = serverOrigin {
+            Task { @MainActor in
+                Connection.shared.start(web, server: server, load: { [weak self] in self?.reloadServerPage() }, log: { [weak self] in self?.diag($0) })
             }
         }
         pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
@@ -1915,7 +1921,9 @@ public class NativeAudioPlugin: CAPPlugin {
 
     private var offlineController: UIViewController?
 
+    /// `auto`: the page's stand-in asks as it loads, not somebody who taps its button.
     @objc func openOffline(_ call: CAPPluginCall) {
+        let auto = call.getBool("auto") ?? false
         Task { @MainActor in
             // Offline the error page can ask before the shell is installed: give it a moment.
             if #available(iOS 15.0, *) {
@@ -1926,8 +1934,10 @@ public class NativeAudioPlugin: CAPPlugin {
             guard #available(iOS 15.0, *) else { return call.reject("Offline mode needs iOS 15") }
             // In the native shell the stored songs are a tab.
             if let tabs = NativeShell.tabs {
-                tabs.show(.device, remember: false)
-                self.diag("offline: showing stored songs (\(self.trackCache.totals().count))")
+                if Connection.shared.showSongsOnce() || !auto {
+                    tabs.showSongsOnPhone(byItself: auto)
+                    self.diag("offline: showing stored songs (\(self.trackCache.totals().count))")
+                }
                 return call.resolve()
             }
             guard self.offlineController == nil, let host = self.bridge?.viewController else { return call.resolve() }
@@ -1949,15 +1959,19 @@ public class NativeAudioPlugin: CAPPlugin {
         }
     }
 
-    /// Load the server's page again (from offline.html, or after offline mode).
+    /// "Try again" on offline.html.
     @objc func reloadApp(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
-            self.reloadServerPage()
+        Task { @MainActor in
+            if #available(iOS 15.0, *) { Connection.shared.tryAgain() } else { self.reloadServerPage() }
             call.resolve()
         }
     }
 
-    func reloadWebApp() { reloadServerPage() }
+    /// Load the server's page again.
+    func reloadWebApp() {
+        guard #available(iOS 15.0, *) else { return reloadServerPage() }
+        Task { @MainActor in Connection.shared.loadPage() }
+    }
 
     func storedSongs() -> [NativeTrackCache.StoredSong] { trackCache.storedSongs() }
 
@@ -2941,8 +2955,13 @@ extension NativeAudioPlugin: OfflinePlayer {
             }
             if let cookie { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
         }
-        let (data, resp) = try await requests.data(for: req)
+        let (data, resp): (Data, URLResponse)
+        do { (data, resp) = try await requests.data(for: req) } catch {
+            if #available(iOS 15.0, *), Self.isTransient(error as NSError) { await Connection.shared.noAnswer() }
+            throw error
+        }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if code >= 502, #available(iOS 15.0, *) { await Connection.shared.noAnswer() } // a proxy: the server is down
         if code == 401 {
             // The page may have a newer sign-in, or the server ended this one.
             if #available(iOS 15.0, *) { await settleSignIn() }
@@ -2951,6 +2970,12 @@ extension NativeAudioPlugin: OfflinePlayer {
         }
         guard (200..<300).contains(code) else { throw SubsonicError.failed("server answered \(code)") }
         return data
+    }
+
+    /// The server can be reached again.
+    func serverIsBack() {
+        flushOutbox()
+        refreshNowPlaying() // the song's cover, if it is missing
     }
 
     /// Send what waits in the outbox, each thing as the account it belongs to.

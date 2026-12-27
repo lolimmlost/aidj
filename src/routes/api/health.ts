@@ -3,7 +3,8 @@ import { sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 
 /**
- * GET /api/health — for Docker, Coolify and uptime monitors. No sign-in.
+ * GET /api/health — for Docker, Coolify and uptime monitors, and for the
+ * iPhone app while it looks for the server (Reconnect.swift). No sign-in.
  * Returns 200 when the database answers within 3 seconds and 503 when it
  * doesn't. It never includes error text, since anyone who can reach the URL
  * can call it. Server-only route (no component), so `db` never reaches the

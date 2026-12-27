@@ -450,6 +450,7 @@ struct ArtistView: View {
             }
         }
         .task { if albums.isEmpty { await load() } }
+        .whenServerIsBack { if error != nil { await load() } }
     }
 
     private func load() async {
@@ -627,6 +628,7 @@ struct SongListView: View {
             }
         }
         .task { if songs.isEmpty { await reload() } }
+        .whenServerIsBack { if error != nil { await reload() } }
     }
 
     private func reload() async {
@@ -836,6 +838,7 @@ struct HistoryView: View {
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
         .task { if entries.isEmpty { await more() } }
+        .whenServerIsBack { if error != nil { await more() } }
     }
 
     private func more() async {
@@ -950,6 +953,7 @@ struct AllArtistsView: View {
         .navigationTitle("Artists")
         .navigationBarTitleDisplayMode(.inline)
         .task { if artists.isEmpty { await load() } }
+        .whenServerIsBack { if error != nil { await load() } }
     }
 
     private func load() async {
@@ -992,6 +996,7 @@ struct AlbumListView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { if albums.isEmpty { await more() } }
+        .whenServerIsBack { if error != nil { await more() } }
     }
 
     private func more() async {
@@ -1046,6 +1051,7 @@ struct GenresView: View {
         .navigationTitle("Genres")
         .navigationBarTitleDisplayMode(.inline)
         .task { if genres.isEmpty { await load() } }
+        .whenServerIsBack { if error != nil { await load() } }
     }
 
     private func load() async {

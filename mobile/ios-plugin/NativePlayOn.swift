@@ -147,6 +147,12 @@ final class PlayOnModel: ObservableObject {
         Task { await link.close(); if on { await link.open() } }
     }
 
+    /// The server can be reached again: ask for the devices and speakers now, not at the next turn.
+    func lookAgain() {
+        offline = nil
+        (polledAt, saidHelloAt, askedPage) = (.distantPast, .distantPast, false)
+    }
+
     // MARK: Looking and listening
 
     private func turn() {
