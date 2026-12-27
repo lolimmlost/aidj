@@ -3,8 +3,8 @@ import Foundation
 /// A line of the lyrics with a time for every word: heard in the song's voice (`WordTimes`), or as
 /// long as that isn't known, a guess. Synced lyrics only say when a line begins, and most singers
 /// are quick with the words and hold the last one.
-public struct SungLine: Equatable, Sendable {
-    public struct Word: Equatable, Sendable {
+public struct SungLine: Hashable, Sendable {
+    public struct Word: Hashable, Sendable {
         public let text: String
         /// Seconds into the song.
         public let at: Double

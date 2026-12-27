@@ -31,23 +31,35 @@ public enum SongVoice {
         let first = max(0, min(Int(file.length) - 1, Int(start * from.sampleRate))), length = Int(min(Double(Int(file.length) - first), seconds * from.sampleRate))
         player.scheduleSegment(file, startingFrame: AVAudioFramePosition(first), frameCount: AVAudioFrameCount(length), at: nil)
         player.play()
-        let late = Int(isolation.latency * from.sampleRate), channels = Int(format.channelCount)
-        var out: [Float] = [], done = 0
-        out.reserveCapacity(length / 2 + 1)
+        let late = Int((isolation.latency * from.sampleRate).rounded()), channels = Int(format.channelCount)
+        var out = Halved(length / 2 + 1), done = 0
         while done < length + late {
             if isCancelled() { return nil }
             guard (try? engine.renderOffline(min(frames, AVAudioFrameCount(length + late - done)), to: buffer)) == .success, buffer.frameLength > 0, let data = buffer.floatChannelData else { return nil }
             // It comes out a little later than it goes in.
-            var i = max(0, late - done)
-            if (done + i - late) % 2 != 0 { i += 1 }
-            while i + 1 < Int(buffer.frameLength) {
+            let count = Int(buffer.frameLength)
+            for i in min(count, max(0, late - done))..<count {
                 var sum: Float = 0
-                for c in 0..<channels { sum += data[c][i] + data[c][i + 1] }
-                out.append(sum / Float(2 * channels))
-                i += 2
+                for c in 0..<channels { sum += data[c][i] }
+                out.add(sum / Float(channels))
             }
-            done += Int(buffer.frameLength)
+            done += count
         }
-        return (out, from.sampleRate / 2)
+        return (out.samples, from.sampleRate / 2)
+    }
+
+    /// Every two samples become one, also where one piece of sound ends and the next begins. A sample
+    /// lost there, and the words come 0.03 s earlier with every minute of the song.
+    struct Halved {
+        private(set) var samples: [Float] = []
+        private var waiting: Float?
+
+        init(_ count: Int) { samples.reserveCapacity(count) }
+
+        @inline(__always) mutating func add(_ x: Float) {
+            guard let first = waiting else { waiting = x; return }
+            samples.append((first + x) / 2)
+            waiting = nil
+        }
     }
 }

@@ -2071,14 +2071,6 @@ public class NativeAudioPlugin: CAPPlugin {
         return s
     }
 
-    /// Where the playing song is now, for a scene that caught up on it meanwhile.
-    func scenePosition(of song: ObjectIdentifier) -> Double? {
-        for deck in [deckA, deckB] {
-            if let item = deck.currentItem, ObjectIdentifier(item) == song { return deck === activeDeck ? currentPosition() : item.currentTime().seconds }
-        }
-        return nil
-    }
-
     /// How the tap and the speaker lie apart, for the log.
     func tapReport() -> String {
         let session = AVAudioSession.sharedInstance()

@@ -49,6 +49,14 @@ final class WordTimesTests: XCTestCase {
         XCTAssertEqual(lines[1].words.map(\.at), found[1])
     }
 
+    func testNoSampleIsLostBetweenTwoPieces() {
+        // The voice comes in pieces, and the first is seldom an even number of samples long.
+        var voice = SongVoice.Halved(0), next: Float = 0
+        for piece in [727, 4096, 4096, 1, 4096] { for _ in 0..<piece { voice.add(next); next += 1 } }
+        XCTAssertEqual(voice.samples.count, 13016 / 2)
+        for (i, x) in voice.samples.enumerated() where x != Float(2 * i) + 0.5 { return XCTFail("sample \(i) is \(x)") }
+    }
+
     func testSilenceAndNoFile() {
         let lyrics = Lyrics(synced: [LyricLine(time: 1, text: "Hello there"), LyricLine(time: 3, text: "Again")])
         let found = WordTimes(voice: [Float](repeating: 0, count: Int(5 * rate)), sampleRate: rate).match(lyrics.toHear)
