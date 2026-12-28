@@ -11,7 +11,8 @@ import { getSongsByIds } from '@/lib/services/navidrome';
 import type { Song } from '@/lib/types/song';
 import { auth } from '@/lib/auth/auth';
 import { db } from '@/lib/db';
-import { userPreferences, listeningHistory } from '@/lib/db/schema';
+import { listeningHistory } from '@/lib/db/schema';
+import { firstClean, hasSafeMode } from '@/lib/services/explicit-content';
 import { eq, and, gte } from 'drizzle-orm';
 
 // Types for queue context
@@ -254,73 +255,36 @@ export async function POST({ request }: { request: Request }) {
       // lately back in.
       const queueIds = queueSongIds ?? fullPlaylist?.map((s) => s.id) ?? excludeSongIds ?? [];
 
+      // Safe Mode: explicit songs fall out, so more are picked than wanted. Without that a drip, which is one song,
+      // was none at all about every second time.
+      const safeMode = userId ? await hasSafeMode(userId) : false;
+      const pool = (wanted: number) => (safeMode ? wanted * 4 + 4 : wanted);
+      const clean = (songs: Song[], wanted: number) => (safeMode ? firstClean(songs, wanted) : songs);
+
       // Check if we should use profile-based recommendations (drip-feed model)
       // Profile-based uses ZERO API calls - all from pre-computed database
       let result: { songs: Song[]; source: string } | undefined;
 
-      if (useProfileBased && userId) {
-        // Check if user has profile data
-        const profileDataExists = await hasProfileData(userId);
-
-        if (profileDataExists) {
-          console.log(`🎯 AI DJ: Using profile-based recommendations (zero API calls)`);
-
-          const profileSongs = await getProfileBasedRecommendations(
-            userId,
-            currentSong,
-            {
-              limit: batchSize || 1,
-              excludeSongIds: mergedExcludeSongIds,
-              excludeArtists: excludeArtists || [],
-              enforceDiversity: true,
-            }
-          );
-
-          if (profileSongs.length > 0) {
-            result = {
-              songs: profileSongs,
-              source: 'profile-based',
-            };
-            console.log(`✅ AI DJ: Got ${result.songs.length} recommendations from profile (zero API calls)`);
-          } else {
-            console.log(`⚠️ AI DJ: Profile pool exhausted, falling back to standard recommendations`);
-          }
-        }
-
-        if (!result) {
-          console.log(`⚠️ AI DJ: Profile unavailable or exhausted, falling back to standard recommendations`);
-          // Fall through to standard recommendations
-          result = await getRecommendations({
-            mode: 'similar',
-            currentSongId: currentSong.id,
-            currentSong: {
-              artist: currentSong.artist,
-              title: currentSong.title || currentSong.name,
-              genre: currentSong.genre || queueContext.genres[0],
-              bpm: currentSong.bpm,
-              key: currentSong.key,
-              energy: currentSong.energy,
-            },
-            limit: batchSize || 3,
+      if (useProfileBased && userId && await hasProfileData(userId)) {
+        console.log(`🎯 AI DJ: Using profile-based recommendations (zero API calls)`);
+        const wanted = batchSize || 1;
+        const songs = await clean(
+          await getProfileBasedRecommendations(userId, currentSong, {
+            limit: pool(wanted),
             excludeSongIds: mergedExcludeSongIds,
-            queueSongIds: queueIds,
             excludeArtists: excludeArtists || [],
-            queueContext,
-            userId,
-            djMatching: djMatchingEnabled ? {
-              enabled: true,
-              currentBpm: currentSong.bpm,
-              currentKey: currentSong.key,
-              currentEnergy: currentSong.energy,
-              minDJScore: djMatchingMinScore ?? 0.5,
-            } : undefined,
-          });
-          console.log(`✅ AI DJ: Got ${result.songs.length} recommendations from ${result.source}`);
-        }
-      } else {
-        // Use the unified recommendations service with 'similar' mode
-        // This uses Last.fm for song similarity
-        result = await getRecommendations({
+            enforceDiversity: true,
+          }),
+          wanted,
+        );
+        if (songs.length > 0) result = { songs, source: 'profile-based' };
+        else console.log(`⚠️ AI DJ: Profile pool exhausted, falling back to standard recommendations`);
+      }
+
+      if (!result) {
+        // The unified recommendations service with 'similar' mode
+        const wanted = batchSize || 3;
+        const { songs, source } = await getRecommendations({
           mode: 'similar',
           currentSongId: currentSong.id, // AudioMuse neighbours are keyed by Navidrome id
           currentSong: {
@@ -332,7 +296,7 @@ export async function POST({ request }: { request: Request }) {
             key: currentSong.key,
             energy: currentSong.energy,
           },
-          limit: batchSize || 3,
+          limit: pool(wanted),
           excludeSongIds: mergedExcludeSongIds,
           queueSongIds: queueIds,
           excludeArtists: excludeArtists || [],
@@ -347,9 +311,9 @@ export async function POST({ request }: { request: Request }) {
             minDJScore: djMatchingMinScore ?? 0.5,
           } : undefined,
         });
-
-        console.log(`✅ AI DJ: Got ${result.songs.length} recommendations from ${result.source}`);
+        result = { songs: await clean(songs, wanted), source };
       }
+      console.log(`✅ AI DJ: Got ${result.songs.length} recommendations from ${result.source}${safeMode ? ' (Safe Mode)' : ''}`);
 
       // Phase 4.1: Calculate artist fatigue for the recommended artists
       const artistFatigueCooldowns: Record<string, number> = {};
@@ -376,31 +340,6 @@ export async function POST({ request }: { request: Request }) {
         } catch (error) {
           console.warn('Artist fatigue calculation failed:', error);
           // Non-blocking - continue without fatigue data
-        }
-      }
-
-      // Safe Mode: filter explicit songs if user has safeMode enabled
-      if (userId && result.songs.length > 0) {
-        try {
-          const prefs = await db.select()
-            .from(userPreferences)
-            .where(eq(userPreferences.userId, userId))
-            .limit(1);
-
-          const safeMode = prefs[0]?.playbackSettings?.safeMode ?? false;
-
-          if (safeMode) {
-            const { filterExplicitSongs } = await import('@/lib/services/explicit-content');
-            const filtered = await filterExplicitSongs(result.songs);
-            const removedCount = result.songs.length - filtered.length;
-            if (removedCount > 0) {
-              console.log(`🔒 Safe Mode: Filtered ${removedCount} explicit song(s)`);
-            }
-            result.songs = filtered;
-          }
-        } catch (error) {
-          console.warn('Safe Mode filtering failed:', error);
-          // Non-blocking — continue with unfiltered results
         }
       }
 

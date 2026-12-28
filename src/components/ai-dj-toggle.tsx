@@ -55,14 +55,15 @@ export function AIDJToggle({ compact = false }: AIDJToggleProps) {
 
     try {
       // Update local store immediately for responsive UI
-      setAIDJEnabled(newState);
-      // Persist to database
-      await setRecommendationSettings({ aiDJEnabled: newState });
+      setAIDJEnabled(newState, { save: false });
+      // Persist to database (once, here)
+      // setRecommendationSettings reports failure by returning false, not throwing
+      if (!(await setRecommendationSettings({ aiDJEnabled: newState }))) throw new Error('save failed');
       // No toast - the button state change is enough visual feedback
     } catch (error) {
       console.error('Failed to update AI DJ setting:', error);
       // Revert on error
-      setAIDJEnabled(!newState);
+      setAIDJEnabled(!newState, { save: false });
       toast.error('Failed to toggle AI DJ');
     } finally {
       setIsUpdating(false);
@@ -73,24 +74,31 @@ export function AIDJToggle({ compact = false }: AIDJToggleProps) {
   // Only react to preferences changes (not audio store changes) to avoid
   // a race condition where the effect reverts a user toggle before the
   // async preference update completes.
+  //
+  // #486: this only copies — it never saves — and it waits until the account's preferences have
+  // loaded (userId set). Before that the store holds defaults (aiDJEnabled: false), and saving them
+  // turned AI DJ off for the account just by opening /dj.
+  const prefsLoaded = !!preferences.userId;
   useEffect(() => {
+    if (!prefsLoaded) return;
     const prefValue = preferences.recommendationSettings.aiDJEnabled;
     const currentAudioValue = useAudioStore.getState().aiDJEnabled;
     if (prefValue !== currentAudioValue) {
-      setAIDJEnabled(prefValue);
+      setAIDJEnabled(prefValue, { save: false });
     }
-  }, [preferences.recommendationSettings.aiDJEnabled, setAIDJEnabled]);
+  }, [prefsLoaded, preferences.recommendationSettings.aiDJEnabled, setAIDJEnabled]);
 
   // Switch toggle handler for full mode
   const handleSwitchToggle = async (checked: boolean) => {
     setIsUpdating(true);
     try {
-      setAIDJEnabled(checked);
-      await setRecommendationSettings({ aiDJEnabled: checked });
+      setAIDJEnabled(checked, { save: false });
+      // setRecommendationSettings reports failure by returning false, not throwing
+      if (!(await setRecommendationSettings({ aiDJEnabled: checked }))) throw new Error('save failed');
       // No toast - switch state is enough visual feedback
     } catch (error) {
       console.error('Failed to update AI DJ setting:', error);
-      setAIDJEnabled(!checked);
+      setAIDJEnabled(!checked, { save: false });
       toast.error('Failed to toggle AI DJ');
     } finally {
       setIsUpdating(false);

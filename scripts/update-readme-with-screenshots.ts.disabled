@@ -73,7 +73,7 @@ function generateReadme(screenshots: ScreenshotInfo[]): string {
     <a href="https://codecov.io/gh/lolimmlost/aidj"><img src="https://codecov.io/gh/lolimmlost/aidj/branch/main/graph/badge.svg" alt="Coverage"></a>
     <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react" alt="React 19">
     <img src="https://img.shields.io/badge/TypeScript-5.0-3178C6?logo=typescript" alt="TypeScript">
-    <img src="https://img.shields.io/badge/License-Unlicense-blue" alt="License">
+    <a href="./LICENSE"><img src="https://img.shields.io/github/license/lolimmlost/aidj?style=flat-square" alt="License: MIT"></a>
   </p>
 
   ${heroScreenshot ? `<img src="${heroScreenshot.path}" alt="AIDJ Dashboard" width="800">` : ''}
@@ -321,7 +321,7 @@ Contributions are welcome! Please:
 
 ## License
 
-This project is released into the public domain via the [Unlicense](./LICENSE).
+[MIT](./LICENSE)
 
 ---
 

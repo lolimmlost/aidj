@@ -69,6 +69,8 @@ export interface UseMediaSessionOptions {
   resumeContext?: () => Promise<boolean>;
   onPreviousTrack: () => void;
   onNextTrack: () => void;
+  /** false = this engine is off (the iOS native player owns playback). Default true. */
+  enabled?: boolean;
 }
 
 /**
@@ -96,6 +98,7 @@ export function useMediaSession({
   resumeContext,
   onPreviousTrack,
   onNextTrack,
+  enabled = true,
 }: UseMediaSessionOptions): void {
   // Debounce state refs (survive remounts during Bluetooth changes)
   const mediaSessionDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -207,6 +210,7 @@ export function useMediaSession({
 
   // Media Session effect
   useEffect(() => {
+    if (!enabled) return;
     if (!('mediaSession' in navigator)) return;
     // a copy that let go for a newer one keeps the lock screen clear (#445)
     if (isReleasedCopy()) return;
@@ -524,5 +528,5 @@ export function useMediaSession({
         // Ignore cleanup errors
       }
     };
-  }, [currentSong, setIsPlaying, markUserPause, onPreviousTrack, onNextTrack, getActiveDeck, debouncedMediaAction, deckARef, deckBRef, activeDeckRef, crossfadeInProgressRef, setGainImmediate, resumeContext]);
+  }, [enabled, currentSong, setIsPlaying, markUserPause, onPreviousTrack, onNextTrack, getActiveDeck, debouncedMediaAction, deckARef, deckBRef, activeDeckRef, crossfadeInProgressRef, setGainImmediate, resumeContext]);
 }

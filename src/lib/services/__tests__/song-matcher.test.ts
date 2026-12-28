@@ -11,6 +11,9 @@ import {
   calculateMatchScore,
   parseTitle,
   artistMatchSimilarity,
+  normalizeString,
+  stringSimilarity,
+  titleMatch,
 } from '../song-matcher';
 import type { ExportableSong } from '../playlist-export';
 import type { PlatformSearchResult } from '../song-matcher';
@@ -187,3 +190,49 @@ describe('feat credits and artist lists', () => {
   });
 });
 
+// #263: the old ASCII-only normalizer deleted every non-Latin letter, so any two
+// Cyrillic / Japanese / Greek titles became "" and scored a perfect title match.
+describe('non-Latin titles (#263)', () => {
+  const src = (title: string, artist: string): ExportableSong => ({ title, artist, platform: 'spotify' });
+  const cand = (title: string, artist: string): PlatformSearchResult => ({ platform: 'navidrome', platformId: title, title, artist });
+
+  it('keeps Cyrillic, Japanese and Greek letters', () => {
+    expect(normalizeString('плохохорошо')).toBe('плохохорошо');
+    expect(normalizeString('東京')).toBe('東京');
+    expect(normalizeString('ガンダム').length).toBeGreaterThan(0);
+    // Accent folding still applies, as it does for Latin titles
+    expect(normalizeString('Παράθυρο')).toBe('παραθυρο');
+    // Punctuation around non-Latin words is still dropped
+    expect(normalizeString('«Кино» — Группа крови!')).toBe('кино группа крови');
+  });
+
+  it('does not score two different non-Latin titles as identical', () => {
+    expect(stringSimilarity('плохохорошо', 'Кино')).toBeLessThan(0.5);
+    expect(stringSimilarity('東京', '大阪')).toBeLessThan(0.5);
+    expect(stringSimilarity('Παράθυρο', 'Ουρανός')).toBeLessThan(0.5);
+  });
+
+  it('scores equal non-Latin titles as identical', () => {
+    expect(stringSimilarity('плохохорошо', 'плохохорошо')).toBe(1);
+    expect(stringSimilarity('ガンダム', 'ガンダム')).toBe(1);
+    expect(stringSimilarity('Παράθυρο', 'παράθυρο')).toBe(1);
+  });
+
+  it('scores empty against empty as 0, not a perfect match', () => {
+    expect(stringSimilarity('', '')).toBe(0);
+    expect(stringSimilarity('!!!', '???')).toBe(0);
+  });
+
+  it('never auto-matches a different non-Latin song by the same artist', () => {
+    const r = calculateMatchScore(src('плохохорошо', 'iskrit'), cand('Кино', 'iskrit'));
+    expect(['high', 'exact']).not.toContain(r.confidence);
+  });
+
+  it('matches the real non-Latin title, not two empty strings', () => {
+    const r = calculateMatchScore(src('iskrit – плохохорошо', 'iskrit'), cand('[iskrit, ioneweb] плохохорошо', 'iskrit'));
+    // Before #263 the title part scored 0 here; the match rested on the artist alone.
+    expect(titleMatch('iskrit – плохохорошо', '[iskrit, ioneweb] плохохорошо').similarity).toBeGreaterThan(0.6);
+    expect(r.reason).toMatch(/Title/);
+    expect(r.confidence).not.toBe('none');
+  });
+});

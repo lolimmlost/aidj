@@ -1,6 +1,7 @@
 import { useRef, useCallback, useState, useEffect } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { externalAudioOwner } from '@/lib/utils/audio-owner';
+import { isArriving } from '@/lib/utils/deck-download';
 
 export interface WebAudioGraph {
   audioContextRef: React.RefObject<AudioContext | null>;
@@ -21,7 +22,21 @@ export interface WebAudioGraph {
 
 // --- Helpers (pure, no hooks) ---
 
+/**
+ * Whether we're inside a user gesture right now. Unknown (no
+ * navigator.userActivation, iOS before 16.4) counts as yes, which keeps the
+ * behaviour those browsers had.
+ */
+export function hasTransientUserActivation(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  const ua = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+  return ua ? ua.isActive : true;
+}
+
 import { hasRealSong } from './useDualDeckAudio';
+
+/** Nothing of the song is there yet, but it is coming (#422): no sound to repair, and a reload would start it over. */
+const nothingYet = (deck: HTMLAudioElement) => deck.readyState === 0 && isArriving(deck);
 
 /** Compute an equal-power (sin²/cos²) curve value at position t ∈ [0,1]. */
 function equalPowerValue(start: number, end: number, t: number): number {
@@ -143,6 +158,19 @@ export function useWebAudioGraph(): WebAudioGraph {
       }
 
       const ctx = new AudioContextClass();
+
+      // #583: outside a user gesture iOS creates the context 'suspended', and
+      // createMediaElementSource below would move both decks into it for good:
+      // the song keeps playing, silently, until a resume finally sticks. Without
+      // a live gesture, only build the graph on a context that already runs
+      // (desktop browsers allow that once the page has been used); otherwise
+      // leave the decks on their plain elements until the next tap.
+      if (ctx.state !== 'running' && !hasTransientUserActivation()) {
+        console.warn(`[WEB AUDIO] Not creating the graph outside a tap: context would start "${ctx.state}" (#583)`);
+        Promise.resolve().then(() => ctx.close?.()).catch(() => { /* already closed */ });
+        return false;
+      }
+
       audioContextRef.current = ctx;
       lastSampleRateRef.current = ctx.sampleRate;
 
@@ -672,7 +700,7 @@ export function useWebAudioGraph(): WebAudioGraph {
           const active = findActiveDeck();
 
           // 3. Fade in masterGain — the only audible transition
-          if (active && needsResync) {
+          if (active && needsResync && !nothingYet(active.deck)) {
             // Long interruption (app switch) — the audio pipeline stays pitch-shifted
             // for seconds after a simple seek. Force a full source reload to reset it:
             // save position → reload src → seek → play → fade in.
@@ -772,7 +800,7 @@ export function useWebAudioGraph(): WebAudioGraph {
 
           const active = findActiveDeck();
 
-          if (active && visNeedsResync) {
+          if (active && visNeedsResync && !nothingYet(active.deck)) {
             // Long interruption — do hard resync to fix pitch artifacts
             // (same logic as the statechange handler)
             if (deckA) deckA.volume = 0;

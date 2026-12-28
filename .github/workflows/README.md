@@ -33,6 +33,10 @@ This workflow runs on every push to `main` and every pull request targeting `mai
   - Uses Gitleaks to detect common secrets in the codebase
   - Requires `GITHUB_TOKEN` (automatically available in GitHub Actions)
 
+### swift.yml - Swift tests
+
+Runs `swift test` for AIDJKit (`mobile/ios/AIDJKit`), the Swift core of the iOS app, on a GitHub macOS runner. It runs on every pull request to `main`, on pushes to `main` that touch `mobile/ios/`, and by hand from the Actions tab. The Capacitor plugin in `mobile/ios-plugin/` isn't covered, because it builds only inside the Xcode app.
+
 ## Required Secrets
 
 For full functionality, configure these repository secrets in GitHub Settings:

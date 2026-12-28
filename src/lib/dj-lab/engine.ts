@@ -198,6 +198,8 @@ export class LabEngine {
   /** auto-picks that failed in a row; auto-lock pauses at AUTO_FAIL_LIMIT */
   private autoFails = 0;
   private setId = '';
+  /** the saved set this one replays (#569) */
+  private replayOf: string | undefined;
   private setStartedAt = '';
   /** the set tempo the set started at (a tempo jump moves snap.setBpm) */
   private startBpm = 0;
@@ -270,6 +272,7 @@ export class LabEngine {
       updatedAt: new Date().toISOString(),
       setBpm: this.startBpm || this.snap.setBpm,
       mode: this.snap.mode,
+      ...(this.replayOf ? { replayOf: this.replayOf } : {}),
       tracks: history.map((h) => ({
         id: h.song.id,
         title: h.song.title,
@@ -490,7 +493,7 @@ export class LabEngine {
    * Start a set on `song`, from its first bar (or `fromBar`). With `replay`, auto-lock locks those
    * songs in order, each with the choices it had last time, then goes back to its own picks.
    */
-  async start(song: LabSong, fromBar?: number, replay?: { name: string; entries: ReplayEntry[]; loop?: boolean }) {
+  async start(song: LabSong, fromBar?: number, replay?: { name: string; entries: ReplayEntry[]; loop?: boolean; of?: string }) {
     this.stop();
     const ctx = this.unlockAudio();
     this.skipped.clear();
@@ -498,6 +501,7 @@ export class LabEngine {
     const loop = !!replay?.loop && replay.entries.length > 0;
     // a loop keeps the opener in the list, so the last song mixes back into it
     this.replayQueue = replay ? (loop ? [{ song }, ...replay.entries] : replay.entries) : [];
+    this.replayOf = replay?.of;
     this.replayCursor = loop ? 1 : 0;
     this.set({
       choices: {},

@@ -1,58 +1,91 @@
-# AIDJ Screenshots
+# AIDJ Screenshots Gallery
 
-> AIDJ 1.6, the glass design. Captured 2026-11-28 with Playwright against a local copy of the app: desktop at 1440 × 900, iPhone at 393 × 852.
+> Auto-generated on 2026-01-25
 
-## Desktop
+## Glass design (v1.6.0, December 2026)
 
-### Home
-![Home: recent playlists and mixes, with the now-playing panel](./dashboard.png)
+### Desktop
 
-### Search
-![Search results for Fleetwood Mac: the artist and their albums](./search.png)
+#### Home
+![Home](./glass-desktop-home.webp)
 
-### Artists
-![Artists A–Z with a find box and sort chips](./library-artists.png)
+#### Now Playing
+![Now Playing](./glass-desktop-nowplaying.webp)
 
-### Artist
-![Fleetwood Mac's artist page with popular songs](./artist.png)
+#### Artist page
+![Artist page](./glass-desktop-artist.webp)
 
-### Album
-![The Rumours album page](./album.png)
+#### Album
+![Album](./glass-desktop-album.webp)
 
-### Playlists
-![Playlists library with Liked Songs pinned and filter chips](./playlists.png)
+#### Playlists
+![Playlists](./glass-desktop-playlists.webp)
 
-### Discover
-![Discover: recommendations for the time of day](./dashboard-discover.png)
+#### Transition Lab
+![Transition Lab](./glass-desktop-lab.webp)
 
-### Analytics
-![Music Analytics: feedback, acceptance rate, new artists and top liked artists](./dashboard-analytics.png)
+### Phone
 
-### Music Identity
-![Music Identity: monthly and yearly listening summaries](./music-identity.png)
+<p>
+  <img src="./glass-mobile-home.webp" alt="Home" width="240">
+  <img src="./glass-mobile-nowplaying.webp" alt="Now Playing" width="240">
+  <img src="./glass-mobile-artist.webp" alt="Artist page" width="240">
+  <img src="./glass-mobile-album.webp" alt="Album" width="240">
+  <img src="./glass-mobile-playlists.webp" alt="Playlists" width="240">
+  <img src="./glass-mobile-lab.webp" alt="Transition Lab" width="240">
+</p>
 
-## iPhone
+## Earlier design (before v1.6.0)
 
-### Home
-![Home on iPhone](./mobile-dashboard.png)
+## Desktop Views
 
-### Search
-![Search on iPhone: Fleetwood Mac as the top result, then songs](./mobile-search.png)
+### Login page
+![Login page](./login.png)
 
-### Artists
-![Artists A–Z on iPhone with the letter rail](./mobile-library.png)
+### Main dashboard overview
+![Main dashboard overview](./dashboard.png)
 
-### Artist
-![it's murph's artist page on iPhone](./mobile-artist.png)
+### Listening analytics
+![Listening analytics](./dashboard-analytics.png)
 
-### Album
-![The Rumours album page on iPhone](./mobile-album.png)
+### Music discovery page
+![Music discovery page](./dashboard-discover.png)
 
-### Playlists
-![Playlists library on iPhone](./mobile-playlists.png)
+### Artists grid view
+![Artists grid view](./library-artists.png)
 
-### Liked Songs
-![Liked Songs on iPhone](./mobile-liked-songs.png)
+### Playlists overview
+![Playlists overview](./playlists.png)
 
-### Player
-![Full-screen player on iPhone: the spinning record, synced lyrics and a waveform](./mobile-player.png)
+### DJ Set Builder
+![DJ Set Builder](./dj-set-builder.png)
+
+### DJ Settings (AI DJ configuration)
+![DJ Settings (AI DJ configuration)](./dj-settings.png)
+
+### Music Identity - Your listening personality
+![Music Identity - Your listening personality](./music-identity.png)
+
+### Settings overview
+![Settings overview](./settings.png)
+
+### Playback settings
+![Playback settings](./settings-playback.png)
+
+### YouTube downloader
+![YouTube downloader](./downloads-youtube.png)
+
+## Mobile Views
+
+### Mobile dashboard view
+![Mobile dashboard view](./mobile-dashboard.png)
+
+### Mobile library view
+![Mobile library view](./mobile-library.png)
+
+### Mobile player view
+![Mobile player view](./mobile-player.png)
+
+---
+
+*Screenshots captured with Playwright*

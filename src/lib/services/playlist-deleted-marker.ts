@@ -28,3 +28,6 @@ export function stripDeletedMarker(description: string | null): string | null {
   const cleaned = description.replace(MARKER_RE, '');
   return cleaned.length > 0 ? cleaned : null;
 }
+
+/** Name prefix of the temporary playlists smart playlist previews create in Navidrome. */
+export const PREVIEW_PLAYLIST_PREFIX = '__aidj_preview_';

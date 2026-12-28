@@ -9,10 +9,11 @@
   <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript">
   <img src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4">
   <img src="https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL">
+  <a href="#ios-app"><img src="https://img.shields.io/badge/iOS_app-beta-000000?style=flat-square&logo=apple&logoColor=white" alt="iOS app: beta"></a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/dashboard.png" alt="AIDJ Home on desktop in the glass design: recent playlists and mixes, with the now-playing panel on the right" width="800">
+  <img src="docs/screenshots/glass-desktop-home.webp" alt="AIDJ Home" width="800">
 </p>
 
 ---
@@ -21,25 +22,52 @@
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/artist.png" alt="Artist page for Fleetwood Mac with popular songs" width="400"></td>
-    <td><img src="docs/screenshots/album.png" alt="Album page for Rumours" width="400"></td>
+    <td><img src="docs/screenshots/glass-desktop-nowplaying.webp" alt="Now Playing" width="400"></td>
+    <td><img src="docs/screenshots/glass-desktop-lab.webp" alt="Transition Lab" width="400"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/playlists.png" alt="Playlists library with Liked Songs pinned" width="400"></td>
-    <td><img src="docs/screenshots/music-identity.png" alt="Music Identity: monthly listening summaries" width="400"></td>
+    <td><img src="docs/screenshots/glass-desktop-artist.webp" alt="Artist page" width="400"></td>
+    <td><img src="docs/screenshots/glass-desktop-playlists.webp" alt="Playlists" width="400"></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/mobile-dashboard.png" alt="Home on iPhone" width="200"></td>
-    <td><img src="docs/screenshots/mobile-search.png" alt="Search on iPhone" width="200"></td>
-    <td><img src="docs/screenshots/mobile-artist.png" alt="Artist page on iPhone" width="200"></td>
-    <td><img src="docs/screenshots/mobile-player.png" alt="Full-screen player on iPhone: the record, synced lyrics and a waveform" width="200"></td>
+    <td><img src="docs/screenshots/glass-mobile-home.webp" alt="Home on a phone" width="200"></td>
+    <td><img src="docs/screenshots/glass-mobile-nowplaying.webp" alt="Now Playing on a phone" width="200"></td>
+    <td><img src="docs/screenshots/glass-mobile-lab.webp" alt="Transition Lab on a phone" width="200"></td>
+    <td><img src="docs/screenshots/glass-mobile-album.webp" alt="Album on a phone" width="200"></td>
   </tr>
 </table>
 
 > [See full screenshot gallery](docs/screenshots/GALLERY.md)
+
+---
+
+## iOS App
+
+**Your library in your pocket, and it keeps playing with the phone locked.**
+
+AIDJ for iPhone wraps the full web app in a native shell with a native audio
+engine, so it behaves like a real music app instead of a browser tab that iOS
+pauses:
+
+- **Keeps playing locked.** A native AVPlayer engine owns playback, crossfades and song changes, so the music doesn't stop when the screen goes dark.
+- **Real lock-screen controls.** Play, pause, Next, Back, scrubbing and **Like** (★) from the lock screen, Control Center, headphones and car Bluetooth, with **album art**.
+- **The queue keeps going.** Native holds the next 50 songs, repeat one and repeat all work locked, AI DJ tops the queue up whenever the app wakes, and unplayable songs are skipped instead of stalling.
+- **Recovers by itself.** It rides out stalls, network switches and audio interruptions, and resumes where it left off.
+- **Native DJ (beta).** Two decks straight from a playlist or your liked songs: cues, EQ with kills, filters, tempo sync, bar-aligned mixes, an auto mode and "best next" picks.
+
+> **Status: beta.** Not on the App Store yet. Build it on a Mac with
+> [`mobile/build-ios.sh`](mobile/build-ios.sh), pointed at your own AIDJ server
+> (`CAP_SERVER_URL`), and sideload the `.ipa`:
+>
+> - With a free Apple ID the install lasts **7 days**, then you re-sign it. A paid developer account gives you TestFlight instead.
+> - Needs **iOS 13+**; the native DJ needs **iOS 15+**.
+>
+> [`mobile/README.md`](mobile/README.md) covers building, installing and how playback is split;
+> [`mobile/ios/README.md`](mobile/ios/README.md) the native code and the road to a full SwiftUI app
+> ([#560](https://github.com/lolimmlost/aidj/issues/560)).
 
 ---
 
@@ -74,7 +102,7 @@
 
 - Multi-provider LLM support (Ollama, Anthropic, OpenRouter, GLM)
 - 7-signal blended scoring engine:
-  - Last.fm similarity (crowdsourced from billions of scrobbles)
+  - Last.fm similarity (crowdsourced from billions of scrobbles; needs a Last.fm Pro account, see [Last.fm Scrobbling](#lastfm-scrobbling))
   - Compound history correlation with recency decay
   - DJ match scoring (BPM, energy, harmonic key compatibility)
   - User feedback weighting (thumbs up/down)
@@ -128,7 +156,7 @@
 
 - Create, edit, drag-and-drop reorder
 - Collaborative playlists with real-time song suggestions
-- Import/export (M3U, JSON)
+- Import/export (M3U, JSON); import from Spotify CSV exports (Exportify, Chosic), or straight from your Spotify account (needs Spotify Premium)
 - Navidrome two-way sync
 - Liked songs auto-sync from starred songs
 
@@ -156,7 +184,8 @@
 | Database | [PostgreSQL](https://www.postgresql.org/) + [Drizzle ORM](https://orm.drizzle.team/) (22 schemas, 30 migrations) |
 | Auth | [Better Auth](https://www.better-auth.com/) (email/password, two-factor by authenticator app or email code, optional GitHub / Google OAuth) |
 | Charts | [Recharts](https://recharts.org/) |
-| Audio | Web Audio API, dual-deck crossfade engine |
+| Audio | Web Audio API, dual-deck crossfade engine (browser); AVPlayer and AVAudioEngine (iOS app) |
+| iOS app | [Capacitor 6](https://capacitorjs.com/) shell + Swift: a native audio plugin, a SwiftUI DJ screen, and AIDJKit, a Capacitor-free Swift core tested with `swift test` |
 | Real-time | WebSocket (cross-device sync, collaborative playlists) |
 | Testing | [Vitest](https://vitest.dev/) + [React Testing Library](https://testing-library.com/), [Playwright](https://playwright.dev/) E2E |
 | CI/CD | GitHub Actions, Cloudflare Pages |
@@ -171,10 +200,10 @@
 | [PostgreSQL](https://www.postgresql.org/) | Application database | Yes |
 | [Aurral](https://aurral.com/) | Artist metadata enrichment & similar artist discovery (MusicBrainz) | Optional |
 | [Ollama](https://ollama.com/) / [Anthropic](https://www.anthropic.com/) / [OpenRouter](https://openrouter.ai/) | AI DJ, mood translation, playlist generation | Optional |
-| [Last.fm](https://www.last.fm/) | Similar tracks/artists, scrobble forwarding | Optional |
+| [Last.fm](https://www.last.fm/) | Similar tracks/artists (**needs Last.fm Pro**), scrobble forwarding | Optional |
 | [Lidarr](https://lidarr.audio/) | Music acquisition & monitoring | Optional |
 | [MeTube](https://github.com/alexta69/MeTube) | YouTube audio downloads | Optional |
-| [Spotify](https://developer.spotify.com/) | Metadata lookup (no streaming) | Optional |
+| [Spotify](https://developer.spotify.com/) | Metadata lookup, playlist import from your account (**needs Spotify Premium**; no streaming) | Optional |
 | [Deezer](https://developers.deezer.com/) | Explicit content detection, cover art, metadata | Optional |
 | [LRCLIB](https://lrclib.net/) | Synced lyrics lookup | Optional |
 | [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) | Sonic analysis: "sounds like" similarity and smooth track paths ([planned, #314](https://github.com/lolimmlost/aidj/issues/314)) | Optional |
@@ -231,6 +260,10 @@ Happens automatically during playback — AIDJ sends "now playing" when a song s
 2. **Link your account** — log into Navidrome's web UI, go to Personal Settings, and click "Link to Last.fm". This authorizes Navidrome to scrobble on your behalf via OAuth.
 
 3. **AIDJ (optional)** — set `LASTFM_API_KEY` in your `.env` to enable Last.fm-powered features (similar tracks, similar artists, discovery recommendations). This is a read-only key and is not required for scrobbling.
+
+> **Last.fm Pro required for similar tracks and artists.** Since December 2026, Last.fm answers `track.getSimilar` and `artist.getSimilar` with *"Pro Required"* (error 33) unless the account that owns the API key has an active [Last.fm Pro](https://www.last.fm/pro) subscription. Without Pro, scrobbling still works, but AIDJ gets no Last.fm similarity, and "More like this" and the AI DJ fall back to other signals.
+
+> **Spotify Premium required for importing from your Spotify account.** Importing a playlist by signing in to Spotify needs a Spotify Premium account. Without Premium, export the playlist as CSV (for example with [Exportify](https://exportify.app/) or Chosic) and import the file instead.
 
 
 ### Environment Variables
@@ -306,6 +339,11 @@ src/
 │   ├── settings/        # Playback, services, profile, notifications
 │   └── tasks/           # Background task management
 └── styles.css
+
+mobile/                  # iOS app (see mobile/README.md)
+├── build-ios.sh         # Builds the unsigned .ipa on a Mac
+├── ios-plugin/          # Capacitor bridge: NativeAudioPlugin (AVPlayer engine), NativeDJ (two-deck DJ)
+└── ios/AIDJKit/         # Capacitor-free Swift core: models, server client, mix math (+ tests)
 ```
 
 ---

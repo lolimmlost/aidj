@@ -69,7 +69,7 @@ describe('helpers', () => {
   });
   it('isGuestEmail', () => {
     expect(isGuestEmail('guest-1a2b@guest.aidj-demo.invalid')).toBe(true);
-    expect(isGuestEmail('juan@appahouse.com')).toBe(false);
+    expect(isGuestEmail('ana@aidj.test')).toBe(false);
     expect(isGuestEmail(undefined)).toBe(false);
   });
 });

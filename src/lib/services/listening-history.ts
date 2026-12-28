@@ -60,6 +60,21 @@ const DEFAULT_LOOKBACK_DAYS = 7;
 const SKIP_MIN_PLAY_SECONDS = 5; // Must play at least 5 seconds to count as a skip (not accidental)
 const SKIP_MAX_PERCENTAGE = 0.3; // Less than 30% played = skip
 
+// A phone's plays can wait for months (no signal, or another account signed in on it). A year is as
+// far back as anything looks (history, stats "year"): older than that is a clock that was never set.
+const MAX_PLAY_AGE_DAYS = 365;
+
+/**
+ * When a play started, as the client says it (ms since 1970, like Subsonic's scrobble `time`).
+ * In the future or older than a year, the client's clock is wrong: now is the better guess, and
+ * a wrong clock must not cost a play. Nothing may be stored in the future: "recent" would keep it
+ * on top, and the stats, which end now, would leave it out.
+ */
+export function playStart(startedAt: number, now: number = Date.now()): Date {
+  const oldest = now - MAX_PLAY_AGE_DAYS * 24 * 60 * 60 * 1000;
+  return new Date(startedAt >= oldest && startedAt <= now ? startedAt : now);
+}
+
 export async function recordSongPlay(
   userId: string,
   song: {
@@ -76,7 +91,10 @@ export async function recordSongPlay(
    * recommendations apart from manual clicks / radio / autoplay. Not
    * persisted to DB yet — log-only for first iteration. */
   source?: string,
-): Promise<void> {
+  /** When it started (ms since 1970), if the client knows; without it, it counts as played now.
+   * A play sent with it can be sent again: it is stored once. */
+  startedAt?: number,
+): Promise<{ isNew: boolean; playedAt: Date }> {
   const completed = playDuration && song.duration
     ? (playDuration / song.duration >= COMPLETION_THRESHOLD ? 1 : 0)
     : 0;
@@ -118,7 +136,23 @@ export async function recordSongPlay(
     source: source ?? null,
   };
 
-  await db.insert(listeningHistory).values(record);
+  const playedAt = startedAt === undefined ? new Date() : playStart(startedAt);
+  if (startedAt === undefined) {
+    await db.insert(listeningHistory).values(record);
+  } else {
+    // A phone that never got our answer sends the play again. One user's song can't start twice at
+    // the same moment, so that is the row's id: the database takes it once, also when both arrive
+    // together. The id has the time as it was sent: `playedAt` may differ between the two.
+    const added = await db
+      .insert(listeningHistory)
+      .values({ ...record, id: `${userId}:${song.songId}:${startedAt}`, playedAt })
+      .onConflictDoNothing({ target: listeningHistory.id })
+      .returning({ id: listeningHistory.id });
+    if (added.length === 0) {
+      console.log(`📊 [ListeningHistory] Already have this play: ${song.artist} - ${song.title} (${playedAt.toISOString()})`);
+      return { isNew: false, playedAt };
+    }
+  }
 
   console.log(`📊 [ListeningHistory] Recorded play: ${song.artist} - ${song.title} (source=${source ?? 'unknown'}, completed: ${completed === 1}, skipped: ${skipDetected === 1})`);
 
@@ -126,6 +160,7 @@ export async function recordSongPlay(
   fetchAndStoreSimilarTracks(song.artist, song.title).catch(err => {
     console.warn('⚠️ [ListeningHistory] Failed to fetch similar tracks:', err);
   });
+  return { isNew: true, playedAt };
 }
 
 /**
@@ -851,5 +886,6 @@ export {
   DEFAULT_LOOKBACK_DAYS,
   SKIP_MIN_PLAY_SECONDS,
   SKIP_MAX_PERCENTAGE,
+  MAX_PLAY_AGE_DAYS,
   fetchAndStoreSimilarTracks,
 };

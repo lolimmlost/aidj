@@ -24,10 +24,12 @@ import { Route as ApiAuthOptionsRouteImport } from './routes/api/auth-options'
 import { Route as ApiCacheRouteImport } from './routes/api/cache'
 import { Route as ApiConfigRouteImport } from './routes/api/config'
 import { Route as ApiDebugLibraryRouteImport } from './routes/api/debug-library'
+import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiPlaylistRouteImport } from './routes/api/playlist'
 import { Route as ApiPreferencesRouteImport } from './routes/api/preferences'
 import { Route as ApiRecommendationsRouteImport } from './routes/api/recommendations'
 import { Route as ApiSearchRouteImport } from './routes/api/search'
+import { Route as ApiServerInfoRouteImport } from './routes/api/server-info'
 import { Route as DashboardIndexRouteImport } from './routes/dashboard/index'
 import { Route as DashboardAnalyticsRouteImport } from './routes/dashboard/analytics'
 import { Route as DashboardDiscoverRouteImport } from './routes/dashboard/discover'
@@ -36,6 +38,7 @@ import { Route as DashboardGenerateRouteImport } from './routes/dashboard/genera
 import { Route as DashboardHistoryRouteImport } from './routes/dashboard/history'
 import { Route as DashboardLibraryGrowthRouteImport } from './routes/dashboard/library-growth'
 import { Route as DashboardMoodTimelineRouteImport } from './routes/dashboard/mood-timeline'
+import { Route as DebugNativeAudioRouteImport } from './routes/debug/native-audio'
 import { Route as DjIndexRouteImport } from './routes/dj/index'
 import { Route as DjLabRouteImport } from './routes/dj/lab'
 import { Route as DjSetBuilderRouteImport } from './routes/dj/set-builder'
@@ -53,6 +56,7 @@ import { Route as PlaylistsIdRouteImport } from './routes/playlists/$id'
 import { Route as PlaylistsRecentRouteImport } from './routes/playlists/recent'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as TasksIndexRouteImport } from './routes/tasks/index'
+import { Route as ApiAdminInvitesRouteImport } from './routes/api/admin/invites'
 import { Route as ApiAdminStatsRouteImport } from './routes/api/admin/stats'
 import { Route as ApiAiDjRecommendationsRouteImport } from './routes/api/ai-dj/recommendations'
 import { Route as ApiAurralDiscoverRouteImport } from './routes/api/aurral/discover'
@@ -289,6 +293,11 @@ const ApiDebugLibraryRoute = ApiDebugLibraryRouteImport.update({
   path: '/api/debug-library',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiHealthRoute = ApiHealthRouteImport.update({
+  id: '/api/health',
+  path: '/api/health',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPlaylistRoute = ApiPlaylistRouteImport.update({
   id: '/api/playlist',
   path: '/api/playlist',
@@ -307,6 +316,11 @@ const ApiRecommendationsRoute = ApiRecommendationsRouteImport.update({
 const ApiSearchRoute = ApiSearchRouteImport.update({
   id: '/api/search',
   path: '/api/search',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiServerInfoRoute = ApiServerInfoRouteImport.update({
+  id: '/api/server-info',
+  path: '/api/server-info',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DashboardIndexRoute = DashboardIndexRouteImport.update({
@@ -349,6 +363,11 @@ const DashboardMoodTimelineRoute = DashboardMoodTimelineRouteImport.update({
   id: '/mood-timeline',
   path: '/mood-timeline',
   getParentRoute: () => DashboardRouteRoute,
+} as any)
+const DebugNativeAudioRoute = DebugNativeAudioRouteImport.update({
+  id: '/debug/native-audio',
+  path: '/debug/native-audio',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const DjIndexRoute = DjIndexRouteImport.update({
   id: '/dj/',
@@ -433,6 +452,11 @@ const SettingsIndexRoute = SettingsIndexRouteImport.update({
 const TasksIndexRoute = TasksIndexRouteImport.update({
   id: '/tasks/',
   path: '/tasks/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAdminInvitesRoute = ApiAdminInvitesRouteImport.update({
+  id: '/api/admin/invites',
+  path: '/api/admin/invites',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAdminStatsRoute = ApiAdminStatsRouteImport.update({
@@ -1315,10 +1339,12 @@ export interface FileRoutesByFullPath {
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
   '/api/debug-library': typeof ApiDebugLibraryRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/playlist': typeof ApiPlaylistRoute
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
   '/api/search': typeof ApiSearchRoute
+  '/api/server-info': typeof ApiServerInfoRoute
   '/dashboard/analytics': typeof DashboardAnalyticsRoute
   '/dashboard/discover': typeof DashboardDiscoverRoute
   '/dashboard/discovery-analytics': typeof DashboardDiscoveryAnalyticsRoute
@@ -1326,6 +1352,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/history': typeof DashboardHistoryRoute
   '/dashboard/library-growth': typeof DashboardLibraryGrowthRoute
   '/dashboard/mood-timeline': typeof DashboardMoodTimelineRoute
+  '/debug/native-audio': typeof DebugNativeAudioRoute
   '/dj/lab': typeof DjLabRoute
   '/dj/set-builder': typeof DjSetBuilderRoute
   '/dj/settings': typeof DjSettingsRoute
@@ -1345,6 +1372,7 @@ export interface FileRoutesByFullPath {
   '/playlists/': typeof PlaylistsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/tasks/': typeof TasksIndexRoute
+  '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
@@ -1520,10 +1548,12 @@ export interface FileRoutesByTo {
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
   '/api/debug-library': typeof ApiDebugLibraryRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/playlist': typeof ApiPlaylistRoute
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
   '/api/search': typeof ApiSearchRoute
+  '/api/server-info': typeof ApiServerInfoRoute
   '/dashboard/analytics': typeof DashboardAnalyticsRoute
   '/dashboard/discover': typeof DashboardDiscoverRoute
   '/dashboard/discovery-analytics': typeof DashboardDiscoveryAnalyticsRoute
@@ -1531,6 +1561,7 @@ export interface FileRoutesByTo {
   '/dashboard/history': typeof DashboardHistoryRoute
   '/dashboard/library-growth': typeof DashboardLibraryGrowthRoute
   '/dashboard/mood-timeline': typeof DashboardMoodTimelineRoute
+  '/debug/native-audio': typeof DebugNativeAudioRoute
   '/dj/lab': typeof DjLabRoute
   '/dj/set-builder': typeof DjSetBuilderRoute
   '/dj/settings': typeof DjSettingsRoute
@@ -1549,6 +1580,7 @@ export interface FileRoutesByTo {
   '/playlists': typeof PlaylistsIndexRoute
   '/settings': typeof SettingsIndexRoute
   '/tasks': typeof TasksIndexRoute
+  '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
@@ -1727,10 +1759,12 @@ export interface FileRoutesById {
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
   '/api/debug-library': typeof ApiDebugLibraryRoute
+  '/api/health': typeof ApiHealthRoute
   '/api/playlist': typeof ApiPlaylistRoute
   '/api/preferences': typeof ApiPreferencesRoute
   '/api/recommendations': typeof ApiRecommendationsRouteWithChildren
   '/api/search': typeof ApiSearchRoute
+  '/api/server-info': typeof ApiServerInfoRoute
   '/dashboard/analytics': typeof DashboardAnalyticsRoute
   '/dashboard/discover': typeof DashboardDiscoverRoute
   '/dashboard/discovery-analytics': typeof DashboardDiscoveryAnalyticsRoute
@@ -1738,6 +1772,7 @@ export interface FileRoutesById {
   '/dashboard/history': typeof DashboardHistoryRoute
   '/dashboard/library-growth': typeof DashboardLibraryGrowthRoute
   '/dashboard/mood-timeline': typeof DashboardMoodTimelineRoute
+  '/debug/native-audio': typeof DebugNativeAudioRoute
   '/dj/lab': typeof DjLabRoute
   '/dj/set-builder': typeof DjSetBuilderRoute
   '/dj/settings': typeof DjSettingsRoute
@@ -1757,6 +1792,7 @@ export interface FileRoutesById {
   '/playlists/': typeof PlaylistsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/tasks/': typeof TasksIndexRoute
+  '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
@@ -1935,10 +1971,12 @@ export interface FileRouteTypes {
     | '/api/cache'
     | '/api/config'
     | '/api/debug-library'
+    | '/api/health'
     | '/api/playlist'
     | '/api/preferences'
     | '/api/recommendations'
     | '/api/search'
+    | '/api/server-info'
     | '/dashboard/analytics'
     | '/dashboard/discover'
     | '/dashboard/discovery-analytics'
@@ -1946,6 +1984,7 @@ export interface FileRouteTypes {
     | '/dashboard/history'
     | '/dashboard/library-growth'
     | '/dashboard/mood-timeline'
+    | '/debug/native-audio'
     | '/dj/lab'
     | '/dj/set-builder'
     | '/dj/settings'
@@ -1965,6 +2004,7 @@ export interface FileRouteTypes {
     | '/playlists/'
     | '/settings/'
     | '/tasks/'
+    | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
@@ -2140,10 +2180,12 @@ export interface FileRouteTypes {
     | '/api/cache'
     | '/api/config'
     | '/api/debug-library'
+    | '/api/health'
     | '/api/playlist'
     | '/api/preferences'
     | '/api/recommendations'
     | '/api/search'
+    | '/api/server-info'
     | '/dashboard/analytics'
     | '/dashboard/discover'
     | '/dashboard/discovery-analytics'
@@ -2151,6 +2193,7 @@ export interface FileRouteTypes {
     | '/dashboard/history'
     | '/dashboard/library-growth'
     | '/dashboard/mood-timeline'
+    | '/debug/native-audio'
     | '/dj/lab'
     | '/dj/set-builder'
     | '/dj/settings'
@@ -2169,6 +2212,7 @@ export interface FileRouteTypes {
     | '/playlists'
     | '/settings'
     | '/tasks'
+    | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
@@ -2346,10 +2390,12 @@ export interface FileRouteTypes {
     | '/api/cache'
     | '/api/config'
     | '/api/debug-library'
+    | '/api/health'
     | '/api/playlist'
     | '/api/preferences'
     | '/api/recommendations'
     | '/api/search'
+    | '/api/server-info'
     | '/dashboard/analytics'
     | '/dashboard/discover'
     | '/dashboard/discovery-analytics'
@@ -2357,6 +2403,7 @@ export interface FileRouteTypes {
     | '/dashboard/history'
     | '/dashboard/library-growth'
     | '/dashboard/mood-timeline'
+    | '/debug/native-audio'
     | '/dj/lab'
     | '/dj/set-builder'
     | '/dj/settings'
@@ -2376,6 +2423,7 @@ export interface FileRouteTypes {
     | '/playlists/'
     | '/settings/'
     | '/tasks/'
+    | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
@@ -2549,10 +2597,13 @@ export interface RootRouteChildren {
   ApiCacheRoute: typeof ApiCacheRoute
   ApiConfigRoute: typeof ApiConfigRoute
   ApiDebugLibraryRoute: typeof ApiDebugLibraryRoute
+  ApiHealthRoute: typeof ApiHealthRoute
   ApiPlaylistRoute: typeof ApiPlaylistRoute
   ApiPreferencesRoute: typeof ApiPreferencesRoute
   ApiRecommendationsRoute: typeof ApiRecommendationsRouteWithChildren
   ApiSearchRoute: typeof ApiSearchRoute
+  ApiServerInfoRoute: typeof ApiServerInfoRoute
+  DebugNativeAudioRoute: typeof DebugNativeAudioRoute
   DjLabRoute: typeof DjLabRoute
   DjSetBuilderRoute: typeof DjSetBuilderRoute
   DjSettingsRoute: typeof DjSettingsRoute
@@ -2571,6 +2622,7 @@ export interface RootRouteChildren {
   PlaylistsIndexRoute: typeof PlaylistsIndexRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
   TasksIndexRoute: typeof TasksIndexRoute
+  ApiAdminInvitesRoute: typeof ApiAdminInvitesRoute
   ApiAdminStatsRoute: typeof ApiAdminStatsRoute
   ApiAiDjRecommendationsRoute: typeof ApiAiDjRecommendationsRoute
   ApiAurralDiscoverRoute: typeof ApiAurralDiscoverRoute
@@ -2816,6 +2868,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiDebugLibraryRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/health': {
+      id: '/api/health'
+      path: '/api/health'
+      fullPath: '/api/health'
+      preLoaderRoute: typeof ApiHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/playlist': {
       id: '/api/playlist'
       path: '/api/playlist'
@@ -2842,6 +2901,13 @@ declare module '@tanstack/react-router' {
       path: '/api/search'
       fullPath: '/api/search'
       preLoaderRoute: typeof ApiSearchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/server-info': {
+      id: '/api/server-info'
+      path: '/api/server-info'
+      fullPath: '/api/server-info'
+      preLoaderRoute: typeof ApiServerInfoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dashboard/': {
@@ -2899,6 +2965,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/dashboard/mood-timeline'
       preLoaderRoute: typeof DashboardMoodTimelineRouteImport
       parentRoute: typeof DashboardRouteRoute
+    }
+    '/debug/native-audio': {
+      id: '/debug/native-audio'
+      path: '/debug/native-audio'
+      fullPath: '/debug/native-audio'
+      preLoaderRoute: typeof DebugNativeAudioRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/dj/': {
       id: '/dj/'
@@ -3017,6 +3090,13 @@ declare module '@tanstack/react-router' {
       path: '/tasks'
       fullPath: '/tasks/'
       preLoaderRoute: typeof TasksIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/admin/invites': {
+      id: '/api/admin/invites'
+      path: '/api/admin/invites'
+      fullPath: '/api/admin/invites'
+      preLoaderRoute: typeof ApiAdminInvitesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/admin/stats': {
@@ -4339,10 +4419,13 @@ const rootRouteChildren: RootRouteChildren = {
   ApiCacheRoute: ApiCacheRoute,
   ApiConfigRoute: ApiConfigRoute,
   ApiDebugLibraryRoute: ApiDebugLibraryRoute,
+  ApiHealthRoute: ApiHealthRoute,
   ApiPlaylistRoute: ApiPlaylistRoute,
   ApiPreferencesRoute: ApiPreferencesRoute,
   ApiRecommendationsRoute: ApiRecommendationsRouteWithChildren,
   ApiSearchRoute: ApiSearchRoute,
+  ApiServerInfoRoute: ApiServerInfoRoute,
+  DebugNativeAudioRoute: DebugNativeAudioRoute,
   DjLabRoute: DjLabRoute,
   DjSetBuilderRoute: DjSetBuilderRoute,
   DjSettingsRoute: DjSettingsRoute,
@@ -4361,6 +4444,7 @@ const rootRouteChildren: RootRouteChildren = {
   PlaylistsIndexRoute: PlaylistsIndexRoute,
   SettingsIndexRoute: SettingsIndexRoute,
   TasksIndexRoute: TasksIndexRoute,
+  ApiAdminInvitesRoute: ApiAdminInvitesRoute,
   ApiAdminStatsRoute: ApiAdminStatsRoute,
   ApiAiDjRecommendationsRoute: ApiAiDjRecommendationsRoute,
   ApiAurralDiscoverRoute: ApiAurralDiscoverRoute,
@@ -4510,10 +4594,11 @@ export const routeTree = rootRouteImport
   ._addFileTypes<FileRouteTypes>()
 
 import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
+import type { startInstance } from './start.ts'
 declare module '@tanstack/react-start' {
   interface Register {
     ssr: true
     router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "aidj-music-interface",
-  "version": "1.6.0-rc.2",
+  "version": "1.6.1",
   "description": "Self-hosted AI DJ for Navidrome: dual-deck crossfade, learning radio, cross-device playback (PWA)",
   "license": "MIT",
   "repository": {
@@ -13,14 +13,14 @@
     "dev": "vite dev --port 3003 --host",
     "build": "vite build",
     "build:cloudflare": "DEPLOY_TARGET=cloudflare vite build",
-    "start": "tsx --env-file=.env server.ts",
-    "start:prod": "npm run build && tsx --env-file=.env server.ts",
+    "start": "tsx --env-file=.env --import ./instrument.server.mjs server.ts",
+    "start:prod": "npm run build && tsx --env-file=.env --import ./instrument.server.mjs server.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "lint:fix": "eslint . --fix",
     "format:check": "prettier --check .",
     "start:frontend": "vite dev --port 3000",
-    "start:backend": "tsx --env-file=.env server.ts",
+    "start:backend": "tsx --env-file=.env --import ./instrument.server.mjs server.ts",
     "check-types": "tsc --noEmit",
     "check": "npm format && npm lint && npm check-types",
     "db": "drizzle-kit",
@@ -42,10 +42,10 @@
     "deploy": "npm run build:cloudflare && wrangler pages deploy .output/public",
     "deploy:production": "npm run build:cloudflare && wrangler pages deploy .output/public --branch=main",
     "deploy:preview": "npm run build:cloudflare && wrangler pages deploy .output/public --branch=preview",
-    "readme:screenshots": "npx tsx scripts/capture-readme-screenshots.ts",
-    "readme:update": "npx tsx scripts/update-readme-with-screenshots.ts"
+    "readme:screenshots": "npx tsx scripts/capture-readme-screenshots.ts"
   },
   "dependencies": {
+    "@capacitor/core": "^6.2.1",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
@@ -67,6 +67,7 @@
     "@radix-ui/react-switch": "^1.2.6",
     "@radix-ui/react-tabs": "^1.1.13",
     "@react-email/components": "^1.0.12",
+    "@sentry/tanstackstart-react": "11.28.0",
     "@t3-oss/env-core": "^0.13.11",
     "@tanstack/react-devtools": "^0.10.9",
     "@tanstack/react-query": "5.103.3",
@@ -94,8 +95,8 @@
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.5.0",
     "use-sync-external-store": "^1.2.2",
-    "vite": "^7.3.7",
-    "ws": "^8.21.3",
+    "vite": "^7.3.8",
+    "ws": "^8.23.2",
     "zod": "^4.6.6",
     "zustand": "^5.0.12"
   },
@@ -103,7 +104,7 @@
     "@eslint-react/eslint-plugin": "^5.24.4",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.58.2",
-    "@tailwindcss/vite": "^4.1.12",
+    "@tailwindcss/vite": "~4.1.18",
     "@tanstack/devtools-vite": "^0.6.0",
     "@tanstack/eslint-plugin-query": "^5.101.4",
     "@tanstack/eslint-plugin-router": "^1.161.6",
@@ -136,6 +137,7 @@
   "overrides": {
     "undici": "^7.30.1",
     "tar": "^7.5.22",
+    "domutils": "^4.1.2",
     "solid-js": {
       "seroval": "1.6.12",
       "seroval-plugins": "1.6.12"

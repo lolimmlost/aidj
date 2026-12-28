@@ -1,9 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { scrobbleSong } from '@/lib/services/navidrome';
 import { toast } from '@/lib/toast';
 import { Song, type SetActiveDeckOptions } from './useDualDeckAudio';
 import { handleAutoplayBlocked, isAutoplayBlocked } from '@/lib/utils/audio-unlock';
+import { requestHandoffSeek, takePendingHandoffSeek } from '@/lib/services/playback-handoff';
+import { isArriving } from '@/lib/utils/deck-download';
 
 export interface UseSongLoaderOptions {
   playlist: Song[];
@@ -30,6 +32,30 @@ export interface UseSongLoaderOptions {
   setIsLoading: (v: boolean) => void;
   setCurrentTime: (t: number) => void;
   clearCrossfade: () => void;
+  /** false = this engine is off (the iOS native player owns playback). Default true. */
+  enabled?: boolean;
+}
+
+/**
+ * Why a song didn't load: an <audio> doesn't say. Without a sign-in or a connection the next one won't
+ * load either. `song`: the server can't give it. `unclear`: it can, so the connection broke off, or this
+ * browser can't play it.
+ */
+export async function whyNotLoaded(url: string): Promise<'song' | 'unclear' | 'signed out' | 'no connection'> {
+  const giveUp = new AbortController();
+  const timer = setTimeout(() => giveUp.abort(), 10_000); // a dead network may not say anything
+  try {
+    const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, credentials: 'include', cache: 'no-store', signal: giveUp.signal });
+    void res.body?.cancel().catch(() => {});
+    if (res.status === 401) return 'signed out';
+    // A proxy's own page: the server is just starting again.
+    if (res.status >= 502 && res.headers.get('content-type')?.includes('html')) return 'no connection';
+    return res.ok ? 'unclear' : 'song';
+  } catch {
+    return 'no connection';
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -68,13 +94,40 @@ export function useSongLoader({
   setIsLoading,
   setCurrentTime,
   clearCrossfade,
+  enabled = true,
 }: UseSongLoaderOptions): void {
   // Track consecutive load timeouts separately from hard errors. Timeouts
   // usually mean the library/network is slow, not that songs are unavailable —
   // so we pause playback rather than nuking the queue.
   const consecutiveTimeoutsRef = useRef(0);
 
+  // Runs from the start of a load, whatever happens to the queue meanwhile.
+  const loadTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(loadTimeoutRef.current), []);
+
+  // A song that didn't load while this device was paused: Play loads it once more.
+  const notLoadedRef = useRef<string | null>(null);
+  // One that broke off although the server has it, and when: it gets one more try, not a loop of them.
+  const secondTryRef = useRef({ id: '', at: 0 });
+  const [again, setAgain] = useState(0);
+  const isPlaying = useAudioStore((s) => s.isPlaying);
+  /** Load the current song once more, at its place. */
+  const loadAgain = useCallback((id: string) => {
+    const { playlist: queue, currentSongIndex: at, currentTime } = useAudioStore.getState();
+    if (queue[at]?.id !== id) return;
+    if (currentTime > 1) requestHandoffSeek({ songId: id, positionSec: currentTime });
+    currentSongIdRef.current = null;
+    setAgain((n) => n + 1);
+  }, [currentSongIdRef]);
   useEffect(() => {
+    const id = notLoadedRef.current;
+    if (!enabled || !isPlaying || !id) return;
+    notLoadedRef.current = null;
+    loadAgain(id);
+  }, [enabled, isPlaying, loadAgain]);
+
+  useEffect(() => {
+    if (!enabled) return;
     if (playlist.length > 0 && currentSongIndex >= 0 && currentSongIndex < playlist.length) {
       const song = playlist[currentSongIndex] as Song;
       const audio = getActiveDeck();
@@ -95,6 +148,12 @@ export function useSongLoader({
       if (audio && song && currentSongIdRef.current === song.id) {
         if (audio.readyState > 0) {
           console.log(`[MOBILE] Skipping loadSong - already loaded`);
+          return;
+        }
+
+        // On a slow connection there is nothing to play for a while (#422), but the deck isn't empty.
+        if (isArriving(audio, { songId: song.id })) {
+          console.log(`[NETWORK] Song ID matches and it is still on its way - leaving it`);
           return;
         }
 
@@ -123,17 +182,19 @@ export function useSongLoader({
           const recoveryCanPlay = () => {
             audio.removeEventListener('canplay', recoveryCanPlay);
             setIsLoading(false);
-            if (savedProgress > 0) {
-              audio.currentTime = savedProgress;
+            // A transfer to this device handed over a fresher position (#584)
+            const resumeAt = takePendingHandoffSeek(song.id) ?? savedProgress;
+            if (resumeAt > 0) {
+              audio.currentTime = resumeAt;
               // Update lastProgressValueRef so it has the correct position after recovery
-              lastProgressValueRef.current = savedProgress;
+              lastProgressValueRef.current = resumeAt;
               lastProgressTimeRef.current = Date.now();
             }
             if (wasPlaying) {
               ensureGraphInitializedRef.current();
               audio.play()
                 .then(() => {
-                  console.log(`[NETWORK] Recovery successful - resumed at ${savedProgress.toFixed(1)}s`);
+                  console.log(`[NETWORK] Recovery successful - resumed at ${resumeAt.toFixed(1)}s`);
                   setIsPlaying(true);
                 })
                 .catch(() => setIsPlaying(false));
@@ -165,8 +226,8 @@ export function useSongLoader({
       // REMOUNT RECOVERY: Check if either deck already has this song loaded
       const deckA = deckARef.current;
       const deckB = deckBRef.current;
-      const deckAHasSong = deckA && deckA.currentTime > 0 && deckA.src?.includes(song.id);
-      const deckBHasSong = deckB && deckB.currentTime > 0 && deckB.src?.includes(song.id);
+      const deckAHasSong = deckA && !deckA.error && deckA.currentTime > 0 && deckA.src?.includes(song.id);
+      const deckBHasSong = deckB && !deckB.error && deckB.currentTime > 0 && deckB.src?.includes(song.id);
 
       if (deckAHasSong || deckBHasSong) {
         const correctDeck = deckAHasSong ? 'A' : 'B';
@@ -259,13 +320,36 @@ export function useSongLoader({
           return;
         }
 
-        // Shared skip logic for hard errors only (not timeouts).
-        // Hard errors mean the file is genuinely unavailable.
-        const skipUnavailableSong = (reason: string) => {
+        // The browser gave up on this song: its file is gone, or the connection broke off.
+        const skipUnavailableSong = async (reason: string) => {
           setIsLoading(false);
-          consecutiveFailuresRef.current++;
+          // The queue is everybody's: only the device that plays takes a song out of it. A paused one loads
+          // what plays elsewhere too, and removed song after song for all of them when it couldn't.
+          if (!useAudioStore.getState().isPlaying) {
+            notLoadedRef.current = song.id;
+            return;
+          }
+          const why = await whyNotLoaded(song.url);
           const state = useAudioStore.getState();
           const failedSong = state.playlist[state.currentSongIndex];
+          if (failedSong?.id !== song.id) return; // another one was picked meanwhile
+          if (why === 'signed out' || why === 'no connection' || !state.isPlaying) {
+            notLoadedRef.current = song.id;
+            if (!state.isPlaying) return;
+            console.warn(`[PLAYER] "${song.id}" not loaded: ${why}, pausing`);
+            toast.error(why === 'signed out' ? "You're signed out. Sign in to play." : "Can't reach the server. Tap play to try again.",
+              why === 'signed out' ? { action: { label: 'Sign in', onClick: () => window.location.assign('/login') } } : undefined);
+            setIsPlaying(false);
+            return;
+          }
+          const tried = secondTryRef.current;
+          if (why === 'unclear' && (tried.id !== song.id || Date.now() - tried.at > 60_000)) {
+            console.warn(`[PLAYER] "${song.id}" not loaded, but the server has it: once more`);
+            secondTryRef.current = { id: song.id, at: Date.now() };
+            loadAgain(song.id);
+            return;
+          }
+          consecutiveFailuresRef.current++;
           const songName = failedSong?.title || failedSong?.name || 'Unknown';
           const artistName = failedSong?.artist || '';
 
@@ -278,7 +362,11 @@ export function useSongLoader({
           }
 
           toast.warning(`Skipped "${songName}"${artistName ? ` by ${artistName}` : ''} — ${reason}`);
-          if (state.playlist.length > 1) {
+          if (why === 'unclear') {
+            // It stays in the queue: only this browser couldn't load it. Not a skip to learn from either.
+            useAudioStore.setState({ lastKnownPosition: 0, lastKnownDuration: 0 });
+            state.nextSong(true);
+          } else if (state.playlist.length > 1) {
             console.warn(`[PLAYER] "${songName}" ${reason}, removing from queue`);
             state.removeFromQueue(state.currentSongIndex);
           }
@@ -303,13 +391,22 @@ export function useSongLoader({
           }
         };
 
-        let loadTimeoutId: ReturnType<typeof setTimeout> | null = null;
+        const startedAt = Date.now();
 
         const handleCanPlay = () => {
-          if (loadTimeoutId) clearTimeout(loadTimeoutId);
+          clearTimeout(loadTimeoutRef.current);
           setIsLoading(false);
           consecutiveFailuresRef.current = 0;
           consecutiveTimeoutsRef.current = 0;
+          // Transfer to this device (#584): continue where the other device was. It was asked for as this load
+          // started, however long that took.
+          const handoffSec = takePendingHandoffSeek(song.id, startedAt);
+          if (handoffSec !== null && handoffSec > 0) {
+            try {
+              audio.currentTime = handoffSec;
+              setCurrentTime(handoffSec);
+            } catch { /* not seekable yet: start from the top */ }
+          }
           if (useAudioStore.getState().isPlaying) {
             ensureGraphInitializedRef.current();
             audio.play().catch((err) => {
@@ -327,7 +424,7 @@ export function useSongLoader({
         };
 
         const handleError = (e: Event) => {
-          if (loadTimeoutId) clearTimeout(loadTimeoutId);
+          clearTimeout(loadTimeoutRef.current);
           const errorDeck = e.target as HTMLAudioElement;
           const activeDeck = getActiveDeck();
           if (errorDeck !== activeDeck) return;
@@ -335,7 +432,7 @@ export function useSongLoader({
           // loaded: that's not the song being unavailable (#311).
           if (!errorDeck.getAttribute('src')) return;
           console.error('Audio load error:', errorDeck?.error);
-          skipUnavailableSong('unavailable');
+          void skipUnavailableSong('unavailable');
         };
 
         canPlayHandlerRef.current = handleCanPlay;
@@ -357,7 +454,8 @@ export function useSongLoader({
         // completeCrossfade reset this deck's src (readyState → 0) and moved
         // playback to the other deck. Without these guards we'd evict the now-
         // playing song at the store's currentSongIndex based on a stale deck.
-        loadTimeoutId = setTimeout(() => {
+        clearTimeout(loadTimeoutRef.current);
+        loadTimeoutRef.current = setTimeout(() => {
           if (audio !== getActiveDeck()) {
             console.log(`[PLAYER] Load timeout fired on stale deck (crossfade swapped) — ignoring`);
             return;
@@ -367,16 +465,21 @@ export function useSongLoader({
             console.log(`[PLAYER] Load timeout fired for superseded song — ignoring`);
             return;
           }
+          if (audio.readyState < 2 && isArriving(audio, { songId: song.id })) {
+            // Slow, but it is coming (#422): canplay starts it.
+            console.log(`[PLAYER] Song still on its way after 10s — waiting for it`);
+            setIsLoading(false);
+            toast.warning('Song is taking a while to load — the connection is slow');
+            return;
+          }
           if (audio.readyState < 2) {
+            // Its events stay on: the watchdog loads it again, and then it starts, or says why it can't.
             console.warn(`[PLAYER] Song load timeout (10s) — readyState=${audio.readyState}`);
-            audio.removeEventListener('canplay', handleCanPlay);
-            audio.removeEventListener('error', handleError);
             handleLoadTimeout();
           }
         }, 10000);
 
         return () => {
-          if (loadTimeoutId) clearTimeout(loadTimeoutId);
           if (scrobbleThresholdReachedRef.current && !hasScrobbledRef.current && currentSongIdRef.current) {
             hasScrobbledRef.current = true;
             scrobbleSong(currentSongIdRef.current, true).catch(console.error);
@@ -384,6 +487,6 @@ export function useSongLoader({
         };
       }
     }
-  }, [currentSongIndex, playlist, loadSong, getActiveDeck, setIsPlaying, setCurrentTime, clearCrossfade, crossfadeInProgressRef, crossfadeJustCompletedRef, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef, playbackSnapshotRef, hasScrobbledRef, scrobbleThresholdReachedRef, canPlayHandlerRef, errorHandlerRef, ensureGraphInitializedRef, consecutiveFailuresRef, setIsLoading]);
+  }, [enabled, again, currentSongIndex, playlist, loadSong, getActiveDeck, setIsPlaying, setCurrentTime, clearCrossfade, crossfadeInProgressRef, crossfadeJustCompletedRef, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef, playbackSnapshotRef, hasScrobbledRef, scrobbleThresholdReachedRef, canPlayHandlerRef, errorHandlerRef, ensureGraphInitializedRef, consecutiveFailuresRef, setIsLoading]);
 
 }

@@ -44,16 +44,11 @@ async function getUserIdFromRequest(request: import('http').IncomingMessage): Pr
     return devUserId;
   }
 
-  // Check for session cookie
-  const cookieHeader = request.headers.cookie;
-  if (!cookieHeader) {
-    console.log('[WS Dev] No cookie header, rejecting connection');
-    return null;
-  }
-
-  const match = cookieHeader.match(/better-auth\.session_token=([^;]+)/);
+  // The iPhone app's token, else the browser's cookie: the same value
+  const match = request.headers.authorization?.match(/^bearer (.+)$/i)
+    ?? request.headers.cookie?.match(/better-auth\.session_token=([^;]+)/);
   if (!match) {
-    console.log('[WS Dev] No valid session cookie found');
+    console.log('[WS Dev] No session token or cookie, rejecting connection');
     return null;
   }
 

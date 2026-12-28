@@ -6,6 +6,196 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ---
 
+## [Unreleased]
+
+### Security
+
+- **Sentry's upload token stays out of the image:** `SENTRY_AUTH_TOKEN` is no longer a build argument in the Dockerfile. On Coolify, turn on "Use Docker Build Secrets" before you add a token: with it off, Coolify writes an argument for every build variable into the Dockerfile itself, and the token stays in the image's history. Replace a token that was used that way.
+- **No more session recordings:** Sentry no longer records the page when an error happens. A recording starts with the page's address as it is, and Sentry has no way to take a token out of that part. Errors and slow-page traces still go there, without the values of tokens, keys, codes and passwords in addresses. The page's code is about 40 KB smaller.
+
+### Added
+
+- **iPhone DJ Lab:** a set that mixes itself, in the app and with the phone locked: Library > DJ Lab. Pick a playlist and a first song. It finds the next one, brings it in on its drop with the beats together, and goes on. Tap a song to have it next, skip straight to the next mix, and give a transition a thumb: that counts for the next choice. It sounds like the web Lab, which has to have analysed the songs. Your sets are saved with the web Lab's, and you can look them up.
+- **iPhone DJ Lab, after the set:** a set you end comes up again with all its transitions. Give the good ones a thumb and hear them once more: the app makes each mix anew from the two songs, from eight bars before it to eight bars after it, on the bars it was mixed on. Say "Proven" and the Lab takes that pair first from then on, mixed the same way; say "Needs work" and what is off. It goes into the same book of known transitions as on the web.
+- **iPhone DJ Lab, sets again:** Past sets plays any of your sets again, from the web Lab as well, each mix as it was: from the first song, from any song, or on from where its last replay stopped. After the last song it goes on by itself, if you like. A set can be saved as a playlist.
+- **iPhone DJ Lab, the next mix as a picture:** both songs, where the bass goes, where it changes over and how long both play. What could come next has a page of its own, with your proven transitions on top.
+- **iPhone, the demo:** people without an account can listen too. The sign-in page has "Try the demo": one tap makes a guest at the public demo, with its own music. Settings > Demo leads back. Your sign-in and the songs stored on the iPhone stay with their server. Set `AIDJ_DEMO_URL` for `mobile/build-ios.sh`.
+- **Demo mode:** `VITE_DEMO_MODE=true` turns a server into a public demo: guests with one tap, downloads, imports and admin pages switched off. It was on a branch of its own until now. A guest goes after a day; one from the iPhone app 88 days after they last used it.
+- **Invites:** while sign-up is by invitation, an admin can invite people in the iPhone app (Settings > Account > Invites) or on the Admin page, and take an invite back. The invited person gets a mail with a link, or you send it yourself. The list in `INVITE_EMAILS` still counts. Needs the migration `0035_invites`.
+- **Admin page:** opening it no longer signs out everybody's other devices.
+- **iPhone DJ Lab, mixes by hand:** an editor with sound. Move the place where the bass changes over, choose what goes before the drop, where the new song comes in and how long both play; every change is heard at once, and beside it the mix as it was. Your version is what the Lab plays for that pair from then on. During a set, tap the picture of the next mix to change it, for once or for the rest of the set.
+- **iPhone known transitions:** the book of pairs you have mixed, with sound: hear every way you played a pair, your own version and what the rules would do, and pick the one the Lab plays.
+- **New music on the iPhone:** the Library has your newest songs and your newest albums near the top, to play or shuffle right there. New songs go by the day their file came in, so a single in an old album is new as well.
+- **iPhone account page:** Settings > Account has your name, password, two-step verification with its backup codes, the devices that are signed in, and Sign out. When signing in you can look at the password you type, have a link for a new one sent, or create an account.
+- **iPhone sign-in without a code for 30 days:** with two-factor on, the page that asks for the code has "Don't ask again on this iPhone for 30 days", as on the web. After that your password is enough on this iPhone, also when you signed out in between. Each sign-in starts the 30 days again.
+- **iPhone visualizer scenes:** two pictures that play along, next to Paint. Pick one in the menu at the top of the visualizer.
+  - **Tunnel** is a flight through glowing gates. Every kick takes you one further, every bass note drops a ball of light down the tunnel and bends it another way, the hats run through the gates, the snare tips them, and a voice is the light at the end.
+  - **Sleeves** deals record sleeves over a table, with the song's cover on top of each run and its title in large letters that a voice pulls out of the paper. Light or dark, like Paint.
+
+  They take their colours from the cover. Drag a finger over a scene and it follows: the end of the tunnel comes to it, and sleeves are dealt where it goes. Let go and it swings back. A song with synced lyrics has its words in the scene, each when it is sung: they come up the tunnel, or are dealt in big paper letters. For a stored song the phone listens to the singer for that. A switch in the menu turns the words off. Tap a scene for the buttons and for the names of what each sound moves. The phone listens through a stored song a little ahead of the player, so a scene is in time with it, also over AirPlay, where Paint has nothing to listen to. The phone doesn't lock itself while music plays under a visualizer.
+- **Server info for the iOS server picker:** `GET /api/server-info` answers, with no sign-in, the server's name, version, short commit, `apiVersion`, which sign-in methods it offers, whether it's invite-only or a demo, whether house speakers are set up, and the oldest app version it works with. It holds no secrets, addresses or client ids. `AIDJ_SERVER_NAME` (default "AIDJ") and `AIDJ_MIN_APP_VERSION` are optional (#554, server half).
+- **Like from the iPhone lock screen:** the lock screen and Control Center now have a Like for the playing song, filled in when the song is already starred. A Like tapped while the phone is locked stars the song it was tapped for once the app runs again, even if another song is playing by then, the same as the heart in the player (#617).
+- **Sentry error monitoring:** errors in the browser and on the server, with readable stack traces, and slow-page traces go to Sentry's `appahouse/aidj` project. It's off unless `SENTRY_DSN` (server, runtime) and `VITE_SENTRY_DSN` (browser, build time) are set; `SENTRY_AUTH_TOKEN` at build time uploads the source maps and removes them from the build. No cookies, sign-in headers, request bodies or user details are sent, secret query-string values (tokens, keys, codes, passwords, Navidrome's stream credentials) are redacted, and redirects, not-found pages and 4xx answers aren't reported (#607).
+- **Version and GitHub link:** the glass Settings page and the desktop sidebar now show the app version, the build's short commit and a link to the GitHub repo, which opens in a new tab. The sidebar shows just the icon when collapsed, with the version in its tooltip (#433).
+- **Send feedback link:** the glass Settings page and the desktop sidebar now show a Send feedback link next to the GitHub link. It opens GitHub's new-issue page in a new tab, where testers pick a bug report or an idea. The bug report form also asks which page you were on (#434).
+- **Keyboard shortcuts list:** press `?` to see the player's shortcuts (Space, ←/→, M, L, S). The player buttons name their key in their tooltip, e.g. "Like (L)", and the glass Settings page has a Keyboard shortcuts row on tablets and computers. Shortcuts now also stay out of the way while you type in a rich-text field (#285).
+- **Health check:** `GET /api/health` answers 200 when the database replies within 3 seconds and 503 when it doesn't, with no sign-in and no error text. For Coolify's health check and uptime monitors.
+- **More tab titles:** a recommendation, a shared music identity, a playlist you join and a search now name themselves in the browser tab (`"radiohead" · Search · AIDJ`), and Recently Added, the Transition Lab, Known Transitions, Appearance settings and two-step verification got their own titles. A test now fails when a page route has no title (#302).
+
+### Fixed
+
+- **Thumbs from the Lab count everywhere:** a thumb on a transition was only known to the browser or the iPhone it was given on. It is now kept with the set on the server, and both the app and the web's review go by it.
+- **iPhone music stopped after a short list with the phone locked:** started just before locking it, the list was only topped up by the AI DJ at the end of its last song, when iOS may have put the app to sleep. It happens within seconds now, while the song plays.
+- **iPhone DJ decks stopped other apps' music when opened:** they wait until you play something.
+- **"Password changed" for a wrong password:** the web's security page said so even when the current password was wrong and nothing had changed. It says what is wrong now.
+- **iPhone lyrics beside the song after a jump:** in most FLACs and many MP3s the player only guessed where it had jumped to, and its clock was off by up to half a second and more for the rest of the song. For stored songs it is exact now.
+- **iPhone app back online by itself:** opened without a connection, the app kept its offline layout until you started it again: no AIDJ page, an empty Library, and no other devices under Play on. It looks for the server now: at once when the network is back or you open the app, and otherwise every few seconds, later every 30. Then it loads the page, the Library, the lyrics and cover of the song, your devices and speakers, and goes back to the tab you were on, unless you're busy with the songs on the phone. The music plays on. The same goes for a server that restarts, and for a page that lost a part on a bad connection: it was there to look at, but nothing in it worked.
+- **A slow connection made the player start a song over and over:** while a song crawled in, the player took it for stuck and loaded it again, which threw away what had come. That happened four times in 18 seconds in one case, and each time you came back to the page. The player can tell slow from dead now: as long as something arrives the song is left alone, and it starts when there is enough. When nothing comes any more it is asked for again until it does, also when it hadn't started yet, and it goes on at its place (#422).
+- **A broken connection could cost a healthy song its place in the queue:** a song that didn't load was taken out of the queue although the server has it. It is loaded once more now, at its place. If that fails too, it is passed over and stays in the queue.
+- **iPhone Next and Back did nothing while locked:** lock-screen, Control Center and headphone Next and Back went to the web app, which iOS pauses while the phone is locked. The native player now moves through its own queue for them (Back past the first 3 seconds restarts the song), and the app catches up when it runs again (#577).
+- **iPhone repeat-all stopped after one pass while locked:** the native player was only given one lap of a repeat-all playlist, so with the phone locked a playlist of fewer than 50 songs stopped at the end of its first pass. The queue sent to native now keeps cycling up to 50 songs.
+
+- **YouTube fallback skipped studio tracks when the library only had a live version:** a request for "Cold Light" against a library copy of "Cold Light (Live on KEXP)" was skipped as already in the library. A live, acoustic, remix, demo, instrumental, edit, version, mix, unplugged, session, cover or karaoke qualifier on only one side now flags the skip for review (#264).
+- **Silent song after a transfer on iPhone:** a skip sent from another device could create the Web Audio graph without a tap, which iOS starts suspended, so the new song played silently for about 10 s. The graph is now only created inside a tap (or on a context that already runs); until then songs play on the plain audio element and change with a hard cut, and the next tap creates it (#583).
+- **Library reconciliation missed songs with video tags:** a cached title like "Big Bad City (Official Audio)" was searched with the tag left in, so songs that were in the library stayed unmatched. Reconciliation now strips "(Official Audio)", "(Official Video)", "(Official Music Video)", "(Music Video)", "(Lyric Video)", "(Official Lyric Video)", "(Visualizer)", "(Audio)" and "(Lyrics)" in either bracket type before it searches. The same list now backs the `"Artist - Title"` parser, which had lost some of these tags (#237).
+- **YouTube fallback dropped remix and edit names:** the matcher deleted every bracket group in a title, so a YouTube upload like "Be Here Now (Final AF FRFR) (Wishy Remix)" lost its remix name and was reported failed after the full timeout, though it had downloaded. Bracket groups that hold only labels (official video, lyrics, 4K, single version, feat. credits, remasters) are still dropped; any other group is kept as plain words (#208).
+- **Transfers restarted the song at 0:00:** the device giving up playback now hands over its exact position, the device that starts a transfer sends its own, and the receiver falls back to the stored position plus the time since it was saved. The deck is seeked there before it plays (#584).
+- **Non-Latin titles matched anything:** the import matcher and the Lidarr artist picker dropped every non-Latin letter, so any two Cyrillic, Japanese, Greek or other non-Latin titles (or artist names) counted as a perfect match. Letters of every script are kept now, and two names that come out empty never match (#263).
+- **CSV import label:** the import screen and the saved playlist now name the same source. A generic CSV such as `Title,Artist,Album,Year,Label,Length` showed "Chosic" on the confirmation screen but was saved as "Spotify"; the dialog now uses the server's header check and source detector, which live in one shared file (#212).
+- **Download jobs stuck at processing:** download jobs now record when they finish or fail, and on startup any download or import job still marked processing after 6 hours is marked failed with "interrupted (server restart)" (#423).
+
+### Removed
+
+- **iPhone bass wave:** the spinning record with a wave around it, a switch in Now Playing's ⋯ menu. The visualizers show the bass better: they are one tap on the cover away.
+
+### Internal
+
+- **iOS native bridge contract test:** a test now checks that the NativeAudio methods and events agree across the TypeScript bridge, the ObjC registration (`NativeAudioPlugin.m`) and the Swift plugin, so a method left out of the `.m` file fails CI instead of failing only on the phone.
+- **iOS docs:** `mobile/README.md` describes the app as it is now (how playback is split between the store and native, how to add a bridge method), and the build steps copy the plugin from `main`, since the spike branch still holds the old draft.
+- **Vite 7.3.8:** Vite goes from 7.3.7 to 7.3.8 for a critical advisory on its development server (GHSA-p4f5-76q4-ffq7), which turned CI's security check red on every pull request. The production build doesn't run that server.
+- **Swift tests in CI:** every pull request now runs `swift test` for AIDJKit, the iOS app's Swift core, on a GitHub macOS runner (`.github/workflows/swift.yml`), so a change to the native code that breaks the core's tests shows up before merge. The Capacitor plugin isn't covered, because it builds only inside the Xcode app.
+- **Typecheck in CI:** a new `typecheck` job fails a pull request only when a file has more TypeScript errors than on `main`, so the existing errors never block a merge and the count can only go down (#243).
+
+---
+
+## [1.6.1] — 2026-12-11
+
+> Follow-up fixes to 1.6.0: playback on iPhone, cold starts, speed, and the playlist sheets.
+
+### Fixed
+
+- **Stall recovery** reached the reload that makes Safari fetch again only after looping on the cheap tries; a clock frozen at the same spot now escalates (#333).
+- **Resume skipped the whole queue:** iOS kept the previous stream's position while the next song loaded, so every song looked finished. Positions past a song's length are ignored, and at most 3 automatic skips run in 10 s (#504).
+- **Old copy of the app on the lock screen:** a newer copy on the same device tells a paused old one to let go; a play bounced straight back after a lock-screen pause is ignored; a second pause within 8 s counts (#517).
+- **Another app taking the audio** (a video, a call) now pauses AIDJ instead of being overridden when you come back (#534).
+- **Silent keep-alive** runs only while playing, so iOS can suspend a paused page (stops 60 s after a pause) (#494).
+- **Cold starts died** on a cut-off script kept by the service worker. Scripts and styles no longer go through its cache, and a launch that fails on a broken script clears that cache and reloads once (#530).
+- **Sign-in page** no longer reconnects the sync socket every 2 s (#573).
+- **Old page addresses** (`/settings/<page>`, `/library`, `/discover`, `/dashboard/recommendations`) redirect instead of answering 404 (#568).
+- **Songs whose files are gone** are left out of artist, album and random lists (#516).
+- **Playlist import, export and smart playlist sheets** follow the glass design, and sheet dialogs no longer sit against the right edge (#529).
+- **Song match picker on phones:** the round selectors in "Review song matches" stretched into tall pills, because the phone tap-size rule gave them a 44 px height. Radio buttons and checkboxes now keep their size.
+
+### Changed
+
+- **Page view transitions off by default:** they cost about 2 s per tap on iPhone. `localStorage['aidj-page-transitions'] = 'on'` brings them back (#531, #533).
+- **Artist pages** show cached artist info at once and refresh it in the background; the server shares one artist list for 5 minutes (#532).
+
+## [1.6.0] — 2026-12-10
+
+> **Final 1.6.0.** Everything in rc.2 and rc.3, plus the changes below. **The glass design is now the default** on every device. A device that switched it off keeps the classic look, and Settings › Appearance switches either way.
+
+### ✨ Highlights
+
+- 🫧 **Glass by default** (#491). New devices, and any device that never touched the switch, open in glass. The server renders the glass pages too, so they no longer draw the classic layout first and swap after loading.
+- ⚙️ **Settings, redrawn.**
+  - The main page is a control centre (#482): your profile card, quick switches for AI DJ, Glass, Low motion and theme, and every page's current value at a glance.
+  - Every page opens with a card that shows what it controls (the crossfade as two overlapping waveforms, the AI DJ's picks in your queue, your devices, your services' health), then iOS-style rows, switches, pill choices and steppers.
+  - On iPad and desktop, Settings is a split view.
+  - Changes save as you make them, with no Save buttons.
+  - Settings that did nothing are gone (#484, #483).
+- 🫧 **Glass on every screen.**
+  - The glass design now works on iPad and desktop, not just phones: floating frosted sidebars and player bar, one cover-tinted glow behind the app.
+  - Home, Artists, Playlists, artist and album pages use their glass versions at every size.
+- 🔐 **Sign-in security.** better-auth 1.5.6 → 1.7.28 fixes a set of critical and high advisories (incl. account takeover via email-code sign-in). Rehearsed against a copy of production's accounts before going live.
+- 📦 **Dependencies refreshed.** `npm audit`: 29 → 5 (dev-only: 4 moderate, 1 low; none high or critical). CI now tests on Node 26, the version production runs.
+
+### Added
+
+- **Settings on glass phones** (#472, #475, #476, #482):
+  - a control-centre index: profile card, quick tiles (AI DJ, Glass, Low motion, Light / Dark / Auto), then one row per page with its current value (crossfade, AI DJ interval, theme, two-factor);
+  - one page per row; as you scroll, its title slides into a ‹ pill, like playlists and Liked Songs (#480).
+- **Appearance page:** Light / Dark / Auto theme, the glass design switch, Low motion.
+- **Theme toggle in the You sheet** (#470).
+- **Profile header:** your avatar, name and email at the top of Profile.
+- **Signed-in devices** (Security): every device signed in to your account, with a way to sign out one or all the others.
+- **Services health:** Settings → Services tests every service when it opens (n / total connected, what's down).
+- **Settings split view** on iPad and desktop.
+- **Glass on iPad and desktop** (#479).
+- **Transition Lab › Your sets** lists every set saved on the server, not just this device's, and any of them can be replayed (#481).
+- **Link previews say what AIDJ is** (#495): shared links read "AIDJ 1.6: The glass update / Your own music, mixed like a DJ." Song, album and artist links keep their own cover and title.
+
+### Changed
+
+- **Settings save on change.** Switches and choices save at once. Sliders save when you let go (they used to send a request on every step).
+- **Preference saves show immediately.** A failed save is undone and tells you so.
+- **Linked accounts** (GitHub, Google) move from Profile to Security, beside password, two-factor and devices, and list only the providers the server has configured (#484).
+- **DJ Tools › DJ Settings** now opens Settings › AI DJ; it repeated that page word for word (#484).
+- **AI DJ settings** reorganised into: how it picks, DJ mixing, queue seeding, and low-queue fallback.
+- **CI:** Node 26, and an empty security allowlist. Any new high or critical advisory fails the build.
+- **Glass pages share their pieces** (#492): one set of song rows, covers and the song ⋯ sheet; one frame under every glass sheet; artist and album pages build only the glass layout.
+
+### Fixed
+
+- **Fonts:** the app's fonts never actually loaded in production, so phones showed the system font. They're now bundled with the app (#490).
+- **More like this** on a song gave random songs when Last.fm's similar artists were collaborations ("NERO × Taiki Nulight"). It now looks up each artist in the credit, and falls back to the same artist last, never to random picks (#493).
+- **Artists:** names with a comma ("Tyler, The Creator") are no longer cut to the first part (#424, #453).
+- **Dashboard:** section headings, gutters, cards and colours line up with the design system (#457).
+- **Search on iPhone:** the keyboard couldn't be put away except by leaving the page. Dragging the results or pressing Search now lowers it, in every find box (#485).
+- **Classic Settings tabs** ignored links to another tab after the first load (#484).
+- **Settings:**
+  - every save reported "saved successfully", even when it failed;
+  - saving reloaded the page and reset the desktop tab.
+- **Profile:**
+  - "Update display name" didn't save anything;
+  - GitHub and Google showed up when they weren't configured, and failed with "Provider not found".
+- **Dead links** to settings pages that no longer exist: the dashboard AI DJ card, "Configure MeTube", the Navidrome error screen, the email-change confirmation, and /dj/settings → Main Settings.
+- **Playback settings:**
+  - re-rendered on every playback tick;
+  - reset the player's volume each time the page opened.
+- **New accounts:** a new user's first page could answer 503 on starred songs and playlists, because several requests raced to create the same Navidrome account. One creation per user now runs at a time (#537).
+- **Save queue as playlist** created the playlist but left it empty; bad add-song requests answered 500 instead of 400 (#538).
+- **Saved AI DJ, crossfade and autoplay settings** only reached the player on a few pages, so Glass Home, the Lab or a playlist played with stale values (a new account got crossfade 0). They now apply on every page, and the AI DJ fills batches that come back short (#563).
+- **Tests:** 101 tests failed on Node 25+ (its own localStorage hid jsdom's).
+- **Sign-in rate limiting:** each person's real IP is used behind Cloudflare and Traefik. better-auth 1.6+ would otherwise put everyone in one bucket.
+
+### Security
+
+- **better-auth 1.7.28** (#467): fixes GHSA-qq9h-g4jm-xgf3, GHSA-965c-763c-88jm, GHSA-pw9m-5jxm-xr6h and the rest of the 1.5.6 bundle.
+- **seroval 1.6.12:** script and code injection advisories.
+- **`npm audit fix`:** eslint, typescript-eslint and minimatch.
+- **ws 8.23.2** (#580): GHSA-37g9-w4hg-h9qr, memory exhaustion through unbounded pong replies on the sync WebSocket.
+- **@tailwindcss/vite 4.1.18** (#580): its oxide no longer pulls in `tar` (build-time only; GHSA-25mm-r35j-6hgm and others). Held to 4.1.x so the CSS engine moves only a patch for this release.
+- **cross-spawn 7.1.2** (#580): GHSA-ghv9-86vm-4v8m and others (Windows-only).
+
+### Removed
+
+- **Settings that saved but did nothing** (#484; listed in #483 in case any come back): Streaming quality, Autoplay next song, Follow what's playing, Detect BPM while playing, New picks, Seasonal picks, Style-based playlists, the Notifications page, the classic Dashboard sections, and DJ Settings' Autoplay queueing. Saved values stay in the database.
+- **`tests/integration/`:** never ran, and couldn't pass.
+- **~140 docs:** 2025 planning paperwork (PRDs, stories, QA, sprints, the unbuilt React Native plan). Still in git history.
+
+### Database
+
+- **Migration `0034_better_auth_1_7_two_factor`:** 2FA enrolment state and lockout columns. **Applied on production before the deploy.** Migrations don't run on deploy (#162), so apply it by hand anywhere else before running 1.6.0.
+
+### Held for later
+
+- TanStack Start 1.169 (#417): needs Vite 8.
+- vitest 5 (#223).
+- jsdom 30 (#114): needs Node 22+ locally.
+
+---
+
 ## [1.6.0-rc.3] — 2026-11-26
 
 > **Release candidate.** 12 PRs since rc.2: the glass design preview for phones, DJ Set prep, a turntable-style player and iOS audio fixes.

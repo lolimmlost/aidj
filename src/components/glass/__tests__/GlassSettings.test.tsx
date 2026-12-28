@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
@@ -24,6 +24,7 @@ vi.mock('@/lib/hooks/useLowMotion', () => ({ useLowMotion: () => false, setLowMo
 
 import { usePreferencesStore } from '@/lib/stores/preferences';
 import { GlassSettingsIndex } from '../GlassSettings';
+import { useKeyboardShortcutsDialog } from '@/lib/keyboard-shortcuts';
 
 function setPrefs(recs: { aiEnabled: boolean; aiDJEnabled: boolean; aiDJDripInterval?: number }, crossfade = 6) {
   const p = usePreferencesStore.getState().preferences;
@@ -96,5 +97,44 @@ describe('GlassSettingsIndex (Control centre)', () => {
     expect(within(row('Security')).getByText('Password only')).toBeTruthy();
     expect(row('Playback').getAttribute('aria-current')).toBe('page');
     expect(container.querySelectorAll('.lucide-chevron-right')).toHaveLength(0);
+  });
+
+  describe('version and GitHub link (#433)', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('shows the version, the short commit and a GitHub link that opens in a new tab', () => {
+      vi.stubGlobal('__APP_VERSION__', '1.6.1');
+      vi.stubGlobal('__APP_COMMIT__', '25be69d4b069566e39572e6c3969c6474e6d5e22');
+      render(<GlassSettingsIndex isAdmin />);
+      expect(screen.getByText('AIDJ v1.6.1 · 25be69d')).toBeTruthy();
+      const link = screen.getByRole('link', { name: 'GitHub' });
+      expect(link.getAttribute('href')).toBe('https://github.com/lolimmlost/aidj');
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    });
+
+    it('shows a Send feedback link next to GitHub that opens the issue template chooser in a new tab (#434)', () => {
+      render(<GlassSettingsIndex isAdmin={false} />);
+      const link = screen.getByRole('link', { name: 'Send feedback' });
+      expect(link.getAttribute('href')).toBe('https://github.com/lolimmlost/aidj/issues/new/choose');
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    });
+
+    it('falls back to “dev” when the build has no commit', () => {
+      vi.stubGlobal('__APP_VERSION__', '1.6.1');
+      vi.stubGlobal('__APP_COMMIT__', '');
+      render(<GlassSettingsIndex isAdmin={false} />);
+      expect(screen.getByText('AIDJ v1.6.1 · dev')).toBeTruthy();
+    });
+  });
+
+  it('opens the keyboard shortcuts list from its row', () => {
+    useKeyboardShortcutsDialog.setState({ open: false });
+    render(<GlassSettingsIndex isAdmin />);
+    fireEvent.click(screen.getByRole('button', { name: /^Keyboard shortcuts/ }));
+    expect(useKeyboardShortcutsDialog.getState().open).toBe(true);
   });
 });

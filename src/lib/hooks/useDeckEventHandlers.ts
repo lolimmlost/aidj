@@ -122,6 +122,10 @@ export function useDeckEventHandlers({
         }
       }
 
+      // A song that is loaded again says 0:00 until it is there (#422). That isn't its place, and the other
+      // devices would get it.
+      if (deck.readyState === 0) return;
+
       setCurrentTime(deck.currentTime);
 
       // Keep the playback snapshot up-to-date so handleNextSong can read the
@@ -170,7 +174,10 @@ export function useDeckEventHandlers({
         // (the abort already called nextSong — the old deck is finishing its last moments)
         const crossfadeCooldownActive = Date.now() - crossfadeAbortedAtRef.current < 10000;
 
-        if (xfadeDuration > 0 && timeRemaining <= xfadeDuration && timeRemaining > 0.5 && !crossfadeInProgressRef.current && !crossfadeCooldownActive) {
+        // No Web Audio graph yet (#583: nothing has tapped since a remote start):
+        // the gain ramps would be no-ops and both decks would play at full
+        // volume, so let the song end and hard-cut to the next one instead.
+        if (webAudioInitialized && xfadeDuration > 0 && timeRemaining <= xfadeDuration && timeRemaining > 0.5 && !crossfadeInProgressRef.current && !crossfadeCooldownActive) {
           const currentRepeatMode = useAudioStore.getState().repeatMode;
 
           // Don't crossfade when repeat-one is active — the onEnded handler

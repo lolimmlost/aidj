@@ -214,14 +214,16 @@ describe('Audio Store Shuffle', () => {
       expect(useAudioStore.getState().isPlaying).toBe(false);
     });
 
-    it('repeat-all with shuffle reshuffles and keeps playing', () => {
+    it('repeat-all with shuffle goes round in the same order', () => {
       useAudioStore.getState().playShuffled(songs());
+      const order = useAudioStore.getState().playlist;
       useAudioStore.setState({ currentSongIndex: 7, repeatMode: 'all' });
       useAudioStore.getState().nextSong();
       const state = useAudioStore.getState();
       expect(state.isPlaying).toBe(true);
       expect(state.currentSongIndex).toBe(0);
-      expect(state.playlist).toHaveLength(8);
+      expect(state.playlist).toBe(order);
+      expect(state.isShuffled).toBe(true);
     });
   });
 });

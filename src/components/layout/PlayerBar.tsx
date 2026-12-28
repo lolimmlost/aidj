@@ -1,3 +1,4 @@
+import { shouldRestartOnPrevious, RESTART_CURRENT_EVENT } from '@/lib/player/previous';
 import { useRef, useEffect, useCallback, useState, useMemo } from 'react';
 import {
   SkipBack,
@@ -32,7 +33,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { queryKeys } from '@/lib/query';
-import { usePlaybackSync, sendRemoteCommand } from '@/lib/hooks/usePlaybackSync';
+import { usePlaybackSync, sendRemoteCommand, placePicked } from '@/lib/hooks/usePlaybackSync';
 import { useSpeakerSync, controlSpeaker } from '@/lib/hooks/useSpeakerSync';
 import { refreshRecentlyPlayedIds } from '@/lib/utils/recently-played';
 import { useSpeakerOutput } from '@/lib/stores/speaker-output';
@@ -47,19 +48,26 @@ import { useCrossfade } from '@/lib/hooks/useCrossfade';
 import { useStallRecovery } from '@/lib/hooks/useStallRecovery';
 import { useMediaSession } from '@/lib/hooks/useMediaSession';
 import { usePlayerKeyboardShortcuts } from '@/lib/hooks/usePlayerKeyboardShortcuts';
+import { withShortcut } from '@/lib/keyboard-shortcuts';
 import { usePlaybackStateSync } from '@/lib/hooks/usePlaybackStateSync';
 import { useWebAudioGraph } from '@/lib/hooks/useWebAudioGraph';
 import { useDeckEventHandlers } from '@/lib/hooks/useDeckEventHandlers';
 import { useSongLoader } from '@/lib/hooks/useSongLoader';
+import { useAIDJRefill } from '@/lib/hooks/useAIDJRefill';
+import { useNativeAudioEngine, isNativeAudioMode, nativeRecordsSkip } from '@/lib/hooks/useNativeAudioEngine';
+import { getNativeAnalyser } from '@/components/visualizer/native-analyser';
+import { NativeAudio } from '@/lib/mobile/native-audio';
 import { formatArtistTitle } from '@/lib/utils/song-artist-title';
 import { haptic } from '@/lib/utils/haptics';
 import { dismissAutoplayPrompt, registerAudioUnlocker } from '@/lib/utils/audio-unlock';
+import { registerHandoffSeekApplier } from '@/lib/services/playback-handoff';
 import { canViewTransition, suppressTransitionNames, waitForImage, withViewTransition, withViewTransitionAsync } from '@/lib/utils/view-transition';
 import { LikeHeart, type LikeEffect } from '@/components/player/LikeHeart';
 import { useGlassUi } from '@/lib/hooks/useGlassUi';
 import { useIsPhone } from '@/lib/hooks/useIsPhone';
 import { Waveform } from '@/components/glass/Waveform';
 import { MiniVinyl } from '@/components/glass/MiniVinyl';
+import { isArriving, noteDownload } from '@/lib/utils/deck-download';
 
 /**
  * Spend a user gesture on an idle deck so a later play() isn't refused by
@@ -111,6 +119,9 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   // Glass design: frosted card + waveform progress on mobile.
   const glass = useGlassUi();
   const phone = useIsPhone();
+  // iOS app (Capacitor): AVPlayer owns playback; the <audio> decks, Web Audio
+  // graph and the web lock-screen/stall/visibility hooks stay off (#165, #166).
+  const nativeAudio = useMemo(() => isNativeAudioMode(), []);
   const upcomingCount = useAudioStore((s) => s.getUpcomingQueue().length);
   const toggleQueuePanel = useAudioStore((s) => s.toggleQueuePanel);
   // Cross-device playback sync (WebSocket + REST)
@@ -150,25 +161,56 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   // Stable helper: ensures Web Audio graph is initialized before play().
   // Uses a ref so it can be called from effects without adding deps that cause re-runs.
   const ensureGraphInitializedRef = useRef<() => void>(() => {});
+  // Outside a tap, initializeGraph declines when the context would start
+  // suspended (#583): the deck keeps playing on the plain element and the next
+  // tap below creates the graph.
   // eslint-disable-next-line react-hooks/refs -- latest-ref pattern: keep the closure fresh each render
   ensureGraphInitializedRef.current = () => {
     if (!webAudioInitialized && deckARef.current && deckBRef.current) {
-      initializeGraph(deckARef.current, deckBRef.current);
-      setMasterVolume(volume);
+      if (initializeGraph(deckARef.current, deckBRef.current)) {
+        setMasterVolume(volume);
+        // The graph starts with A audible; the deck playing now may be B.
+        const active = activeDeckRef.current;
+        setGainImmediate(active, 1);
+        setGainImmediate(active === 'A' ? 'B' : 'A', 0);
+      }
     }
     resumeContext();
   };
+
+  // #583: a remote skip or autoplay can't create the graph (no gesture), and a
+  // context can sit suspended after its resume timed out. The next tap
+  // anywhere on the page while a deck plays fixes both, inside that tap.
+  useEffect(() => {
+    if (nativeAudio) return;
+    const onTap = () => {
+      const deck = activeDeckRef.current === 'A' ? deckARef.current : deckBRef.current;
+      if (!deck || deck.paused || !hasRealSong(deck)) return;
+      ensureGraphInitializedRef.current();
+    };
+    document.addEventListener('pointerdown', onTap, true);
+    document.addEventListener('touchend', onTap, true);
+    return () => {
+      document.removeEventListener('pointerdown', onTap, true);
+      document.removeEventListener('touchend', onTap, true);
+    };
+  }, [nativeAudio, activeDeckRef, deckARef, deckBRef]);
 
   // Async starts (radio) call unlockAudioForGesture() inside the tap; this is
   // what it runs. Creating/resuming the AudioContext and calling play() on
   // each idle deck within the gesture is what iOS needs before a later,
   // non-gesture play() is allowed (#311).
-  useEffect(() => registerAudioUnlocker(() => {
-    ensureGraphInitializedRef.current();
-    kickOutput(); // inside the tap: revive a dead output after the page was away (#451)
-    primeDeckForGesture(deckARef.current);
-    primeDeckForGesture(deckBRef.current);
-  }), [deckARef, deckBRef, kickOutput]);
+  useEffect(() => {
+    // Native playback needs no gesture unlock, and priming the <audio> decks
+    // would fight AVPlayer for the audio session / lock screen.
+    if (nativeAudio) return;
+    return registerAudioUnlocker(() => {
+      ensureGraphInitializedRef.current();
+      kickOutput(); // inside the tap: revive a dead output after the page was away (#451)
+      primeDeckForGesture(deckARef.current);
+      primeDeckForGesture(deckBRef.current);
+    });
+  }, [nativeAudio, deckARef, deckBRef, kickOutput]);
   // The "needs a tap" toast is moot once anything starts playback.
   useEffect(() => useAudioStore.subscribe((s, prev) => {
     if (s.isPlaying && !prev.isPlaying) dismissAutoplayPrompt();
@@ -344,6 +386,34 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     setAIUserActionInProgress,
     markUserPause,
   } = useAudioStore();
+
+  // Transfer to this device (#584): seek the active deck to the handed-off
+  // position before it plays, when it already holds that song. Otherwise the
+  // song loader's canplay picks the position up.
+  useEffect(() => registerHandoffSeekApplier((req) => {
+    if (nativeAudio) {
+      // Native: seek AVPlayer when it already holds the handed-off song.
+      if (currentSongIdRef.current !== req.songId) return false;
+      const current = useAudioStore.getState().currentTime;
+      const seekTo = Math.max(0, 'shiftSec' in req ? current - req.shiftSec : req.positionSec);
+      void NativeAudio.seek({ positionSec: seekTo });
+      setCurrentTime(seekTo);
+      return true;
+    }
+    const deck = activeDeckRef.current === 'A' ? deckARef.current : deckBRef.current;
+    if (!deck || currentSongIdRef.current !== req.songId || deck.readyState < 1 || !hasRealSong(deck)) return false;
+    const target = 'shiftSec' in req ? deck.currentTime - req.shiftSec : req.positionSec;
+    const max = isFinite(deck.duration) && deck.duration > 1 ? deck.duration - 0.5 : Infinity;
+    const seekTo = Math.min(Math.max(0, target), max);
+    try {
+      deck.currentTime = seekTo;
+    } catch {
+      return false;
+    }
+    setCurrentTime(seekTo);
+    console.log(`[HANDOFF] Seeked deck ${activeDeckRef.current} to ${seekTo.toFixed(1)}s`);
+    return true;
+  }), [nativeAudio, activeDeckRef, deckARef, deckBRef, setCurrentTime]);
 
   const currentSong = useMemo(() => playlist[currentSongIndex] || null, [playlist, currentSongIndex]) as Song | null;
 
@@ -525,27 +595,33 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     const outgoingPlayDuration = snapshot.songId === outgoingSongId ? snapshot.currentTime : activeDeck?.currentTime;
     const outgoingSongDuration = snapshot.songId === outgoingSongId ? snapshot.duration : activeDeck?.duration;
     if (outgoingSong && outgoingSongId && !hasScrobbledRef.current) {
-      if (scrobbleThresholdReachedRef.current) {
-        hasScrobbledRef.current = true;
-        scrobbleSong(outgoingSongId, true)
-          .then(() => {
-            queryClient.invalidateQueries({ queryKey: ['most-played-songs'] });
-            queryClient.invalidateQueries({ queryKey: ['top-artists'] });
-          })
-          .catch(console.error);
-      }
-      recordListeningHistory(
-        outgoingSong,
-        outgoingSongId,
-        outgoingPlayDuration,
-        outgoingSongDuration,
-        true, // userInitiatedSkip — user pressed Next
-      );
+      const thresholdReached = scrobbleThresholdReachedRef.current;
+      const recordHere = () => {
+        if (thresholdReached) {
+          scrobbleSong(outgoingSongId, true)
+            .then(() => {
+              queryClient.invalidateQueries({ queryKey: ['most-played-songs'] });
+              queryClient.invalidateQueries({ queryKey: ['top-artists'] });
+            })
+            .catch(console.error);
+        }
+        recordListeningHistory(
+          outgoingSong,
+          outgoingSongId,
+          outgoingPlayDuration,
+          outgoingSongDuration,
+          true, // userInitiatedSkip — user pressed Next
+        );
+      };
+      // The iPhone app records its plays itself, also without signal. It only can't tell that this
+      // was Next: say so before the next song starts.
+      if (nativeAudio) void nativeRecordsSkip(outgoingSongId).then((yes) => { if (!yes) recordHere(); });
+      else recordHere();
     }
     hasScrobbledRef.current = false;
     scrobbleThresholdReachedRef.current = false;
     nextSong(true); // userSkip — bypass repeat-one lock
-  }, [currentSong, getActiveDeck, nextSong, recordListeningHistory, queryClient]);
+  }, [nativeAudio, currentSong, getActiveDeck, nextSong, recordListeningHistory, queryClient]);
 
   // Shared crossfade state ref - created here so it can be passed to both hooks
   const crossfadeInProgressRef = useRef<boolean>(false);
@@ -680,6 +756,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     getActiveDeck,
     crossfadeInProgressRef, // Now properly shared
     onMaxAttemptsReached: nextSong,
+    enabled: !nativeAudio,
     resumeContext,
   });
 
@@ -693,18 +770,17 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     return feedbackData?.liked?.includes(currentSong.id) ?? false;
   }, [feedbackData?.liked, currentSong?.id]);
 
-  // Like/unlike mutation with optimistic cache update
-  const { mutate: likeMutate, isPending: isLikePending } = useMutation({
-    mutationFn: async (liked: boolean) => {
-      if (!currentSong) {
-        throw new Error('No song selected');
-      }
-
+  // Like/unlike mutation with optimistic cache update. Takes the song so a
+  // lock-screen Like (#617) can star the song it was tapped for, which may no
+  // longer be the current one.
+  type LikeTarget = { id: string; artist?: string; title?: string; name?: string };
+  const { mutate: likeMutate, mutateAsync: likeMutateAsync, isPending: isLikePending } = useMutation({
+    mutationFn: async ({ song, liked }: { song: LikeTarget; liked: boolean }) => {
       setAIUserActionInProgress(true);
 
       const payload = {
-        songId: currentSong.id,
-        songArtistTitle: formatArtistTitle(currentSong.artist, currentSong.title || currentSong.name),
+        songId: song.id,
+        songArtistTitle: formatArtistTitle(song.artist ?? '', song.title || song.name || ''),
         feedbackType: liked ? 'thumbs_up' : 'thumbs_down',
         source: 'library',
       };
@@ -722,16 +798,15 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
 
       return liked;
     },
-    onMutate: async (liked) => {
-      if (!currentSong) return;
+    onMutate: async ({ song, liked }) => {
       // Optimistically update the feedback cache so the heart icon fills immediately
-      const feedbackQueryKey = queryKeys.feedback.songs([currentSong.id]);
+      const feedbackQueryKey = queryKeys.feedback.songs([song.id]);
       await queryClient.cancelQueries({ queryKey: feedbackQueryKey });
       const previous = queryClient.getQueryData(feedbackQueryKey);
       // Optimistically update the `liked` (star) set so the heart fills immediately.
       queryClient.setQueryData(feedbackQueryKey, (old: { feedback?: Record<string, string>; liked?: string[] } | undefined) => ({
         feedback: old?.feedback ?? {},
-        liked: liked ? [currentSong.id] : [],
+        liked: liked ? [song.id] : [],
       }));
       return { previous, feedbackQueryKey };
     },
@@ -741,7 +816,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       // Cross-device propagation is server-authoritative now: the like endpoint
       // (setSongLiked) broadcasts feedback_update to all devices. No client emit.
     },
-    onError: (error: Error, _liked, context) => {
+    onError: (error: Error, _vars, context) => {
       // Revert optimistic update on error
       if (context?.feedbackQueryKey) {
         queryClient.setQueryData(context.feedbackQueryKey, context.previous);
@@ -766,8 +841,18 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     const kind = isLiked ? 'unlike' : 'like';
     haptic(kind === 'like' ? 'success' : 'light');
     setLikeEffectState((prev) => ({ kind, key: (prev?.key ?? 0) + 1, songId: currentSong.id }));
-    likeMutate(!isLiked);
+    likeMutate({ song: currentSong, liked: !isLiked });
   }, [currentSong, isLikePending, isLiked, likeMutate]);
+
+  // Like / Unlike from the iPhone lock screen (#617): same path as the heart,
+  // for the song it was tapped for (possibly minutes ago, while JS was paused).
+  // Resolves once saved, so native keeps the tap (and it is retried) until then.
+  const handleRemoteLike = useCallback((song: { id: string; title: string; artist: string }, liked: boolean) => {
+    if (song.id === currentSong?.id) {
+      setLikeEffectState((prev) => ({ kind: liked ? 'like' : 'unlike', key: (prev?.key ?? 0) + 1, songId: song.id }));
+    }
+    return likeMutateAsync({ song, liked });
+  }, [currentSong?.id, likeMutateAsync]);
 
   // Listen for cross-device feedback updates (likes from other devices)
   useEffect(() => {
@@ -802,8 +887,12 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
         setGainImmediate(label, 1);
         setGainImmediate(label === 'A' ? 'B' : 'A', 0);
       }
-      audio.src = song.url;
-      audio.load();
+      // It is on its way to this deck already (#422): a new start would throw away what has come.
+      const coming = audio.getAttribute('src') === song.url && audio.currentTime < 1 && isArriving(audio);
+      if (!coming) {
+        audio.src = song.url;
+        audio.load();
+      }
       setCurrentTime(0);
       // Use the song's metadata duration immediately so the UI doesn't flash
       // the old song's duration. The durationchange event will correct it
@@ -815,12 +904,18 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       // Reset snapshot for the new song so stale data isn't carried over
       playbackSnapshotRef.current = { currentTime: 0, duration: song.duration || 0, songId: song.id };
       resetCrossfadeState();
-      console.log(`[XFADE] loadSong called on deck ${activeDeckRef.current}`);
+      console.log(`[XFADE] loadSong called on deck ${activeDeckRef.current}${coming ? ' (already on its way)' : ''}`);
     }
   }, [setCurrentTime, setDuration, getActiveDeck, clearCrossfade, resetCrossfadeState, activeDeckRef, setGainImmediate]);
 
   // Player controls
   const togglePlayPause = useCallback(() => {
+    if (nativeAudio) {
+      // The native engine follows store.isPlaying (useNativeAudioEngine).
+      if (isPlaying) markUserPause();
+      setIsPlaying(!isPlaying);
+      return;
+    }
     const audio = getActiveDeck();
     if (audio) {
       if (isPlaying) {
@@ -896,7 +991,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       }
       setIsPlaying(!isPlaying);
     }
-  }, [isPlaying, setIsPlaying, getActiveDeck, getInactiveDeck, webAudioInitialized, deckARef, deckBRef, initializeGraph, setMasterVolume, volume, resumeContext, kickOutput]);
+  }, [nativeAudio, isPlaying, setIsPlaying, markUserPause, getActiveDeck, getInactiveDeck, webAudioInitialized, deckARef, deckBRef, initializeGraph, setMasterVolume, volume, resumeContext, kickOutput]);
 
   // Sleep timer (#171): pause when the armed timer expires. Uses an absolute
   // timestamp (survives backgrounding/lock) and re-checks on visibility so a
@@ -926,12 +1021,24 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
   }, [sleepExpiresAt, togglePlayPause, clearSleepTimer]);
 
   const seek = useCallback((time: number) => {
+    if (nativeAudio) {
+      if (isNaN(time) || !isFinite(time)) return;
+      void NativeAudio.seek({ positionSec: Math.max(0, time) });
+      setCurrentTime(time);
+      placePicked();
+      return;
+    }
     const audio = getActiveDeck();
     if (audio && !isNaN(time) && isFinite(time)) {
       audio.currentTime = time;
       setCurrentTime(time);
+      placePicked();
+      // A user seek fetches the new range itself, so recovery starts fresh —
+      // otherwise a stale count (it only resets past the old stall point)
+      // would make the next stall jump straight to a reload or a skip.
+      recoveryAttemptRef.current = 0;
     }
-  }, [setCurrentTime, getActiveDeck]);
+  }, [nativeAudio, setCurrentTime, getActiveDeck, recoveryAttemptRef]);
 
   // --- Remote control wrappers ---
   // When this device is NOT the active player (another device is playing),
@@ -954,15 +1061,45 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     }
   }, [speakerMode, isRemoteControlMode, handleNextSong]);
 
+  // Back on a song that's past the first few seconds restarts it; a second press goes back a song.
+  const restartOrPrevious = useCallback(() => {
+    const audio = nativeAudio ? null : getActiveDeck();
+    const position = audio ? audio.currentTime : useAudioStore.getState().currentTime;
+    if (shouldRestartOnPrevious(position)) seek(0);
+    else previousSong();
+  }, [nativeAudio, getActiveDeck, seek, previousSong]);
+
+  // Back pressed on another device that's controlling this one (usePlaybackSync 'previous')
+  useEffect(() => {
+    const onRestart = () => seek(0);
+    window.addEventListener(RESTART_CURRENT_EVENT, onRestart);
+    return () => window.removeEventListener(RESTART_CURRENT_EVENT, onRestart);
+  }, [seek]);
+
   const remoteAwarePrevious = useCallback(() => {
     if (speakerMode) {
       void controlSpeaker('previous');
     } else if (isRemoteControlMode) {
       sendRemoteCommand('previous');
     } else {
-      previousSong();
+      restartOrPrevious();
     }
-  }, [speakerMode, isRemoteControlMode, previousSong]);
+  }, [speakerMode, isRemoteControlMode, restartOrPrevious]);
+
+  useAIDJRefill({ enabled: !nativeAudio });
+
+  // iOS native playback engine (no-op on the web).
+  useNativeAudioEngine({
+    enabled: nativeAudio,
+    currentSongIdRef, playbackSnapshotRef,
+    scrobbleThresholdReachedRef, hasScrobbledRef,
+    setIsLoading, queryClient, recordListeningHistory,
+    onRemoteNext: remoteAwareNext,
+    onRemotePrevious: remoteAwarePrevious,
+    remoteSkipsNative: !speakerMode && !isRemoteControlMode,
+    currentLike: currentSong && feedbackData ? { songId: currentSong.id, liked: isLiked } : undefined,
+    onRemoteLike: handleRemoteLike,
+  });
 
   const remoteAwareTogglePlayPause = useCallback(() => {
     if (speakerMode) {
@@ -1030,6 +1167,7 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     ensureGraphInitializedRef, consecutiveFailuresRef,
     setIsPlaying, setIsLoading,
     setCurrentTime, clearCrossfade,
+    enabled: !nativeAudio,
   });
 
 
@@ -1064,7 +1202,13 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     resumeContext,
     onPreviousTrack: remoteAwarePrevious,
     onNextTrack: remoteAwareNext,
+    enabled: !nativeAudio,
   });
+
+  // Button tooltips name the key that does the same thing (#285).
+  const likeLabel = withShortcut(isLiked ? 'Unlike' : 'Like', 'like');
+  const playPauseLabel = withShortcut(isPlaying || isRemoteControlMode ? 'Pause' : 'Play', 'playPause');
+  const muteLabel = withShortcut(volume > 0 ? 'Mute' : 'Unmute', 'mute');
 
   usePlayerKeyboardShortcuts({
     togglePlayPause: remoteAwareTogglePlayPause,
@@ -1089,6 +1233,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
     lastProgressValueRef,
     setActiveDeck: setActiveDeckAudible,
     currentSongIdRef,
+    crossfadeInProgressRef,
+    enabled: !nativeAudio,
   });
 
   // SAFETY: Periodic check that the inactive deck isn't playing unexpectedly.
@@ -1168,6 +1314,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
           console.log('🌐 [NETWORK] Resuming playback after reconnect');
           ensureGraphInitializedRef.current();
           active.play().catch(console.error);
+        } else if (isArriving(active)) {
+          console.log('🌐 [NETWORK] Song still on its way - leaving it');
         } else if (active.src && !active.src.startsWith('data:')) {
           const savedTime = active.currentTime;
           console.log(`🌐 [NETWORK] Reloading audio from ${savedTime.toFixed(1)}s`);
@@ -1359,6 +1507,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               className="h-8 w-8 p-0"
               onClick={handleToggleLike}
               disabled={isLikePending}
+              title={likeLabel}
+              aria-label={likeLabel}
             >
               <LikeHeart liked={isLiked} effect={likeEffect} className="h-4 w-4" />
             </Button>
@@ -1368,6 +1518,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={remoteAwarePrevious}
+              title="Previous"
+              aria-label="Previous"
             >
               <SkipBack className="h-4 w-4" />
             </Button>
@@ -1378,6 +1530,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               className="h-10 w-10 p-0 rounded-full"
               onClick={remoteAwareTogglePlayPause}
               disabled={isLoading}
+              title={playPauseLabel}
+              aria-label={playPauseLabel}
             >
               {isLoading ? (
                 <Loader2 className="h-5 w-5 animate-spin" />
@@ -1393,6 +1547,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={remoteAwareNext}
+              title="Next"
+              aria-label="Next"
             >
               <SkipForward className="h-4 w-4" />
             </Button>
@@ -1476,6 +1632,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
             className="h-8 w-8 p-0 flex-shrink-0"
             onClick={handleToggleLike}
             disabled={isLikePending}
+            title={likeLabel}
+            aria-label={likeLabel}
           >
             <LikeHeart liked={isLiked} effect={likeEffect} className="h-4 w-4" />
           </Button>
@@ -1495,6 +1653,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
                 isShuffled && "text-primary"
               )}
               onClick={toggleShuffle}
+              title={withShortcut('Shuffle', 'shuffle')}
+              aria-label={withShortcut('Shuffle', 'shuffle')}
             >
               <Shuffle className="h-4 w-4" />
             </Button>
@@ -1503,6 +1663,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={remoteAwarePrevious}
+              title="Previous"
+              aria-label="Previous"
             >
               <SkipBack className="h-4 w-4" />
             </Button>
@@ -1512,6 +1674,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               className="h-10 w-10 p-0 rounded-full"
               onClick={remoteAwareTogglePlayPause}
               disabled={isLoading}
+              title={playPauseLabel}
+              aria-label={playPauseLabel}
             >
               {isLoading ? (
                 <Loader2 className="h-5 w-5 animate-spin" />
@@ -1526,6 +1690,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={remoteAwareNext}
+              title="Next"
+              aria-label="Next"
             >
               <SkipForward className="h-4 w-4" />
             </Button>
@@ -1593,6 +1759,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
               size="sm"
               className="h-8 w-8 p-0"
               onClick={() => changeVolume(volume > 0 ? 0 : 0.5)}
+              title={muteLabel}
+              aria-label={muteLabel}
             >
               {volume > 0 ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
             </Button>
@@ -1621,8 +1789,8 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
       <ResumePlaybackPrompt />
 
       {/* Dual-Deck Audio Elements for crossfade */}
-      <audio ref={deckARef} preload="metadata" crossOrigin="anonymous" className="hidden" />
-      <audio ref={deckBRef} preload="metadata" crossOrigin="anonymous" className="hidden" />
+      <audio ref={deckARef} preload="metadata" crossOrigin="anonymous" className="hidden" onLoadStart={noteDownload} onProgress={noteDownload} onLoadedMetadata={noteDownload} />
+      <audio ref={deckBRef} preload="metadata" crossOrigin="anonymous" className="hidden" onLoadStart={noteDownload} onProgress={noteDownload} onLoadedMetadata={noteDownload} />
 
       {/* Fullscreen Now Playing — unified chassis (Phase C: art + lyrics + visualizer modes) */}
       <NowPlayingFullscreen
@@ -1643,8 +1811,11 @@ export function PlayerBar({ onCollapse }: { onCollapse?: () => void } = {}) {
         isShuffled={isShuffled}
         repeatMode={repeatMode}
         analyserNode={
-          // eslint-disable-next-line react-hooks/refs -- analyser node identity is stable once created
-          webAudioAnalyserRef.current
+          nativeAudio
+            ? // iOS app: AVPlayer bypasses Web Audio; native sends the sound instead (native-analyser.ts)
+              (getNativeAnalyser() as unknown as AnalyserNode)
+            : // eslint-disable-next-line react-hooks/refs -- analyser node identity is stable once created
+              webAudioAnalyserRef.current
         }
         onTogglePlayPause={remoteAwareTogglePlayPause}
         onPrevious={remoteAwarePrevious}

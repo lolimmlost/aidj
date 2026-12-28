@@ -5,6 +5,7 @@ import {
   getRandomSongsFiltered,
   type SmartPlaylistRules,
 } from '../../../../lib/services/navidrome-smart-playlists';
+import { navidromeOwner } from '../../../../lib/services/navidrome-users';
 
 export const Route = createFileRoute("/api/playlists/smart/random")({
   server: {
@@ -31,15 +32,15 @@ export const Route = createFileRoute("/api/playlists/smart/random")({
       if (rules) {
         // Full rule set — use smart playlist rules
         console.log(`🎲 Getting ${count} random songs from smart playlist rules`);
-        songs = await getRandomSongsFromRules(rules as SmartPlaylistRules, count);
+        songs = await getRandomSongsFromRules(rules as SmartPlaylistRules, count, await navidromeOwner(session.user));
       } else if (filters) {
         // Simple filters — convenience for queue generation
         console.log(`🎲 Getting ${count} random songs with filters:`, filters);
-        songs = await getRandomSongsFiltered({ ...filters, count });
+        songs = await getRandomSongsFiltered({ ...filters, count }, await navidromeOwner(session.user));
       } else {
         // No rules or filters — just get random songs
         console.log(`🎲 Getting ${count} truly random songs`);
-        songs = await getRandomSongsFiltered({ count });
+        songs = await getRandomSongsFiltered({ count }, await navidromeOwner(session.user));
       }
 
       console.log(`✅ Got ${songs.length} random songs`);

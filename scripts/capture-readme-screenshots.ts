@@ -358,7 +358,7 @@ async function main() {
   console.log(`\n✨ Captured ${captured.length}/${screenshots.length} screenshots`);
   console.log('\n📋 Next steps:');
   console.log('   1. Review screenshots in docs/screenshots/');
-  console.log('   2. Run: npx tsx scripts/update-readme-with-screenshots.ts');
+  console.log('   2. Update the image links in README.md by hand (the generator is disabled: it rewrote the whole README)');
   console.log('   3. Commit changes\n');
 }
 

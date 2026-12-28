@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
-import { Link, useNavigate } from '@tanstack/react-router';
-import { useQueryClient } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { BarChart3, Clock, Download, Layers, ListTodo, LogOut, Palette, Settings, Shield, Sparkles, TrendingUp, User } from 'lucide-react';
 import authClient from '@/lib/auth/auth-client';
+import { signOutAndClear } from '@/lib/auth/sign-out';
 import { setGlassUi } from '@/lib/hooks/useGlassUi';
 import { useDebugTapToggle } from '@/lib/hooks/useDebugTapToggle';
 import { toast } from '@/lib/toast';
@@ -40,8 +40,6 @@ export function YouSheet({ open, onOpenChange }: { open: boolean; onOpenChange: 
   const { data: session } = authClient.useSession();
   const user = session?.user;
   const isAdmin = user?.role === 'admin';
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const debugTap = useDebugTapToggle();
   const close = () => onOpenChange(false);
 
@@ -58,9 +56,7 @@ export function YouSheet({ open, onOpenChange }: { open: boolean; onOpenChange: 
 
   const signOut = async () => {
     close();
-    await authClient.signOut();
-    queryClient.clear();
-    navigate({ to: '/login' });
+    await signOutAndClear();
   };
 
   return (

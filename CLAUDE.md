@@ -14,8 +14,11 @@
 | WS port | same server (vite plugin) |
 | Build | `npm run build` (node-server target) or `npm run build:cloudflare` |
 | Test | `npm test` (vitest, `src/**` only; CI runs it). `npm run test:e2e` (Playwright) runs locally only, not in CI |
+| Typecheck | CI's `typecheck` job is a ratchet (`scripts/ci/tsc-ratchet.mjs`): a PR fails only if a file has more `tsc` errors than on `main`. Main still has existing errors (371 on 2026-12-11), so plain `npx tsc --noEmit` fails |
 | DB | `npm run db` (drizzle-kit), `npm run db:studio` |
 | Deploy target | Prod: Docker image (`Dockerfile`, Node 26) on Coolify, deployed from `main`. Alternative: Cloudflare Pages |
+| Health | `GET /api/health`: 200 when the database answers within 3 s, 503 otherwise. No sign-in, no error text |
+| Server info | `GET /api/server-info` (#554): name, version, `apiVersion`, sign-in methods, invite-only, demo, features, min app version. No sign-in, no secrets. Built in `src/lib/server-info.ts`; optional `AIDJ_SERVER_NAME`, `AIDJ_MIN_APP_VERSION` |
 | Migrations | `drizzle/*.sql`. **Not run on deploy**: apply new ones to prod by hand before deploying |
 | UI design | Classic, plus the glass design (phones) behind a switch: `useGlassUi()` / `setGlassUi()`, `?glass=1`. Recipe: `docs/design/glass-ui-recipe.md` |
 
@@ -38,9 +41,10 @@
 
 | System | Key Files | Risk |
 |--------|-----------|------|
-| Audio store | `src/lib/stores/audio.ts` (~2,100 lines) | Manages ALL playback state, queue, AI DJ, crossfade, autoplay, cross-device sync timestamps |
+| Audio store | `src/lib/stores/audio.ts` (~1,400 lines). Its AI DJ is in `ai-dj-*.ts` next to it; what its five ways of asking do differently is one table, `RULES` in `ai-dj-rules.ts` | Manages ALL playback state, queue, AI DJ, crossfade, autoplay, cross-device sync timestamps |
 | Dual-deck audio | `src/lib/hooks/useDualDeckAudio.ts`, `useCrossfade.ts` | Two HTMLAudioElement instances for gapless crossfade. Break = no playback |
 | Playback state sync | `usePlaybackStateSync.ts` | iOS screen lock recovery, visibility change handling, stall recovery |
+| Slow or dead download | `src/lib/utils/deck-download.ts` | Ask `isArriving(deck)` before a `load()` or `src =` on a deck that waits for its song, or a slow connection starts it over and over (#422) |
 | Cross-device sync | `playback-websocket.ts`, `usePlaybackSync.ts` | WebSocket per-field timestamp conflict resolution |
 | Recommendation engine | `blended-recommendation-scorer.ts` (orchestrator), `compound-scoring.ts`, `skip-scoring.ts`, `dj-match-scorer.ts` | Multi-signal scoring, artist fatigue, blocklists |
 | Navidrome service | `src/lib/services/navidrome/` (`core`, `library`, `playlists`, `discovery`, `metadata`, `user-features`; ~2,200 lines) | ALL library data, search, streaming. Break = app is useless |
@@ -54,6 +58,7 @@
   const session = await auth.api.getSession({ headers: request.headers });
   if (!session) return new Response('Unauthorized', { status: 401 });
   ```
+- The iPhone app sends a token instead of the cookie (`src/lib/auth/app-session.ts`: signed tokens only, never given to a page, 90 days from the last use). `getSession({ headers })` takes both: don't read the cookie yourself
 - Cookie config: sameSite=none, secure=true, httpOnly=true (for Cloudflare tunnel support)
 - Social providers: GitHub, Google (optional, only if env vars set)
 - Auth routes: `src/routes/api/auth/` (login, register, `$.ts` catch-all for better-auth)
@@ -123,5 +128,5 @@ Radix UI's `ScrollArea.Viewport` injects a child `<div style="display: table">` 
 - Do NOT use `require()` in client code (ESM-only, `"type": "module"`)
 - Do NOT modify the WebSocket vite plugin without testing cross-device sync on multiple browsers
 - Do NOT use Subsonic `createUser` endpoint — Navidrome does not implement it. Use native REST API (`POST /api/user`) via `navidrome-users.ts`
-- Do NOT loosen the exact `better-auth` pin or bump it without testing sign-in (password, and a 2FA email code) against a copy of prod's auth tables: 1.7.2 broke every email sign-in for 3 days (Sept 2026). New better-auth schema columns need a hand-applied migration before the deploy
+- New `better-auth` schema columns need a hand-applied migration before the deploy
 - Do NOT deploy code that needs a new `drizzle/*.sql` migration before that migration is on prod (migrations don't run on deploy)

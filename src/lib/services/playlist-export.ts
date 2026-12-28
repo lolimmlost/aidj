@@ -1,8 +1,19 @@
 import { ServiceError } from '../utils';
+import {
+  csvSourceLabel,
+  detectCsvSource,
+  looksLikeCSV,
+  parseCSVRow,
+  parseCsvHeaders,
+} from '../utils/playlist-csv';
 import type {
   PlaylistExportFormat,
   PlaylistPlatform,
 } from '../db/schema/playlist-export.schema';
+
+// CSV detection lives in a client-safe module so the import dialog uses the
+// same rules as the server (#212). Re-exported for existing importers.
+export { detectCsvSource, looksLikeCSV, type CsvSource } from '../utils/playlist-csv';
 
 /**
  * Song data structure for export/import
@@ -591,28 +602,6 @@ export function parseJSON(content: string): ImportResult {
 }
 
 /**
- * CSV source, inferred from header shape — drives the playlist name/description
- * and which platform we tag matched songs with.
- */
-export type CsvSource = 'chosic' | 'spotify_exportify' | 'generic';
-
-/**
- * Detect which tool produced a playlist CSV, from its header row alone.
- * - Chosic's playlist export/analyzer: `Title,Artist,Album,Spotify URL` (minimal, no audio-feature columns)
- * - Exportify (Spotify): `Track URI,Track Name,Album Name,Artist Name(s),...,Danceability,Energy,...`
- */
-export function detectCsvSource(headers: string[]): CsvSource {
-  const has = (name: string) => headers.includes(name);
-  if (has('track uri') || has('danceability') || has('track name')) {
-    return 'spotify_exportify';
-  }
-  if (has('title') && has('artist') && (has('spotify url') || headers.length <= 5)) {
-    return 'chosic';
-  }
-  return 'generic';
-}
-
-/**
  * Parse CSV playlist content. Recognizes Chosic's playlist export
  * (`Title,Artist,Album,Spotify URL`) and Spotify Exportify's fuller export;
  * falls back to a generic title/artist/album column match otherwise.
@@ -628,8 +617,7 @@ export function parseCSV(content: string): ImportResult {
     }
 
     // Parse header row to find column indices
-    const headerRow = parseCSVRow(lines[0]);
-    const headers = headerRow.map(h => h.toLowerCase().trim());
+    const headers = parseCsvHeaders(lines[0]);
     const source = detectCsvSource(headers);
 
     // Map common column names
@@ -717,7 +705,7 @@ export function parseCSV(content: string): ImportResult {
       throw new Error('No valid songs found in CSV');
     }
 
-    const sourceLabel = source === 'chosic' ? 'Chosic' : 'Spotify';
+    const sourceLabel = csvSourceLabel(source);
 
     return {
       playlist: {
@@ -735,40 +723,6 @@ export function parseCSV(content: string): ImportResult {
       `Failed to parse CSV: ${error instanceof Error ? error.message : 'Unknown error'}`
     );
   }
-}
-
-/**
- * Parse a single CSV row, handling quoted fields with commas
- */
-function parseCSVRow(line: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-
-    if (char === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        // Escaped quote
-        current += '"';
-        i++;
-      } else {
-        // Toggle quote mode
-        inQuotes = !inQuotes;
-      }
-    } else if (char === ',' && !inQuotes) {
-      result.push(current);
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-
-  // Don't forget the last field
-  result.push(current);
-
-  return result;
 }
 
 /**
@@ -803,20 +757,6 @@ export function parsePlaylist(content: string, format?: PlaylistExportFormat): I
     default:
       throw new ServiceError('IMPORT_FORMAT_ERROR', `Unsupported import format: ${format}`);
   }
-}
-
-/**
- * Detect if content looks like CSV (Spotify Exportify or Chosic playlist export)
- */
-function looksLikeCSV(content: string): boolean {
-  const firstLine = content.split(/\r?\n/)[0]?.toLowerCase() || '';
-  return (
-    (firstLine.includes('track') && firstLine.includes('artist')) ||
-    firstLine.includes('track uri') ||
-    firstLine.includes('track name') ||
-    // Chosic's export header has no "track" word: Title,Artist,Album,Spotify URL
-    (firstLine.includes('title') && firstLine.includes('artist'))
-  );
 }
 
 /**

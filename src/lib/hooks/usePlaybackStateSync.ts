@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { useSpeakerOutput } from '@/lib/stores/speaker-output';
 import { externalAudioOwner } from '@/lib/utils/audio-owner';
+import { isArriving } from '@/lib/utils/deck-download';
 import { hasRealSong, type SetActiveDeckOptions } from './useDualDeckAudio';
 
 export interface UsePlaybackStateSyncOptions {
@@ -17,6 +18,25 @@ export interface UsePlaybackStateSyncOptions {
   setActiveDeck: (deck: 'A' | 'B', reason: string, opts?: SetActiveDeckOptions) => boolean;
   /** Source of truth for what song the active deck actually has loaded. */
   currentSongIdRef: React.RefObject<string | null>;
+  /** True while a crossfade runs: the outgoing deck may end before the crossfade completes. */
+  crossfadeInProgressRef?: { readonly current: boolean };
+  /** false = this engine is off (the iOS native player owns playback). Default true. */
+  enabled?: boolean;
+}
+
+/**
+ * Coming back to the app with the active deck at its end: advance to the next song, unless a
+ * crossfade is carrying the next song already. The outgoing deck ends a moment before the crossfade
+ * completes; advancing then aborted the crossfade and reloaded the playing song from 0:00. A crossfade
+ * whose incoming deck isn't playing (iOS stalled it in the background) still advances.
+ */
+export function shouldAdvanceEndedSong(
+  crossfadeInProgress: boolean,
+  incomingDeck: Pick<HTMLAudioElement, 'paused' | 'currentTime' | 'src'> | null,
+): boolean {
+  if (!crossfadeInProgress) return true;
+  const incomingPlaying = !!incomingDeck && !incomingDeck.paused && incomingDeck.currentTime > 0 && hasRealSong(incomingDeck as HTMLAudioElement);
+  return !incomingPlaying;
 }
 
 /**
@@ -41,11 +61,14 @@ export function usePlaybackStateSync({
   lastProgressValueRef,
   setActiveDeck,
   currentSongIdRef,
+  crossfadeInProgressRef,
+  enabled = true,
 }: UsePlaybackStateSyncOptions): void {
   const { setIsPlaying } = useAudioStore();
 
   // Handle play/pause state changes
   useEffect(() => {
+    if (!enabled) return;
     const deckA = deckARef.current;
     const deckB = deckBRef.current;
     if (!deckA || !deckB) return;
@@ -198,12 +221,18 @@ export function usePlaybackStateSync({
         }
       });
     }
-  }, [isPlaying, setIsPlaying, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, setActiveDeck]);
+  }, [enabled, isPlaying, setIsPlaying, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, setActiveDeck]);
 
   // Visibility change recovery
   useEffect(() => {
+    if (!enabled) return;
+    let hiddenAt = Date.now();
     const handleVisibilityChange = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible') {
+        hiddenAt = Date.now();
+        return;
+      }
+      const awayMs = Date.now() - hiddenAt;
 
       const deckA = deckARef.current;
       const deckB = deckBRef.current;
@@ -243,7 +272,11 @@ export function usePlaybackStateSync({
             activeDeck.currentTime >= deckDuration - 0.5);
         if ((storeIsPlaying || useAudioStore.getState().wasPlayingBeforeUnload) && deckReachedEnd) {
           const state = useAudioStore.getState();
-          if (state.playlist.length > 1 && state.currentSongIndex + 1 < state.playlist.length) {
+          const incomingDeck = activeDeck === deckA ? deckB : deckA;
+          if (!shouldAdvanceEndedSong(!!crossfadeInProgressRef?.current, incomingDeck)) {
+            console.log('👁️ [VISIBILITY] Song ended while backgrounded — crossfade already playing the next one, leaving it to finish');
+            return; // the stall checks below would treat the ended outgoing deck as stuck
+          } else if (state.playlist.length > 1 && state.currentSongIndex + 1 < state.playlist.length) {
             console.log('👁️ [VISIBILITY] Song ended while backgrounded — advancing');
             state.nextSong();
             return;
@@ -275,6 +308,10 @@ export function usePlaybackStateSync({
         // don't sit here silent waiting for the user to wake the screen again.
         const wantsToPlay = storeIsPlaying || useAudioStore.getState().wasPlayingBeforeUnload;
         if (wantsToPlay && hasRealSong(activeDeck) && activeDeck.readyState < 2 && !audioHadProgress) {
+          if (isArriving(activeDeck, { awayMs })) {
+            console.log('👁️ [VISIBILITY] Song still on its way — leaving it');
+            return;
+          }
           console.log(`👁️ [VISIBILITY] Active deck stuck loading (readyState=${activeDeck.readyState}) — forcing reload`);
           checkAndResumeAudioContext().then(() => {
             activeDeck.load();
@@ -342,12 +379,13 @@ export function usePlaybackStateSync({
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [setIsPlaying, attemptStallRecovery, checkAndResumeAudioContext, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef]);
+  }, [enabled, setIsPlaying, attemptStallRecovery, checkAndResumeAudioContext, deckARef, deckBRef, activeDeckRef, lastProgressTimeRef, lastProgressValueRef, setActiveDeck, currentSongIdRef]);
 
   // Playback state preservation (beforeunload, pagehide, visibility hidden)
   // Uses a flag to prevent triple-save on iOS (visibilitychange + pagehide + beforeunload
   // can all fire in quick succession; the 2nd/3rd call may read a destroyed audio element).
   useEffect(() => {
+    if (!enabled) return;
     let savedThisUnload = false;
 
     const savePlaybackState = () => {
@@ -401,10 +439,11 @@ export function usePlaybackStateSync({
       window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [getActiveDeck, lastProgressValueRef]);
+  }, [enabled, getActiveDeck, lastProgressValueRef]);
 
   // Playback recovery on mount
   useEffect(() => {
+    if (!enabled) return;
     const state = useAudioStore.getState();
     // Skip if rehydration recovery path is active (Change 4 in PlayerBar handles
     // seeking + resume atomically via canplay listener — early play here would
@@ -419,5 +458,5 @@ export function usePlaybackStateSync({
       setIsPlaying(true);
       useAudioStore.setState({ pendingPlaybackResume: false });
     }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, ]); // eslint-disable-line react-hooks/exhaustive-deps
 }

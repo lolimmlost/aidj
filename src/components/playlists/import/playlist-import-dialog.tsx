@@ -18,6 +18,12 @@ import { ConfirmationStep } from './steps/confirmation-step';
 import { SongMatchReviewer } from './song-match-reviewer';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import type { SpotifyPlaylistSummary } from '@/lib/services/spotify';
+import {
+  csvSourceLabel,
+  detectCsvSource,
+  looksLikeCSV,
+  parseCsvHeaders,
+} from '@/lib/utils/playlist-csv';
 
 type ImportStep = 'upload' | 'validation' | 'matching' | 'confirmation';
 type ExportFormat = 'm3u' | 'xspf' | 'json' | 'csv';
@@ -58,31 +64,6 @@ interface ImportResult {
   unmatchedSongs: Array<{ title: string; artist: string; album?: string }>;
   parseWarnings: string[];
   matchResults?: SongMatchResult[];
-}
-
-// Detect if content looks like CSV (Spotify Exportify or Chosic playlist export)
-function looksLikeCSV(content: string): boolean {
-  const firstLine = content.split(/\r?\n/)[0]?.toLowerCase() || '';
-  return (
-    (firstLine.includes('track') && firstLine.includes('artist')) ||
-    firstLine.includes('track uri') ||
-    firstLine.includes('track name') ||
-    // Chosic's export header has no "track" word: Title,Artist,Album,Spotify URL
-    (firstLine.includes('title') && firstLine.includes('artist'))
-  );
-}
-
-// Distinguish Chosic's minimal export (Title,Artist,Album,Spotify URL) from
-// Spotify Exportify's fuller one (Track URI,Track Name,...,Danceability,...)
-function detectCsvSourceLabel(headerLine: string): 'Chosic' | 'Spotify' {
-  const lower = headerLine.toLowerCase();
-  if (lower.includes('track uri') || lower.includes('track name') || lower.includes('danceability')) {
-    return 'Spotify';
-  }
-  if (lower.includes('title') && lower.includes('artist')) {
-    return 'Chosic';
-  }
-  return 'Spotify';
 }
 
 // Client-side playlist validation
@@ -179,7 +160,9 @@ function validatePlaylistClient(content: string, format?: ExportFormat): Validat
       if (lines.length >= 2) {
         // Count data rows (excluding header)
         songCount = lines.length - 1;
-        const sourceLabel = detectCsvSourceLabel(lines[0]);
+        // Same header parse and rules as the server, so the label shown
+        // here is the one the import writes (#212)
+        const sourceLabel = csvSourceLabel(detectCsvSource(parseCsvHeaders(lines[0])));
         playlistName = `${sourceLabel} Import`;
         description = `Imported from ${sourceLabel} CSV (${songCount} tracks)`;
       }

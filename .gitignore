@@ -91,3 +91,7 @@ bmad-temp/
 test-results.json
 .nitro/
 .roomodes
+
+# SwiftPM build output
+mobile/ios/AIDJKit/.build/
+mobile/ios/AIDJKit/.swiftpm/

@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { useAudioStore } from '@/lib/stores/audio';
 import { claimAudio, releaseAudio } from '@/lib/utils/audio-owner';
+import { noteDownload } from '@/lib/utils/deck-download';
 import { useWebAudioGraph } from '../useWebAudioGraph';
 
 const param = () => ({
@@ -96,5 +97,29 @@ describe('useWebAudioGraph and the Lab (#438)', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(ctx.resume).not.toHaveBeenCalled();
+  });
+});
+
+describe('an interruption of 3 s ends (#422)', () => {
+  /** What is written to the deck's src: that starts its download over. */
+  async function starts(over: Record<string, unknown>, how: 'the context runs again' | 'the page is back') {
+    const { ctx, a } = setup(false);
+    const writes: string[] = [], src = a.src;
+    Object.defineProperty(a, 'src', { get: () => src, set: (v: string) => { writes.push(v); } });
+    Object.assign(a, { networkState: 2, error: null, ...over });
+    act(() => ctx.emit('interrupted'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    noteDownload({ type: 'progress', currentTarget: a });
+    if (how === 'the context runs again') act(() => ctx.emit('running'));
+    else { ctx.state = 'running'; document.dispatchEvent(new Event('visibilitychange')); await act(async () => { await vi.advanceTimersByTimeAsync(400); }); }
+    return writes.length;
+  }
+
+  it.each(['the context runs again', 'the page is back'] as const)('%s: a song that played is loaded again, which repairs its pitch', async (how) => {
+    expect(await starts({ readyState: 4 }, how)).toBe(1);
+  });
+
+  it.each(['the context runs again', 'the page is back'] as const)('%s: a song waiting at its saved place, of which nothing is there yet, is not', async (how) => {
+    expect(await starts({ readyState: 0 }, how)).toBe(0);
   });
 });

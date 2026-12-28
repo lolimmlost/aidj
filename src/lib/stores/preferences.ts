@@ -96,8 +96,10 @@ interface PreferencesState {
   /**
    * Applies the change at once (optimistic), then saves it. Resolves false when the save failed:
    * the change is rolled back and `error` is set. Never rejects.
+   * `send`: what goes to the server when that's less than what is shown (the setters below send only
+   * the fields that changed: the rest of this copy may be older than the server's).
    */
-  updatePreferences: (preferences: Partial<UserPreferences>) => Promise<boolean>;
+  updatePreferences: (preferences: Partial<UserPreferences>, send?: unknown) => Promise<boolean>;
   setRecommendationSettings: (settings: Partial<RecommendationSettings>) => Promise<boolean>;
   setPlaybackSettings: (settings: Partial<PlaybackSettings>) => Promise<boolean>;
   setNotificationSettings: (settings: Partial<NotificationSettings>) => Promise<boolean>;
@@ -148,7 +150,7 @@ export const usePreferencesStore = create<PreferencesState>()(
       },
 
       // Update preferences on backend
-      updatePreferences: async (updates: Partial<UserPreferences>) => {
+      updatePreferences: async (updates: Partial<UserPreferences>, send: unknown = updates) => {
         const seq = ++saveSeq;
         const previous = get().preferences;
         set({ preferences: { ...previous, ...updates }, isSaving: true, error: null });
@@ -159,7 +161,7 @@ export const usePreferencesStore = create<PreferencesState>()(
               'Content-Type': 'application/json',
             },
             credentials: 'include',
-            body: JSON.stringify(updates),
+            body: JSON.stringify(send),
           });
 
           if (!response.ok) {
@@ -196,7 +198,7 @@ export const usePreferencesStore = create<PreferencesState>()(
         );
         return get().updatePreferences({
           recommendationSettings: mergedSettings,
-        });
+        }, { recommendationSettings: settings });
       },
 
       // Set playback settings using merge utility
@@ -208,7 +210,7 @@ export const usePreferencesStore = create<PreferencesState>()(
         );
         return get().updatePreferences({
           playbackSettings: mergedSettings,
-        });
+        }, { playbackSettings: settings });
       },
 
       // Set notification settings using merge utility
@@ -220,7 +222,7 @@ export const usePreferencesStore = create<PreferencesState>()(
         );
         return get().updatePreferences({
           notificationSettings: mergedSettings,
-        });
+        }, { notificationSettings: settings });
       },
 
       // Set dashboard layout using merge utility
@@ -232,7 +234,7 @@ export const usePreferencesStore = create<PreferencesState>()(
         );
         return get().updatePreferences({
           dashboardLayout: mergedLayout,
-        });
+        }, { dashboardLayout: layout });
       },
 
       // Reset to default preferences using centralized defaults

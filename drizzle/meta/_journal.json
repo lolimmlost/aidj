@@ -246,6 +246,13 @@
       "when": 1795729396614,
       "tag": "0034_better_auth_1_7_two_factor",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798480900438,
+      "tag": "0035_invites",
+      "breakpoints": true
     }
   ]
 }

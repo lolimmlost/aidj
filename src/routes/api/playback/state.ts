@@ -109,6 +109,25 @@ export const Route = createFileRoute("/api/playback/state")({
             .where(eq(playbackSessions.userId, session.user.id))
             .limit(1);
 
+          // Only the place in the song, after a seek and every few seconds while it plays. Neither
+          // side sends the queue then: it is long, and it hasn't changed.
+          if (body.queue === undefined && body.positionSongId !== undefined) {
+            const at = new Date(body.positionUpdatedAt);
+            const ms = body.currentPositionMs;
+            if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || Number.isNaN(at.getTime())) {
+              return new Response(JSON.stringify({ error: 'Invalid position' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+            }
+            const song = ((existing?.queue ?? []) as SyncSong[])[existing?.currentIndex ?? 0];
+            const otherSong = song?.id !== body.positionSongId;
+            if (existing && !otherSong && at >= existing.positionUpdatedAt) {
+              await db
+                .update(playbackSessions)
+                .set({ currentPositionMs: Math.floor(ms), positionUpdatedAt: at, updatedAt: now })
+                .where(eq(playbackSessions.userId, session.user.id));
+            }
+            return new Response(JSON.stringify({ otherSong }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+
           // Build update with per-field conflict resolution
           const update: Record<string, unknown> = {
             updatedAt: now,
@@ -163,20 +182,19 @@ export const Route = createFileRoute("/api/playback/state")({
             if (clientPlayTs >= serverPlayTs) {
               update.isPlaying = body.isPlaying;
               update.playStateUpdatedAt = clientPlayTs;
+              // Who plays: only with a play that counts. A device that hadn't heard yet that another one took
+              // over was named here for a play that was refused.
+              if (body.deviceId && body.isPlaying) {
+                update.activeDeviceId = body.deviceId;
+                update.activeDeviceName = body.deviceName ?? null;
+                update.activeDeviceType = body.deviceType ?? null;
+              }
             }
           }
 
           // Volume: always accept (no conflict concern)
           if (body.volume !== undefined) {
             update.volume = body.volume;
-          }
-
-          // Device info: only update when the device is actively playing.
-          // A paused device should not overwrite the active player.
-          if (body.deviceId && body.isPlaying) {
-            update.activeDeviceId = body.deviceId;
-            update.activeDeviceName = body.deviceName ?? null;
-            update.activeDeviceType = body.deviceType ?? null;
           }
 
           let result;

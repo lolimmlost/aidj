@@ -6,24 +6,29 @@
  *
  * Usage:
  *   npm run build
- *   npm run start:ws  (or: npx tsx server.ts)
+ *   npm start  (or: npx tsx --import ./instrument.server.mjs server.ts)
  */
 
+// Sentry before anything else (#607). `--import ./instrument.server.mjs` loads it earlier, which
+// tracing needs; this import is the fallback when the flag is missing, and a no-op otherwise
+// (the module is only evaluated once).
+import './instrument.server.mjs';
 import { createServer } from 'http';
 import { join } from 'path';
 import { WebSocketServer } from 'ws';
 import { toNodeHandler } from 'srvx/node';
 import sirv from 'sirv';
 import { setupPlaybackWebSocket } from './src/lib/services/playback-websocket';
-import { getUserIdFromRequest } from './src/lib/auth/ws-session';
+import { getUserIdFromRequest, isStillSignedIn } from './src/lib/auth/ws-session';
 import { clearActiveDeviceIfMatches } from './src/lib/auth/ws-playback-ops';
 import { db } from './src/lib/db';
 import { user } from './src/lib/db/schema';
 import { eq, asc } from 'drizzle-orm';
 import { initializeReconciliation } from './src/lib/services/library-reconciliation';
+import { sweepStaleJobs } from './src/lib/services/stale-job-sweep';
 import { logPageRequest } from './src/lib/services/page-request-log';
-import { demoBlock, isDemoMode } from './src/lib/demo/demo-mode';
 import { legacyRedirect } from './src/lib/utils/legacy-redirects';
+import { demoBlock, isDemoMode } from './src/lib/demo/demo-mode';
 
 const DEMO = isDemoMode();
 
@@ -74,6 +79,8 @@ const HOST = process.env.HOST || '0.0.0.0';
  * Reconciliation is a single-user singleton, so we run it for the owner: the
  * `RECONCILIATION_USER_ID` env override, else the earliest `admin` user, else
  * the earliest user. Failures never block server startup.
+ *
+ * It also sweeps download/import jobs left at `processing` by a restart (#423).
  */
 async function bootstrapBackgroundJobs() {
   if (DEMO) {
@@ -83,6 +90,17 @@ async function bootstrapBackgroundJobs() {
     console.log('[Server] Demo mode: guest cleanup scheduled, reconciliation off');
     return;
   }
+  // Jobs run in this process, so a restart kills any that were running and
+  // leaves their rows at `processing`. Mark old ones failed (#423).
+  try {
+    const swept = await sweepStaleJobs(db);
+    console.log(
+      `[Server] Stale job sweep: ${swept.downloadJobs} download and ${swept.importJobs} import jobs marked failed (processing since before ${swept.cutoff.toISOString()})`,
+    );
+  } catch (err) {
+    console.error('[Server] Stale job sweep failed:', err);
+  }
+
   try {
     let userId: string | undefined = process.env.RECONCILIATION_USER_ID?.trim() || undefined;
 
@@ -154,7 +172,7 @@ async function start() {
   const wss = new WebSocketServer({ noServer: true });
 
   // Setup playback WebSocket handlers
-  setupPlaybackWebSocket(wss, getUserIdFromRequest, clearActiveDeviceIfMatches);
+  setupPlaybackWebSocket(wss, getUserIdFromRequest, clearActiveDeviceIfMatches, isStillSignedIn);
 
   // Handle upgrade requests
   server.on('upgrade', (request, socket, head) => {

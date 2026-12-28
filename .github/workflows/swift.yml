@@ -1,0 +1,52 @@
+name: Swift tests
+
+# `swift test` for AIDJKit, the Capacitor-free Swift core of the iOS app
+# (mobile/ios/AIDJKit). It needs macOS: the core uses Accelerate and
+# AVFoundation, which Linux runners don't have. Runs on every pull request so
+# the native refactor has a safety net. The Capacitor plugin in
+# mobile/ios-plugin/ isn't covered: it builds only inside the Xcode app target.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/swift.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: swift-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  aidjkit:
+    name: AIDJKit (swift test)
+    # Intel on purpose: GitHub often has no Apple silicon Mac free for public repositories
+    # (actions/runner-images#15291), and then the check fails after 15 minutes without a test.
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: mobile/ios/AIDJKit
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Show Swift and Xcode versions
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Build the package and its tests
+        run: swift build --build-tests
+
+      # Not --parallel: each test would get a process of its own, and the ones that
+      # save settings write to the same UserDefaults and wipe each other's.
+      - name: Run the tests
+        run: swift test --skip-build

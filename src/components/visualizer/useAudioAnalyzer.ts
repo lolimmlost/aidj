@@ -2,6 +2,7 @@ import { useEffect, useRef, useCallback, useState } from 'react';
 import type { AudioData } from './types';
 import { BandTracker } from './bands';
 import { attachKickWorklet, type KickWorklet } from './kick-worklet-node';
+import { isNativeAnalyser } from './native-analyser';
 
 interface UseAudioAnalyzerOptions {
   fftSize?: number;
@@ -99,6 +100,8 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
     });
   }, [stopKickWorklet]);
   const lastFrameAtRef = useRef(0);
+  const lastBandsRef = useRef<ReturnType<BandTracker['process']> | null>(null);
+  const lastNativeFrameRef = useRef(-1);
 
   // Reusable buffers to avoid GC pressure
   const frequencyDataRef = useRef<Uint8Array | null>(null);
@@ -148,9 +151,17 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
     }
     analyser.getFloatTimeDomainData(bandWaveRef.current);
     const now = performance.now();
-    const dt = lastFrameAtRef.current ? (now - lastFrameAtRef.current) / 1000 : 1 / 60;
-    lastFrameAtRef.current = now;
-    const bands = bandTrackerRef.current.process(bandWaveRef.current, analyser.context.sampleRate, dt);
+    // iOS app: native frames (~60/s) don't line up with animation frames. Run the band split only
+    // on a new frame, or a repeated window would read as "no change" and blur the hits.
+    const native = isNativeAnalyser(analyser) ? analyser : null;
+    let bands = lastBandsRef.current;
+    if (!native || !native.fresh() || native.frames !== lastNativeFrameRef.current || !bands) {
+      const dt = lastFrameAtRef.current ? (now - lastFrameAtRef.current) / 1000 : 1 / 60;
+      lastFrameAtRef.current = now;
+      bands = bandTrackerRef.current.process(bandWaveRef.current, analyser.context.sampleRate, dt);
+      lastBandsRef.current = bands;
+      if (native) lastNativeFrameRef.current = native.frames;
+    }
 
     // Pre-calculate bin mappings if buffer size changed
     const numBars = 64;
@@ -263,7 +274,14 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
       animationFrameRef.current = null;
     }
 
-    startKickWorklet(analyserNode);
+    if (isNativeAnalyser(analyserRef.current)) analyserRef.current.stop();
+    if (isNativeAnalyser(analyserNode)) {
+      // iOS app: frames come from the native tap; the FFT kick in bands.ts does the kicks.
+      stopKickWorklet();
+      analyserNode.start();
+    } else {
+      startKickWorklet(analyserNode);
+    }
     analyserRef.current = analyserNode;
     setIsActive(true);
 
@@ -277,6 +295,7 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
       animationFrameRef.current = null;
     }
     stopKickWorklet();
+    if (isNativeAnalyser(analyserRef.current)) analyserRef.current.stop();
     analyserRef.current = null;
     setIsActive(false);
     setAudioData(DEFAULT_AUDIO_DATA);
@@ -289,6 +308,8 @@ export function useAudioAnalyzer(options: UseAudioAnalyzerOptions = {}): UseAudi
         cancelAnimationFrame(animationFrameRef.current);
       }
       stopKickWorklet();
+      if (isNativeAnalyser(analyserRef.current)) analyserRef.current.stop();
+      analyserRef.current = null;
     };
   }, [stopKickWorklet]);
 

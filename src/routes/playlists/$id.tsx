@@ -300,13 +300,14 @@ function PlaylistDetailPage() {
     toast.success('Playing playlist');
   };
 
-  const handlePlayFromSong = (startIndex: number) => {
-    if (!playlist || playlist.songs.length === 0) {
+  // `from` = the songs on screen: with a search, tapping a result queues only the results.
+  const handlePlayFromSong = (from: PlaylistSong[], startIndex: number) => {
+    if (!playlist || from.length === 0) {
       toast.error('This playlist is empty');
       return;
     }
 
-    const audioSongs = playlistSongsToAudio(playlist.songs);
+    const audioSongs = playlistSongsToAudio(from);
     setPlaylist(audioSongs);
     playSong(audioSongs[startIndex].id, audioSongs);
     setIsPlaying(true);
@@ -317,13 +318,13 @@ function PlaylistDetailPage() {
     });
   };
 
-  const handleAddSongToQueue = (song: PlaylistSong, position: 'now' | 'next' | 'end') => {
+  const handleAddSongToQueue = (song: PlaylistSong, position: 'now' | 'next' | 'end', from?: PlaylistSong[]) => {
     if (!playlist) return;
 
     const [artist, title] = extractArtistTitle(song.songArtistTitle);
 
     if (position === 'now') {
-      const audioSongs = playlistSongsToAudio(playlist.songs);
+      const audioSongs = playlistSongsToAudio(from ?? playlist.songs);
       setPlaylist(audioSongs);
       playSong(song.songId, audioSongs);
       setIsPlaying(true);
@@ -906,13 +907,8 @@ function PlaylistDetailPage() {
                     isPlaying={isPlaying}
                     sensors={sensors}
                     onDragEnd={handleDragEnd}
-                    onPlayFromSong={(idx) => {
-                      if (!playlist) return;
-                      const song = filteredSongs[idx];
-                      const originalIdx = playlist.songs.findIndex(s => s.id === song.id);
-                      handlePlayFromSong(originalIdx >= 0 ? originalIdx : idx);
-                    }}
-                    onAddSongToQueue={handleAddSongToQueue}
+                    onPlayFromSong={(idx) => handlePlayFromSong(filteredSongs, idx)}
+                    onAddSongToQueue={(song, position) => handleAddSongToQueue(song, position, filteredSongs)}
                     onRemoveSong={handleRemoveSong}
                     onToggleStar={handleToggleStar}
                     onStartRadioFromSong={(songId) => { void startRadio({ kind: 'song', songId }); }}

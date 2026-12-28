@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronDown, ClipboardCheck, Copy, ListPlus, Loader2, Repeat, Trash2 } from 'lucide-react';
+import { ChevronDown, ClipboardCheck, Copy, ListPlus, Loader2, Play, Repeat, StepForward, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { deleteSet, loadSets, setTime, setWhen as when, tracklistText, type SavedSet } from '@/lib/dj-lab/sets';
+import { continuation, deleteSet, loadSets, setTime, setWhen as when, tracklistText, type Continuation, type SavedSet } from '@/lib/dj-lab/sets';
 import { useHydrated } from './useLab';
 import { SetReview } from './SetReview';
 
@@ -30,9 +30,16 @@ const SHOWN = 20;
 
 /**
  * Every Lab set, newest first: the ones played in this browser plus the older ones kept on the server
- * (this browser only keeps its newest 20). Tracklist, replay, copy, save as a playlist.
+ * (this browser only keeps its newest 20). Tracklist, replay (from the start, from any song, or on from where
+ * its last replay stopped, #569), copy, save as a playlist.
  */
-export function RecentSets({ onReplay, replaying }: { onReplay?: (set: SavedSet) => void; replaying?: string | null }) {
+export function RecentSets({
+  onReplay,
+  replaying,
+}: {
+  onReplay?: (set: SavedSet, from?: number, fromBar?: number) => void;
+  replaying?: string | null;
+}) {
   const [local, setLocal] = useState<SavedSet[]>(() => loadSets());
   const [showAll, setShowAll] = useState(false);
   const [fetching, setFetching] = useState<string | null>(null);
@@ -51,18 +58,27 @@ export function RecentSets({ onReplay, replaying }: { onReplay?: (set: SavedSet)
     const merged = [...local, ...server.filter((s) => !localIds.has(s.id))];
     return merged.sort((a, b) => (Date.parse(b.startedAt) || 0) - (Date.parse(a.startedAt) || 0));
   }, [local, server, localIds]);
-  const replay = async (set: SavedSet) => {
+  const replay = async (set: SavedSet, from = 0, fromBar?: number) => {
     if (!onReplay) return;
-    if (localIds.has(set.id)) return onReplay(set);
+    if (localIds.has(set.id)) return onReplay(set, from, fromBar);
     setFetching(set.id);
     try {
-      onReplay(await fetchFullSet(set.id));
+      onReplay(await fetchFullSet(set.id), from, fromBar);
     } catch (e) {
       toast.error(`Couldn't load that set (${(e as Error).message})`);
     } finally {
       setFetching(null);
     }
   };
+  // where each shown set's last replay stopped, when it stopped before the end
+  const continues = useMemo(() => {
+    const out = new Map<string, Continuation>();
+    for (const s of showAll ? sets : sets.slice(0, SHOWN)) {
+      const c = continuation(s, sets);
+      if (c) out.set(s.id, c);
+    }
+    return out;
+  }, [sets, showAll]);
   // folded: tap a set to see its tracklist
   const [open, setOpen] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState<SavedSet | null>(null);
@@ -77,6 +93,9 @@ export function RecentSets({ onReplay, replaying }: { onReplay?: (set: SavedSet)
         {visible.map((set) => {
           const isOpen = open === set.id;
           const last = set.tracks[set.tracks.length - 1];
+          const cont = continues.get(set.id);
+          const contTrack = cont ? set.tracks[cont.from] : undefined;
+          const busy = !!replaying || !!fetching;
           return (
             <li key={set.id} className="p-2.5">
               <button type="button" className="flex w-full items-center gap-2 text-left" onClick={() => setOpen(isOpen ? null : set.id)} aria-expanded={isOpen}>
@@ -86,6 +105,11 @@ export function RecentSets({ onReplay, replaying }: { onReplay?: (set: SavedSet)
                     {set.tracks.length} tracks · {setTime(last?.at ?? 0)}+ · {set.setBpm} BPM · {set.mode === 'dropchain' ? 'drop-chain' : 'classic'}
                     {!localIds.has(set.id) && ' · saved on the server'}
                   </div>
+                  {cont && (
+                    <div className="truncate text-xs text-primary">
+                      Replay stopped at #{cont.from + 1} of {set.tracks.length}
+                    </div>
+                  )}
                 </div>
                 <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-transform', isOpen && 'rotate-180')} />
               </button>
@@ -93,7 +117,19 @@ export function RecentSets({ onReplay, replaying }: { onReplay?: (set: SavedSet)
                 <div className="mt-2 space-y-2">
                   <ol className="space-y-1 text-sm">
                     {set.tracks.map((t, i) => (
-                      <li key={`${t.id}-${i}`} className="flex gap-2">
+                      <li key={`${t.id}-${i}`} className="flex items-center gap-2">
+                        {onReplay && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void replay(set, i)}
+                            className="grid size-6 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                            aria-label={`Start the set here: ${t.title}`}
+                            title="Start here: replay the set from this song"
+                          >
+                            <Play className="size-3" />
+                          </button>
+                        )}
                         <span className="w-12 shrink-0 text-right tabular-nums text-muted-foreground">{setTime(t.at)}</span>
                         <span className="min-w-0 flex-1 truncate">
                           {t.title} <span className="text-muted-foreground">· {t.artist}</span>
@@ -108,8 +144,22 @@ export function RecentSets({ onReplay, replaying }: { onReplay?: (set: SavedSet)
                     ))}
                   </ol>
                   <div className="flex flex-wrap gap-1.5">
+                    {onReplay && cont && contTrack && (
+                      <Button
+                        size="sm"
+                        className="max-w-full gap-1.5"
+                        disabled={busy}
+                        onClick={() => void replay(set, cont.from, cont.fromBar)}
+                        title="Pick the set up where its last replay stopped, mixed the same way"
+                      >
+                        {replaying === set.id || fetching === set.id ? <Loader2 className="size-3.5 animate-spin" /> : <StepForward className="size-3.5" />}
+                        <span className="truncate">
+                          Continue from #{cont.from + 1} · {contTrack.title}
+                        </span>
+                      </Button>
+                    )}
                     {onReplay && (
-                      <Button size="sm" className="gap-1.5" disabled={!!replaying || !!fetching} onClick={() => void replay(set)} title="Play this set again in the same order, mixed the same way">
+                      <Button size="sm" variant={cont ? 'outline' : 'default'} className="gap-1.5" disabled={busy} onClick={() => void replay(set)} title="Play this set again in the same order, mixed the same way">
                         {replaying === set.id || fetching === set.id ? <Loader2 className="size-3.5 animate-spin" /> : <Repeat className="size-3.5" />} Replay
                       </Button>
                     )}

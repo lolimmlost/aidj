@@ -51,3 +51,12 @@ describe('parseCSV', () => {
     expect(result.playlist.songs[0].platformId).toBe('5IlRYF58hRv5E0D2fykZXX');
   });
 });
+
+describe('parseCSV with a generic header (#212)', () => {
+  it('labels a 6-column Title/Artist CSV as Spotify, not Chosic', () => {
+    const result = parseCSV(`Title,Artist,Album,Year,Label,Length
+"Some Song","Some Artist","Some Album",2020,"Some Label",3:30`);
+    expect(detectCsvSource(['title', 'artist', 'album', 'year', 'label', 'length'])).toBe('generic');
+    expect(result.playlist.description).toBe('Imported from Spotify CSV (1 tracks)');
+  });
+});

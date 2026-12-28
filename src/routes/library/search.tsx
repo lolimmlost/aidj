@@ -37,6 +37,8 @@ import { GlassArtistRows, GlassArtistStrip, GlassRecent, GlassRecentlyPlayed, Gl
 import { GlassAlbums, GlassSectionHead, GlassSongRow } from '@/components/glass/rows';
 import { useGlassSongSheet } from '@/components/glass/useGlassSongSheet';
 import { usePhoneWidth } from '@/lib/hooks/useIsPhone';
+import { usePageTitle } from '@/lib/hooks/useDocumentTitle';
+import { searchPageTitle } from '@/lib/utils/document-title';
 
 export const Route = createFileRoute('/library/search')({
   validateSearch: (search: Record<string, unknown>): { q?: string } => ({
@@ -79,6 +81,7 @@ function SearchPage() {
   const { q } = Route.useSearch();
   // `query` is the committed search (in the URL, drives every fetch).
   const query = q ?? '';
+  usePageTitle(searchPageTitle(query));
   // `input` is what's in the box. It updates synchronously on each keystroke;
   // binding the box straight to the URL made React re-assert the old value
   // while the navigation was in flight, which threw the cursor to the end

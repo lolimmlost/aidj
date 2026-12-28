@@ -18,6 +18,7 @@
  */
 
 import { primaryArtist as getPrimaryArtist } from '../utils/primary-artist';
+import { normalizeString } from './song-matcher';
 
 // Helper function to queue songs to Lidarr
 // This searches for the specific album containing the song, not the entire artist discography
@@ -111,13 +112,14 @@ export async function queueToLidarr(songs: { title: string; artist: string; albu
 
       // Find best artist match using fuzzy string similarity
       const scoredArtists = artists.map((artist: { artistName: string }) => {
-        const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w\s]/g, ' ').replace(/\s+/g, ' ').trim();
-        const a = norm(artist.artistName);
-        const b = norm(primaryArtist);
+        // Shared Unicode-aware normalizer, so non-Latin names don't all become "" (#263)
+        const a = normalizeString(artist.artistName);
+        const b = normalizeString(primaryArtist);
+        // Empty check before equality: two names that normalize to nothing aren't a match
+        if (a.length === 0 || b.length === 0) return { artist, score: 0 };
         if (a === b) return { artist, score: 100 };
         // Levenshtein-based similarity
         const maxLen = Math.max(a.length, b.length);
-        if (maxLen === 0) return { artist, score: 0 };
         const matrix: number[][] = [];
         for (let i = 0; i <= b.length; i++) { matrix[i] = [i]; }
         for (let j = 0; j <= a.length; j++) { matrix[0][j] = j; }

@@ -6,7 +6,7 @@ import { likedSongsSync } from '../../../lib/db/schema';
 import { eq, and, asc, inArray } from 'drizzle-orm';
 import { getSongsByIds, getPlaylists, deletePlaylist } from '../../../lib/services/navidrome';
 import { deleteSmartPlaylist } from '../../../lib/services/navidrome-smart-playlists';
-import { getNavidromeUserCreds, type SubsonicCreds } from '../../../lib/services/navidrome-users';
+import { getNavidromeUserCreds, navidromeOwner, type SubsonicCreds } from '../../../lib/services/navidrome-users';
 import { isCanonicalLikedPlaylist } from '../../../lib/services/liked-songs-sync';
 
 /**
@@ -254,6 +254,7 @@ export const Route = createFileRoute("/api/playlists/$id")({
         await tryDelete('user-subsonic', deletePlaylist(navId, userCreds ?? undefined)); // user-owned (Subsonic)
         await tryDelete('admin-subsonic', deletePlaylist(navId));                         // admin (Subsonic)
         await tryDelete('admin-nd-rest', deleteSmartPlaylist(navId));                     // admin smart (ND REST)
+        await tryDelete('user-nd-rest', navidromeOwner(session.user).then((o) => o && deleteSmartPlaylist(navId, o))); // user-owned smart (ND REST)
 
         if (await isPlaylistStillOnServer(navId, userCreds ?? undefined)) {
           console.warn(`[playlists] Refusing local delete: ${navId} still on Navidrome after delete attempts`);

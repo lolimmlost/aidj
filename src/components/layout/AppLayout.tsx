@@ -1,5 +1,5 @@
 import React, { useState, useCallback, memo, useEffect } from 'react';
-import { DemoPlayerDefaults } from '@/components/demo/DemoPlayerDefaults';
+import { PlayerPreferencesSync } from './PlayerPreferencesSync';
 import { Link, useRouterState, useNavigate } from '@tanstack/react-router';
 import {
   Home,
@@ -30,6 +30,7 @@ import {
   ListTodo,
 } from 'lucide-react';
 import authClient from '@/lib/auth/auth-client';
+import { signOutAndClear } from '@/lib/auth/sign-out';
 import { MusicTasteDebugPanel } from '@/components/debug/MusicTasteDebugPanel';
 import { ThemeToggle } from '~/components/theme-toggle';
 import { cn } from '@/lib/utils';
@@ -51,6 +52,7 @@ import { useGlassUi } from '@/lib/hooks/useGlassUi';
 import { useDismissKeyboardOnDrag } from '@/lib/hooks/useDismissKeyboardOnDrag';
 import { GlassBackdropWide } from '@/components/glass/GlassBackdrop';
 import { isLikedSongsPlaylist } from '@/lib/playlists/liked';
+import { AppFooterLinks } from '@/components/app-footer-links';
 
 // Helper to get cover art URL from Navidrome
 const getCoverArtUrl = (albumId: string | undefined, size: number = 300) => {
@@ -283,7 +285,7 @@ export function AppLayout({ children }: AppLayoutProps) {
 
   return (
     <div className={cn("h-[100dvh] flex flex-col overflow-hidden bg-background", glass && "relative isolate")}>
-      <DemoPlayerDefaults />
+      <PlayerPreferencesSync />
       {/* Glass design, iPad and up: one cover-tinted glow behind everything (isolate keeps it above the page background) */}
       {glass && <GlassBackdropWide />}
       {/* Mobile Navigation - Only visible below md breakpoint */}
@@ -754,9 +756,7 @@ function LeftSidebar() {
         </div>
         <button
           onClick={async () => {
-            await authClient.signOut();
-            queryClient.clear();
-            navigate({ to: '/login' });
+            await signOutAndClear();
           }}
           title={isCollapsed ? 'Sign Out' : undefined}
           className={cn(
@@ -767,6 +767,8 @@ function LeftSidebar() {
           <LogOut className="h-4 w-4" />
           {!isCollapsed && <span>Sign Out</span>}
         </button>
+        {/* Version, commit and GitHub link (#433). The sidebar is desktop-only (hidden below md). */}
+        <AppFooterLinks collapsed={isCollapsed} className={cn("pt-2", !isCollapsed && "px-3")} />
       </div>
     </aside>
   );

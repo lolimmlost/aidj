@@ -11,6 +11,7 @@ import {
   verifyDownload,
   itemLikelyMatchesTrack,
   libraryMatch,
+  normalizeForCompare,
   qualifierAmbiguity,
   startYouTubeFallbackJob,
   getYouTubeFallbackJob,
@@ -258,6 +259,63 @@ describe('verifyDownload', () => {
     const v = verifyDownload(
       { artist: 'Coloray', title: 'Momentary Bliss' },
       { title: 'Momentary Bliss' }
+    );
+    expect(v.matched).toBe(false);
+  });
+});
+
+describe('normalizeForCompare bracket groups (#208)', () => {
+  it('keeps a remix name that sits in its own brackets', () => {
+    // Golomb repro: the YouTube title puts "(Wishy Remix)" in brackets, the wanted
+    // title puts it after a dash. Both must normalize to the same tokens.
+    expect(normalizeForCompare('Be Here Now (Final AF FRFR) (Wishy Remix)')).toBe(
+      normalizeForCompare('Be Here Now (Final AF FRFR) - Wishy Remix')
+    );
+    expect(normalizeForCompare('Be Here Now (Final AF FRFR) (Wishy Remix)')).toBe(
+      'be here now final af frfr wishy remix'
+    );
+  });
+
+  it.each(['Song (Official Video)', 'Song [Lyrics]', 'Song (Official Music Video) [4K]', 'Song (Single Version)'])(
+    'drops a bracket group that is only noise: %s',
+    (title) => {
+      expect(normalizeForCompare(title)).toBe('song');
+    }
+  );
+
+  it.each(['Song (feat. Someone)', 'Song [ft. Someone]', 'Song (with Someone)', 'Song (2011 Remaster)'])(
+    'drops a bracketed feat credit or reissue label, as the search query does: %s',
+    (title) => {
+      expect(normalizeForCompare(title)).toBe('song');
+    }
+  );
+
+  it('keeps other bracketed content, such as a live or acoustic version', () => {
+    expect(normalizeForCompare('Song (Acoustic Version)')).toBe('song acoustic version');
+    expect(normalizeForCompare('Song [Live at Wembley]')).toBe('song live at wembley');
+  });
+
+  it('verifies the Golomb remix as an exact distinctive title match', () => {
+    const v = verifyDownload(
+      { artist: 'Golomb', title: 'Be Here Now (Final AF FRFR) - Wishy Remix' },
+      { title: 'Be Here Now (Final AF FRFR) (Wishy Remix)' }
+    );
+    expect(v.matched).toBe(true);
+    expect(
+      itemLikelyMatchesTrack(
+        { artist: 'Golomb', title: 'Be Here Now (Final AF FRFR) - Wishy Remix' },
+        { title: 'Be Here Now (Final AF FRFR) (Wishy Remix)' }
+      )
+    ).toBe(true);
+  });
+
+  it('no longer accepts a bare upload of a different version as an exact title match', () => {
+    // Before #208 "(Live)" was stripped, so this collapsed to exactly the wanted
+    // title and passed the artist-less hatch. Now the extra tokens send it to the
+    // strict artist path, where the missing artist rejects it.
+    const v = verifyDownload(
+      { artist: 'camo mane', title: 'A Comfortable Place To Hide' },
+      { title: 'A Comfortable Place To Hide (Live)' }
     );
     expect(v.matched).toBe(false);
   });
@@ -525,6 +583,70 @@ describe('qualifierAmbiguity (hand the call back to the user)', () => {
       )
     ).toBeNull();
   });
+
+  // #264: a recording qualifier on ONE side is a different recording, not noise.
+  it('flags a studio request against a live library copy (Cold Light vs Live on KEXP)', () => {
+    expect(
+      qualifierAmbiguity(
+        { artist: 'Operators', title: 'Cold Light' },
+        { title: 'Cold Light (Live on KEXP)', artist: 'Operators' }
+      )
+    ).toEqual({ wanted: 'none', found: 'live on kexp' });
+  });
+
+  it('flags a live request against a bare (studio) library copy', () => {
+    expect(
+      qualifierAmbiguity(
+        { artist: 'Operators', title: 'Cold Light (Live on KEXP)' },
+        { title: 'Cold Light', artist: 'Operators' }
+      )
+    ).toEqual({ wanted: 'live on kexp', found: 'none' });
+  });
+
+  it.each([
+    'Acoustic',
+    'Remix',
+    'Demo',
+    'Instrumental',
+    'Radio Edit',
+    'Album Version',
+    'Extended Mix',
+    'Unplugged',
+    'Live Session',
+    'Cover',
+    'Karaoke',
+  ])('flags a one-sided (%s) qualifier', (q) => {
+    expect(
+      qualifierAmbiguity({ artist: 'Some Artist', title: 'Song' }, { title: `Song (${q})`, artist: 'Some Artist' })
+    ).not.toBeNull();
+  });
+
+  it('still matches Song vs Song (Official Video) cleanly', () => {
+    expect(
+      qualifierAmbiguity({ artist: 'Some Artist', title: 'Song' }, { title: 'Song (Official Video)', artist: 'Some Artist' })
+    ).toBeNull();
+  });
+
+  it('still matches Song vs Song (2011 Remaster) cleanly', () => {
+    expect(
+      qualifierAmbiguity({ artist: 'Some Artist', title: 'Song' }, { title: 'Song (2011 Remaster)', artist: 'Some Artist' })
+    ).toBeNull();
+  });
+
+  it('still matches Song (Live) vs Song (Live) cleanly', () => {
+    expect(
+      qualifierAmbiguity({ artist: 'Some Artist', title: 'Song (Live)' }, { title: 'Song (Live)', artist: 'Some Artist' })
+    ).toBeNull();
+  });
+
+  it('does not treat "Edition" as an edit or a one-sided non-recording qualifier as one', () => {
+    expect(
+      qualifierAmbiguity({ artist: 'Some Artist', title: 'Song' }, { title: 'Song (Special Edition)', artist: 'Some Artist' })
+    ).toBeNull();
+    expect(
+      qualifierAmbiguity({ artist: 'Some Artist', title: 'Song' }, { title: 'Song (Day)', artist: 'Some Artist' })
+    ).toBeNull();
+  });
 });
 
 describe('batch runner attribution + retry policy', () => {
@@ -773,6 +895,27 @@ describe('batch runner attribution + retry policy', () => {
     expect(entry?.status).toBe('skipped');
     expect(entry?.resultTitle).toBe('I Choose You (Night)');
     expect(entry?.review).toMatch(/"day".*"night"/);
+    expect(summarizeJob(finished!).needsReview).toBe(1);
+
+    (navidrome.search as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+  });
+
+  it('flags a studio request whose only library copy is live (#264)', async () => {
+    // Prod, 2026-10-01: this was logged as a plain "SKIP (already in library)".
+    (metube.getQueue as ReturnType<typeof vi.fn>).mockResolvedValue({ done: {}, queue: {} });
+    (navidrome.search as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { title: 'Cold Light (Live on KEXP)', name: 'Cold Light (Live on KEXP)', artist: 'Operators' },
+    ]);
+
+    const job = startYouTubeFallbackJob('user-1', [{ artist: 'Operators', title: 'Cold Light' }], {
+      skipInLibrary: true,
+    });
+    await vi.runAllTimersAsync();
+
+    const finished = getYouTubeFallbackJob(job.id, 'user-1');
+    const entry = finished?.results[0];
+    expect(entry?.status).toBe('skipped');
+    expect(entry?.review).toMatch(/"none".*"live on kexp"/);
     expect(summarizeJob(finished!).needsReview).toBe(1);
 
     (navidrome.search as ReturnType<typeof vi.fn>).mockResolvedValue([]);

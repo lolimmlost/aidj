@@ -37,7 +37,7 @@ export async function POST({ request }: { request: Request }) {
 
 /**
  * GET: the saved sets, newest first (the known-transitions page shows them in play order). Only what that page
- * needs per track: id, title, artist, how it came in. ?limit= (default 40). ?id= returns one whole set.
+ * and the app need per track: id, title, artist, how it came in, your thumb on that. ?limit= (default 40). ?id= returns one whole set.
  */
 export async function GET({ request }: { request: Request }) {
   const session = await auth.api.getSession({ headers: request.headers });
@@ -64,8 +64,8 @@ export async function GET({ request }: { request: Request }) {
   } catch {
     return Response.json({ data: [] });
   }
-  type T = { id?: string; title?: string; artist?: string; at?: number; kind?: string; bars?: number; cues?: { entryA?: number; cueB?: number } };
-  type S = { id?: string; startedAt?: string; updatedAt?: string; setBpm?: number; mode?: string; tracks?: T[] };
+  type T = { id?: string; title?: string; artist?: string; at?: number; kind?: string; bars?: number; cues?: { entryA?: number; cueB?: number }; thumb?: string };
+  type S = { id?: string; startedAt?: string; updatedAt?: string; setBpm?: number; mode?: string; replayOf?: string; tracks?: T[] };
   const sets: S[] = [];
   for (const f of files) {
     try {
@@ -85,6 +85,7 @@ export async function GET({ request }: { request: Request }) {
       updatedAt: s.updatedAt,
       setBpm: s.setBpm,
       mode: s.mode,
+      replayOf: typeof s.replayOf === 'string' ? s.replayOf : undefined,
       tracks: s.tracks!.map((t) => ({
         id: typeof t.id === 'string' ? canonicalNavidromeId(t.id) : '',
         title: t.title ?? '',
@@ -93,6 +94,7 @@ export async function GET({ request }: { request: Request }) {
         kind: t.kind,
         bars: t.bars,
         cues: t.cues ? { entryA: t.cues.entryA, cueB: t.cues.cueB } : undefined,
+        thumb: t.thumb === 'up' || t.thumb === 'down' ? t.thumb : undefined,
       })),
     }));
   return Response.json({ data });
