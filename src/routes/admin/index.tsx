@@ -13,6 +13,7 @@ import {
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { PageLayout } from '@/components/ui/page-layout';
+import { Invites } from '@/components/admin/Invites';
 import { cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/admin/')({
@@ -133,6 +134,8 @@ function AdminDashboard() {
           loading={isLoading}
         />
       </div>
+
+      <Invites />
 
       {/* Users Table */}
       <Card className="overflow-hidden">

@@ -22,6 +22,7 @@ type Mails = typeof import('../auth-emails');
 const mails: Array<[string, (m: Mails) => Promise<{ success: boolean }>, string]> = [
   ['sign-in code', (m) => m.sendTwoFactorCodeEmail({ ...to, code: '482913' }), '482913'],
   ['verify address', (m) => m.sendVerificationEmail({ ...to, verificationUrl: url }), url],
+  ['invite', (m) => m.sendInviteEmail({ email: to.email, from: 'Ann', link: url }), url],
   ['password reset', (m) => m.sendPasswordResetEmail({ ...to, resetUrl: url }), url],
   ['security alert', (m) => m.sendSecurityAlertEmail({ ...to, alertType: 'new-device', actionUrl: url }), url],
   ['welcome', (m) => m.sendWelcomeEmail({ ...to, dashboardUrl: url }), url],

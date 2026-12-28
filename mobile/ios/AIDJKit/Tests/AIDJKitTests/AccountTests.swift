@@ -92,6 +92,27 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(words, "This server is invite-only.", "its own words")
     }
 
+    func testInvites() async throws {
+        FakeAuthServer.replies["get-session"] = .init(body: #"{"session":{},"user":{"id":"ana","name":"Ana","email":"ana@aidj.test","role":"admin"}}"#)
+        let about = try await client.about(who)
+        XCTAssertTrue(about.isAdmin)
+        FakeAuthServer.replies["invites"] = .init(body: #"{"data":{"inviteOnly":true,"invites":[{"id":"i1","email":"bob@aidj.test","invitedAt":"2026-12-28T18:00:00.000Z","joinedAt":null},{"id":"i2","email":"cleo@aidj.test","invitedAt":"2026-12-01T18:00:00.000Z","joinedAt":"2026-12-02T18:00:00.000Z"},{"id":null,"email":"fixed@aidj.test","invitedAt":null,"joinedAt":null}]}}"#)
+        let all = try await client.invites(who)
+        XCTAssertTrue(all.inviteOnly)
+        XCTAssertEqual(all.all.map(\.canTakeBack), [true, false, false])
+        XCTAssertNotNil(all.all[1].joined)
+        try await client.takeBack(all.all[0], who)
+        let asked = try XCTUnwrap(FakeAuthServer.asked.last)
+        XCTAssertEqual([asked.httpMethod, asked.url?.absoluteString], ["DELETE", "https://aidj.test/api/admin/invites?id=i1"])
+        FakeAuthServer.replies["invites"] = .init(body: #"{"data":{"emailed":false,"link":"https://aidj.test/signup?email=bob%40aidj.test"}}"#)
+        let made = try await client.invite(who, email: " bob@aidj.test ")
+        XCTAssertEqual(made, .init(email: "bob@aidj.test", link: URL(string: "https://aidj.test/signup?email=bob%40aidj.test")!, emailed: false))
+        XCTAssertEqual(body["email"] as? String, "bob@aidj.test")
+        FakeAuthServer.replies["invites"] = .init(status: 409, body: #"{"message":"There is an account with this email already."}"#)
+        let words = await failure { _ = try await self.client.invite(self.who, email: "ana@aidj.test") }
+        XCTAssertEqual(words, "There is an account with this email already.")
+    }
+
     func testAskForACodeAgain() async throws {
         final class Kept: SecretStore { var data: Data?; func load() throws -> Data? { data }; func save(_ d: Data?) throws { data = d } }
         let suite = "AccountTests", defaults = UserDefaults(suiteName: suite)!, jar = AIDJSessionTests.Jar(), trusted = Kept()

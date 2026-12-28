@@ -8,12 +8,14 @@ extension SignInClient {
         public let name: String, email: String
         /// Signing in takes a code as well.
         public let twoFactor: Bool
+        /// Runs this server: may invite people.
+        public var isAdmin = false
     }
 
     public func about(_ who: AIDJSession.Credential) async throws -> About {
         let a = try await ask("get-session", token: who.token)
         guard let account = a.account, let u = a.json["user"] as? [String: Any] else { throw a.isNull ? Failure("You aren't signed in any more.") : Failure.odd }
-        return About(name: account.name, email: account.email ?? "", twoFactor: u["twoFactorEnabled"] as? Bool ?? false)
+        return About(name: account.name, email: account.email ?? "", twoFactor: u["twoFactorEnabled"] as? Bool ?? false, isAdmin: u["role"] as? String == "admin")
     }
 
     public func rename(_ who: AIDJSession.Credential, to name: String) async throws {

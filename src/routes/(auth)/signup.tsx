@@ -10,11 +10,15 @@ import authClient from "~/lib/auth/auth-client";
 import { authQueryOptions } from "~/lib/auth/queries";
 
 export const Route = createFileRoute("/(auth)/signup")({
+  // `?email=`: from an invite, which is only for that address.
+  validateSearch: (search: Record<string, unknown>): { email?: string } =>
+    typeof search.email === "string" ? { email: search.email } : {},
   component: SignupForm,
 });
 
 function SignupForm() {
   const { redirectUrl } = Route.useRouteContext();
+  const { email: invited } = Route.useSearch();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
 
@@ -71,7 +75,7 @@ function SignupForm() {
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="email">Email</Label>
-          <Input id="email" name="email" type="email" autoComplete="email" placeholder="hello@example.com" readOnly={isLoading} required />
+          <Input id="email" name="email" type="email" autoComplete="email" placeholder="hello@example.com" defaultValue={invited} readOnly={isLoading} required />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="password">Password</Label>

@@ -28,14 +28,14 @@ final class AccountModel: ObservableObject {
 
     /// One thing at a time. True when it worked.
     @discardableResult
-    func run(_ what: (SignInClient, AIDJSession.Credential) async throws -> SignInClient.Session?) async -> Bool {
+    func run(reloads: Bool = true, _ what: (SignInClient, AIDJSession.Credential) async throws -> SignInClient.Session?) async -> Bool {
         guard !busy, let session, let who = session.credential else { return false }
         (busy, problem) = (true, nil)
         defer { busy = false }
         do {
             // Some of it ends this session and begins another: the app and its page go on with that one.
             if let next = try await what(session.client, who) { await plugin?.goOn(with: next) }
-            await load()
+            if reloads { await load() }
             return true
         } catch {
             problem = Self.words(error)
@@ -78,6 +78,9 @@ struct AccountView: View {
                         Button("Ask for a code again") { Task { await model.askForCodesAgain() } }
                     }
                 }
+            }
+            if model.about?.isAdmin == true {
+                Section { NavigationLink("Invites") { InvitesView(model: model) } } footer: { Text("Who may create an account on this server.") }
             }
             devices
             Section {

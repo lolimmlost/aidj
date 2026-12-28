@@ -1,4 +1,5 @@
 import { sendEmail } from "./send";
+import { InviteTemplate } from "./templates/auth/invite";
 import { PasswordResetTemplate } from "./templates/auth/password-reset";
 import { SecurityAlertTemplate } from "./templates/auth/security-alert";
 import { TwoFactorCodeTemplate } from "./templates/auth/two-factor-code";
@@ -21,6 +22,10 @@ export async function sendVerificationEmail(params: {
       expiresIn: "24 hours",
     }),
   });
+}
+
+export async function sendInviteEmail(params: { email: string; from: string; link: string }) {
+  return sendEmail({ to: params.email, subject: "You're invited to AIDJ", react: InviteTemplate(params) });
 }
 
 export async function sendPasswordResetEmail(params: {

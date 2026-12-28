@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { auth } from '~/lib/auth/auth';
 import { db } from '~/lib/db';
 import { user, session } from '~/lib/db/schema/auth.schema';
-import { sql, gt, desc } from 'drizzle-orm';
+import { sql, gt, lt, desc } from 'drizzle-orm';
 import { jsonResponse } from '~/lib/utils/api-response';
 
 const GET = async ({ request }: { request: Request }) => {
@@ -19,21 +19,9 @@ const GET = async ({ request }: { request: Request }) => {
     const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     const oneWeekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
-    // Prune sessions: delete all except the most recent per user
+    // Only what has run out. This used to keep one session per person, which signed everybody's other devices out.
     try {
-      const pruneResult = await db.execute(sql`
-        DELETE FROM "session" WHERE "id" IN (
-          SELECT "id" FROM (
-            SELECT "id", ROW_NUMBER() OVER (
-              PARTITION BY "user_id" ORDER BY "created_at" DESC
-            ) AS rn FROM "session"
-          ) ranked WHERE rn > 1
-        )
-      `);
-      const pruned = Number(pruneResult.rowCount ?? 0);
-      if (pruned > 0) {
-        console.log(`🧹 Pruned ${pruned} duplicate sessions (kept newest per user)`);
-      }
+      await db.delete(session).where(lt(session.expiresAt, now));
     } catch (pruneError) {
       console.warn('Session prune failed (non-fatal):', pruneError);
     }

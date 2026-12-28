@@ -26,3 +26,4 @@ export * from "./library-reconciliation.schema";
 export * from "./track-transitions.schema";
 export * from "./artist-requests.schema";
 export * from "./known-transitions.schema";
+export * from "./invites.schema";

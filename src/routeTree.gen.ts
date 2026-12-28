@@ -55,6 +55,7 @@ import { Route as PlaylistsIdRouteImport } from './routes/playlists/$id'
 import { Route as PlaylistsRecentRouteImport } from './routes/playlists/recent'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as TasksIndexRouteImport } from './routes/tasks/index'
+import { Route as ApiAdminInvitesRouteImport } from './routes/api/admin/invites'
 import { Route as ApiAdminStatsRouteImport } from './routes/api/admin/stats'
 import { Route as ApiAiDjRecommendationsRouteImport } from './routes/api/ai-dj/recommendations'
 import { Route as ApiAurralDiscoverRouteImport } from './routes/api/aurral/discover'
@@ -444,6 +445,11 @@ const SettingsIndexRoute = SettingsIndexRouteImport.update({
 const TasksIndexRoute = TasksIndexRouteImport.update({
   id: '/tasks/',
   path: '/tasks/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAdminInvitesRoute = ApiAdminInvitesRouteImport.update({
+  id: '/api/admin/invites',
+  path: '/api/admin/invites',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAdminStatsRoute = ApiAdminStatsRouteImport.update({
@@ -1353,6 +1359,7 @@ export interface FileRoutesByFullPath {
   '/playlists/': typeof PlaylistsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/tasks/': typeof TasksIndexRoute
+  '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
@@ -1558,6 +1565,7 @@ export interface FileRoutesByTo {
   '/playlists': typeof PlaylistsIndexRoute
   '/settings': typeof SettingsIndexRoute
   '/tasks': typeof TasksIndexRoute
+  '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
@@ -1767,6 +1775,7 @@ export interface FileRoutesById {
   '/playlists/': typeof PlaylistsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/tasks/': typeof TasksIndexRoute
+  '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
@@ -1976,6 +1985,7 @@ export interface FileRouteTypes {
     | '/playlists/'
     | '/settings/'
     | '/tasks/'
+    | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
@@ -2181,6 +2191,7 @@ export interface FileRouteTypes {
     | '/playlists'
     | '/settings'
     | '/tasks'
+    | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
@@ -2389,6 +2400,7 @@ export interface FileRouteTypes {
     | '/playlists/'
     | '/settings/'
     | '/tasks/'
+    | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
@@ -2585,6 +2597,7 @@ export interface RootRouteChildren {
   PlaylistsIndexRoute: typeof PlaylistsIndexRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
   TasksIndexRoute: typeof TasksIndexRoute
+  ApiAdminInvitesRoute: typeof ApiAdminInvitesRoute
   ApiAdminStatsRoute: typeof ApiAdminStatsRoute
   ApiAiDjRecommendationsRoute: typeof ApiAiDjRecommendationsRoute
   ApiAurralDiscoverRoute: typeof ApiAurralDiscoverRoute
@@ -3044,6 +3057,13 @@ declare module '@tanstack/react-router' {
       path: '/tasks'
       fullPath: '/tasks/'
       preLoaderRoute: typeof TasksIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/admin/invites': {
+      id: '/api/admin/invites'
+      path: '/api/admin/invites'
+      fullPath: '/api/admin/invites'
+      preLoaderRoute: typeof ApiAdminInvitesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/admin/stats': {
@@ -4383,6 +4403,7 @@ const rootRouteChildren: RootRouteChildren = {
   PlaylistsIndexRoute: PlaylistsIndexRoute,
   SettingsIndexRoute: SettingsIndexRoute,
   TasksIndexRoute: TasksIndexRoute,
+  ApiAdminInvitesRoute: ApiAdminInvitesRoute,
   ApiAdminStatsRoute: ApiAdminStatsRoute,
   ApiAiDjRecommendationsRoute: ApiAiDjRecommendationsRoute,
   ApiAurralDiscoverRoute: ApiAurralDiscoverRoute,

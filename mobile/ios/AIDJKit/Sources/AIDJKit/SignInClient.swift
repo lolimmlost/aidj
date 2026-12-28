@@ -169,9 +169,13 @@ public final class SignInClient: Sendable {
         try await ask(path, body: body, cookie: cookie, token: token, by: method)
     }
 
-    func ask(_ path: String, body: [String: Any]? = nil, cookie: String? = nil, token: String? = nil,
+    /// `path`: one of Better Auth's, or from the server's root when it begins with a slash.
+    func ask(_ path: String, query: [URLQueryItem] = [], verb: String? = nil, body: [String: Any]? = nil, cookie: String? = nil, token: String? = nil,
                      by method: Method? = nil) async throws -> Answer {
-        var r = URLRequest(url: server.appendingPathComponent("api/auth/" + path))
+        var url = server.appendingPathComponent(path.hasPrefix("/") ? String(path.dropFirst()) : "api/auth/" + path)
+        if !query.isEmpty, var c = URLComponents(url: url, resolvingAgainstBaseURL: true) { c.queryItems = query; url = c.url ?? url }
+        var r = URLRequest(url: url)
+        if let verb { r.httpMethod = verb }
         if let token { AIDJSession.Credential(account: "", token: token, server: server).sign(&r) }
         r.httpShouldHandleCookies = false
         r.setValue("ios", forHTTPHeaderField: "X-AIDJ-Client") // without it the answer has no token (app-session.ts)
