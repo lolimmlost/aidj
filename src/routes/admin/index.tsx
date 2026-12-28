@@ -1,4 +1,4 @@
-import { createFileRoute, redirect } from '@tanstack/react-router';
+import { createFileRoute, Link, redirect } from '@tanstack/react-router';
 import { loginRedirect } from '~/lib/auth/login-redirect';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -136,6 +136,14 @@ function AdminDashboard() {
       </div>
 
       <Invites />
+
+      <Card className="flex items-center gap-3 px-4 sm:px-6 py-4">
+        <div className="flex-1 min-w-0">
+          <h2 className="font-semibold text-sm">Fix tags</h2>
+          <p className="text-sm text-muted-foreground">Songs with a wrong artist, title or genre</p>
+        </div>
+        <Button asChild variant="outline"><Link to="/admin/tags">Open</Link></Button>
+      </Card>
 
       {/* Users Table */}
       <Card className="overflow-hidden">

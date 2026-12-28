@@ -19,6 +19,7 @@ import { Route as authResetPasswordRouteImport } from './routes/(auth)/reset-pas
 import { Route as authSignupRouteImport } from './routes/(auth)/signup'
 import { Route as authTwoFactorRouteImport } from './routes/(auth)/two-factor'
 import { Route as AdminIndexRouteImport } from './routes/admin/index'
+import { Route as AdminTagsRouteImport } from './routes/admin/tags'
 import { Route as ApiAuthOptionsRouteImport } from './routes/api/auth-options'
 import { Route as ApiCacheRouteImport } from './routes/api/cache'
 import { Route as ApiConfigRouteImport } from './routes/api/config'
@@ -57,6 +58,7 @@ import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as TasksIndexRouteImport } from './routes/tasks/index'
 import { Route as ApiAdminInvitesRouteImport } from './routes/api/admin/invites'
 import { Route as ApiAdminStatsRouteImport } from './routes/api/admin/stats'
+import { Route as ApiAdminTagsRouteImport } from './routes/api/admin/tags'
 import { Route as ApiAiDjRecommendationsRouteImport } from './routes/api/ai-dj/recommendations'
 import { Route as ApiAurralDiscoverRouteImport } from './routes/api/aurral/discover'
 import { Route as ApiAurralDownloadsRouteImport } from './routes/api/aurral/downloads'
@@ -266,6 +268,11 @@ const AdminIndexRoute = AdminIndexRouteImport.update({
   path: '/admin/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AdminTagsRoute = AdminTagsRouteImport.update({
+  id: '/admin/tags',
+  path: '/admin/tags',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAuthOptionsRoute = ApiAuthOptionsRouteImport.update({
   id: '/api/auth-options',
   path: '/api/auth-options',
@@ -455,6 +462,11 @@ const ApiAdminInvitesRoute = ApiAdminInvitesRouteImport.update({
 const ApiAdminStatsRoute = ApiAdminStatsRouteImport.update({
   id: '/api/admin/stats',
   path: '/api/admin/stats',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAdminTagsRoute = ApiAdminTagsRouteImport.update({
+  id: '/api/admin/tags',
+  path: '/api/admin/tags',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAiDjRecommendationsRoute = ApiAiDjRecommendationsRouteImport.update({
@@ -1322,6 +1334,7 @@ export interface FileRoutesByFullPath {
   '/reset-password': typeof authResetPasswordRoute
   '/signup': typeof authSignupRoute
   '/two-factor': typeof authTwoFactorRoute
+  '/admin/tags': typeof AdminTagsRoute
   '/api/auth-options': typeof ApiAuthOptionsRoute
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
@@ -1361,6 +1374,7 @@ export interface FileRoutesByFullPath {
   '/tasks/': typeof TasksIndexRoute
   '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
+  '/api/admin/tags': typeof ApiAdminTagsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
   '/api/aurral/downloads': typeof ApiAurralDownloadsRoute
@@ -1529,6 +1543,7 @@ export interface FileRoutesByTo {
   '/reset-password': typeof authResetPasswordRoute
   '/signup': typeof authSignupRoute
   '/two-factor': typeof authTwoFactorRoute
+  '/admin/tags': typeof AdminTagsRoute
   '/api/auth-options': typeof ApiAuthOptionsRoute
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
@@ -1567,6 +1582,7 @@ export interface FileRoutesByTo {
   '/tasks': typeof TasksIndexRoute
   '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
+  '/api/admin/tags': typeof ApiAdminTagsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
   '/api/aurral/downloads': typeof ApiAurralDownloadsRoute
@@ -1738,6 +1754,7 @@ export interface FileRoutesById {
   '/(auth)/reset-password': typeof authResetPasswordRoute
   '/(auth)/signup': typeof authSignupRoute
   '/(auth)/two-factor': typeof authTwoFactorRoute
+  '/admin/tags': typeof AdminTagsRoute
   '/api/auth-options': typeof ApiAuthOptionsRoute
   '/api/cache': typeof ApiCacheRoute
   '/api/config': typeof ApiConfigRoute
@@ -1777,6 +1794,7 @@ export interface FileRoutesById {
   '/tasks/': typeof TasksIndexRoute
   '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
+  '/api/admin/tags': typeof ApiAdminTagsRoute
   '/api/ai-dj/recommendations': typeof ApiAiDjRecommendationsRoute
   '/api/aurral/discover': typeof ApiAurralDiscoverRoute
   '/api/aurral/downloads': typeof ApiAurralDownloadsRoute
@@ -1948,6 +1966,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/signup'
     | '/two-factor'
+    | '/admin/tags'
     | '/api/auth-options'
     | '/api/cache'
     | '/api/config'
@@ -1987,6 +2006,7 @@ export interface FileRouteTypes {
     | '/tasks/'
     | '/api/admin/invites'
     | '/api/admin/stats'
+    | '/api/admin/tags'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
     | '/api/aurral/downloads'
@@ -2155,6 +2175,7 @@ export interface FileRouteTypes {
     | '/reset-password'
     | '/signup'
     | '/two-factor'
+    | '/admin/tags'
     | '/api/auth-options'
     | '/api/cache'
     | '/api/config'
@@ -2193,6 +2214,7 @@ export interface FileRouteTypes {
     | '/tasks'
     | '/api/admin/invites'
     | '/api/admin/stats'
+    | '/api/admin/tags'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
     | '/api/aurral/downloads'
@@ -2363,6 +2385,7 @@ export interface FileRouteTypes {
     | '/(auth)/reset-password'
     | '/(auth)/signup'
     | '/(auth)/two-factor'
+    | '/admin/tags'
     | '/api/auth-options'
     | '/api/cache'
     | '/api/config'
@@ -2402,6 +2425,7 @@ export interface FileRouteTypes {
     | '/tasks/'
     | '/api/admin/invites'
     | '/api/admin/stats'
+    | '/api/admin/tags'
     | '/api/ai-dj/recommendations'
     | '/api/aurral/discover'
     | '/api/aurral/downloads'
@@ -2568,6 +2592,7 @@ export interface RootRouteChildren {
   authRouteRoute: typeof authRouteRouteWithChildren
   DashboardRouteRoute: typeof DashboardRouteRouteWithChildren
   InviteRoute: typeof InviteRoute
+  AdminTagsRoute: typeof AdminTagsRoute
   ApiAuthOptionsRoute: typeof ApiAuthOptionsRoute
   ApiCacheRoute: typeof ApiCacheRoute
   ApiConfigRoute: typeof ApiConfigRoute
@@ -2599,6 +2624,7 @@ export interface RootRouteChildren {
   TasksIndexRoute: typeof TasksIndexRoute
   ApiAdminInvitesRoute: typeof ApiAdminInvitesRoute
   ApiAdminStatsRoute: typeof ApiAdminStatsRoute
+  ApiAdminTagsRoute: typeof ApiAdminTagsRoute
   ApiAiDjRecommendationsRoute: typeof ApiAiDjRecommendationsRoute
   ApiAurralDiscoverRoute: typeof ApiAurralDiscoverRoute
   ApiAurralDownloadsRoute: typeof ApiAurralDownloadsRoute
@@ -2805,6 +2831,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin/'
       preLoaderRoute: typeof AdminIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/tags': {
+      id: '/admin/tags'
+      path: '/admin/tags'
+      fullPath: '/admin/tags'
+      preLoaderRoute: typeof AdminTagsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/auth-options': {
@@ -3071,6 +3104,13 @@ declare module '@tanstack/react-router' {
       path: '/api/admin/stats'
       fullPath: '/api/admin/stats'
       preLoaderRoute: typeof ApiAdminStatsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/admin/tags': {
+      id: '/api/admin/tags'
+      path: '/api/admin/tags'
+      fullPath: '/api/admin/tags'
+      preLoaderRoute: typeof ApiAdminTagsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/ai-dj/recommendations': {
@@ -4374,6 +4414,7 @@ const rootRouteChildren: RootRouteChildren = {
   authRouteRoute: authRouteRouteWithChildren,
   DashboardRouteRoute: DashboardRouteRouteWithChildren,
   InviteRoute: InviteRoute,
+  AdminTagsRoute: AdminTagsRoute,
   ApiAuthOptionsRoute: ApiAuthOptionsRoute,
   ApiCacheRoute: ApiCacheRoute,
   ApiConfigRoute: ApiConfigRoute,
@@ -4405,6 +4446,7 @@ const rootRouteChildren: RootRouteChildren = {
   TasksIndexRoute: TasksIndexRoute,
   ApiAdminInvitesRoute: ApiAdminInvitesRoute,
   ApiAdminStatsRoute: ApiAdminStatsRoute,
+  ApiAdminTagsRoute: ApiAdminTagsRoute,
   ApiAiDjRecommendationsRoute: ApiAiDjRecommendationsRoute,
   ApiAurralDiscoverRoute: ApiAurralDiscoverRoute,
   ApiAurralDownloadsRoute: ApiAurralDownloadsRoute,
