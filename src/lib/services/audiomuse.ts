@@ -91,6 +91,7 @@ async function getJson(path: string, params: Record<string, string>, fetchImpl: 
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (res.status === 401 || (res.status >= 300 && res.status < 400)) continue; // session expired: log in again
+    if (res.status === 404) return null; // a song or artist it hasn't analysed (yet)
     if (!res.ok) throw new Error(`AudioMuse ${path} HTTP ${res.status}`);
     return res.json();
   }

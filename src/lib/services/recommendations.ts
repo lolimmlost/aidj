@@ -1207,12 +1207,12 @@ async function fallbackToGenreRandom(
     const targetGenres: string[] = [];
     if (queueContext?.genres && queueContext.genres.length > 0) {
       // Use top 5 genres from queue (increased from 3)
-      targetGenres.push(...queueContext.genres.slice(0, 5).map(g => normalizeGenre(g)));
+      targetGenres.push(...queueContext.genres.slice(0, 5).map(g => normalizeGenre(g)).filter(Boolean));
       console.log(`📊 [Recommendations] Using queue context genres: ${targetGenres.join(', ')}`);
     }
     if (currentSong.genre) {
       const normalizedGenre = normalizeGenre(currentSong.genre);
-      if (!targetGenres.includes(normalizedGenre)) {
+      if (normalizedGenre && !targetGenres.includes(normalizedGenre)) {
         targetGenres.push(normalizedGenre);
       }
     }
