@@ -15,7 +15,7 @@ private struct EditRows: View {
     let picture: LabPicture?
     var place: () -> Double? = { nil }
     /// Where the finger took hold, and what has been done since.
-    @State private var hold: (isLine: Bool, from: LabEdit)?
+    @State private var hold: (isLine: Bool, from: LabEdit, bar: Double)?
 
     var body: some View {
         Section {
@@ -72,9 +72,9 @@ private struct EditRows: View {
     }
 
     private func drag(_ g: DragGesture.Value, _ picture: LabPicture, _ width: CGFloat) {
-        if hold == nil { hold = (abs(g.startLocation.x - width * picture.swap) <= abs(g.startLocation.x - width * picture.begins), edit) }
+        if hold == nil { hold = (abs(g.startLocation.x - width * picture.swap) <= abs(g.startLocation.x - width * picture.begins), edit, picture.bar) }
         guard let hold else { return }
-        let bars = Int((Double(g.translation.width / width) / max(0.001, picture.bar)).rounded())
+        let bars = Int((Double(g.translation.width / width) / max(0.001, hold.bar)).rounded())
         var e = hold.from
         if hold.isLine { guard bars == 0 || e.move(by: bars) else { return } } else {
             // The nearest length there is.
@@ -154,6 +154,7 @@ final class LabEditor: ObservableObject {
             defer { isSaving = false }
             do {
                 try await model.choose(plan, mix, status: isProven ? .proven : nil)
+                model.made(plan, mix)
                 pause()
                 done(plan)
             } catch { problem = "Your version isn't saved: \(error.localizedDescription)" }
@@ -229,6 +230,10 @@ struct ChangeNextView: View {
     @State private var edit: LabEdit?
     @State private var song = ""
     @State private var stays = false
+    /// What already counted for the whole set.
+    @State private var before: LabRecipe?
+    /// The rules are being asked.
+    @State private var waits = false
     private var lab: LabSet { model.lab }
 
     var body: some View {
@@ -236,10 +241,10 @@ struct ChangeNextView: View {
             List {
                 if edit != nil, let next = lab.next, next.song.id == song, next.stage == .locked || next.stage == .loading {
                     Section { Text("\(lab.now?.song.title ?? "") → \(next.song.title)").font(.headline); Text("In \(LabView.time(lab.untilNext ?? 0))").font(.footnote.monospacedDigit()).foregroundColor(.secondary) }
-                    EditRows(edit: Binding(get: { edit! }, set: { edit = $0; lab.change($0.plan, rest: stays ? $0.wishes : nil) }), picture: next.picture)
+                    EditRows(edit: Binding(get: { edit! }, set: { edit = $0; lab.change($0.plan, rest: rest($0, stays)) }), picture: next.picture)
                     Section {
-                        Toggle("Keep it for the rest of the set", isOn: Binding(get: { stays }, set: { stays = $0; if let e = edit, e.isChanged { lab.change(e.plan, rest: $0 ? e.wishes : nil) } }))
-                        Button("Let the rules decide") { stays = false; edit?.reset(); lab.change(nil) }
+                        Toggle("Keep it for the rest of the set", isOn: Binding(get: { stays }, set: { stays = $0; if let e = edit { lab.wishes = rest(e, $0) } }))
+                        Button("Let the rules decide") { (stays, before, waits) = (false, nil, true); edit?.reset(); lab.change(nil) }
                     } footer: { Text("Otherwise it counts for this one mix. Pairs with a version of their own keep it.") }
                     ForEach(next.notes, id: \.self) { Text($0).font(.footnote).foregroundColor(.secondary) }
                 } else {
@@ -252,9 +257,15 @@ struct ChangeNextView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { isOpen = false } } }
         }
         .navigationViewStyle(.stack)
-        .onAppear { (edit, song, stays) = (lab.edit, lab.next?.song.id ?? "", lab.wishes != nil) }
+        .onAppear(perform: look)
+        .onChange(of: isAnother) { if $0 { look() } }
+        .onChange(of: lab.next?.picture) { if waits, $0 != nil { waits = false; look() } }
         .onChange(of: lab.status == .idle) { if $0 { isOpen = false } }
     }
+
+    private var isAnother: Bool { lab.next?.stage == .locked && lab.next?.song.id != song }
+    private func look() { (edit, song, stays, before) = (lab.edit, lab.next?.song.id ?? "", lab.wishes != nil, lab.wishes) }
+    private func rest(_ e: LabEdit, _ stays: Bool) -> LabRecipe? { stays ? e.wishes.over(before) : nil }
 }
 
 // MARK: - Known transitions
@@ -264,10 +275,12 @@ struct KnownView: View {
     @ObservedObject var model: LabModel
     @State private var status = LabKnown.Status.proven
     @State private var query = ""
+    /// The pair whose page is open. It stays in the list whatever you say about it there: without its row the page would close.
+    @State private var open: String?
 
     private var shown: [LabKnown] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let all = model.lab.book.all.filter { k in k.status == status && (q.isEmpty || [k.from.title, k.from.artist, k.to.title, k.to.artist].contains { $0.lowercased().contains(q) }) }
+        let all = model.lab.book.all.filter { k in k.id == open || k.status == status && (q.isEmpty || [k.from.title, k.from.artist, k.to.title, k.to.artist].contains { $0.lowercased().contains(q) }) }
         guard status == .lab else { return all }
         // The ones you liked first.
         return all.filter { model.lab.thumb(from: $0.from, to: $0.to) == true } + all.filter { model.lab.thumb(from: $0.from, to: $0.to) != true }
@@ -280,7 +293,7 @@ struct KnownView: View {
             Section(shown.count == 1 ? "1 pair" : "\(shown.count) pairs") {
                 if shown.isEmpty { Text(query.isEmpty ? "None yet." : "No matches.").foregroundColor(.secondary) }
                 ForEach(shown) { k in
-                    NavigationLink { PairView(model: model, pair: k) } label: {
+                    NavigationLink(tag: k.id, selection: $open) { PairView(model: model, pair: k) } label: {
                         VStack(alignment: .leading) {
                             Text("\(k.from.title) into \(k.to.title)").lineLimit(2)
                             Text(words(k)).font(.footnote).foregroundColor(.secondary)
@@ -312,38 +325,34 @@ struct PairView: View {
     @State private var problem: String?
     @State private var edits = false
 
-    private struct Way: Identifiable { let id: Int, name: String, detail: String, take: LabKnown.Take? }
+    /// The same list as long as the page is open, but for a version made here: the sounds go by its order.
+    @State private var ways: [LabKnown.Way]
 
     init(model: LabModel, pair: LabKnown) {
-        (self.model, self.pair) = (model, pair)
-        _review = StateObject(wrappedValue: LabReview(model: model, mixes: Self.ways(model, pair).map { pair.mix($0.take) }, isList: true))
+        let ways = Self.ways(model, pair)
+        (self.model, self.pair, _ways) = (model, pair, State(initialValue: ways))
+        _review = StateObject(wrappedValue: LabReview(model: model, mixes: ways.map { pair.mix($0.take) }, isList: true))
     }
 
-    /// Its own version first, then as it was played, then by the rules. The same order as long as the page is open.
-    private static func ways(_ model: LabModel, _ k: LabKnown) -> [Way] {
-        var all: [(String, String, LabKnown.Take?)] = []
-        let own = model.own(k)
-        if let own, !k.techniques.contains(where: { $0.isSame(as: own) }) { all.append(("Your version", own.summary, own)) }
-        all += k.techniques.map { t in ("As you played it", t.summary + (t.count.map { $0 == 1 ? " · once" : " · \($0) times" } ?? ""), t) }
-        all.append(("By the rules", "worked out anew", nil))
-        return all.enumerated().map { Way(id: $0, name: $1.0, detail: $1.1, take: $1.2) }
-    }
+    private static func ways(_ model: LabModel, _ k: LabKnown) -> [LabKnown.Way] { k.ways(chosen: model.own(k), byHand: model.byHand[k.fromSongId + ">" + k.toSongId]) }
+    private func name(_ w: LabKnown.Way) -> String { w.kind == .byHand ? "Your version" : w.kind == .played ? "As you played it" : "By the rules" }
+    private func detail(_ w: LabKnown.Way) -> String { w.take.map { t in t.summary + (t.count.map { $0 == 1 ? " · once" : " · \($0) times" } ?? "") } ?? "worked out anew" }
 
     private var now: LabKnown { model.lab.book[pair.fromSongId, pair.toSongId] ?? pair }
 
     var body: some View {
-        let ways = Self.ways(model, pair), own = model.own(now)
+        let own = model.own(now), chosen = LabKnown.chosen(own, of: ways)
         List {
             if let problem = problem ?? review.problem { Section { Text(problem).foregroundColor(.red) } }
             Section { MixPlayer(review: review) } header: { Text([now.plays > 0 ? "\(now.plays)× in your sets" : nil, now.setBpm.map { "\(LabView.bpm($0)) BPM" }].compactMap { $0 }.joined(separator: " · ")) }
             Section {
                 ForEach(ways) { w in
-                    let isChosen = w.take.map { t in own.map { $0.isSame(as: t) } ?? false } ?? (own == nil)
+                    let isChosen = w.id == chosen
                     HStack {
                         Button { choose(w) } label: {
                             HStack {
                                 Image(systemName: "checkmark").opacity(isChosen ? 1 : 0)
-                                VStack(alignment: .leading) { Text(w.name).foregroundColor(.primary); Text(w.detail).font(.footnote).foregroundColor(.secondary) }
+                                VStack(alignment: .leading) { Text(name(w)).foregroundColor(.primary); Text(detail(w)).font(.footnote).foregroundColor(.secondary) }
                                 Spacer()
                             }
                             .contentShape(Rectangle())
@@ -352,7 +361,7 @@ struct PairView: View {
                         Button { if review.at == w.id, review.stage == .ready { review.toggle() } else { review.go(to: w.id) } } label: {
                             if review.at == w.id, review.stage == .loading { ProgressView() } else { Image(systemName: review.at == w.id && review.isPlaying ? "pause.fill" : "play.fill").frame(minWidth: 32, minHeight: 32) }
                         }
-                        .accessibilityLabel("Hear \(w.name.lowercased()), \(w.detail)")
+                        .accessibilityLabel("Hear \(name(w).lowercased()), \(detail(w))")
                     }
                     .buttonStyle(.borderless)
                 }
@@ -384,16 +393,19 @@ struct PairView: View {
         .onAppear { if model.lab.status == .idle { review.open() } }
         .onDisappear { if !edits { review.close() } }
         .sheet(isPresented: $edits) {
-            if let m = review.mix, let s = review.snippet { EditView(model: model, mix: m, was: s) { _, _ in review.put(Self.ways(model, now).map { pair.mix($0.take) }) } }
+            if let m = review.mix, let s = review.snippet { EditView(model: model, mix: m, was: s) { _, _ in
+                ways = Self.ways(model, now)
+                review.put(ways.map { pair.mix($0.take) })
+            } }
         }
     }
 
-    private func choose(_ w: Way) {
+    private func choose(_ w: LabKnown.Way) {
         // To the bar, if it has been heard; else as far as it is known.
         let mix = pair.mix(w.take), heard = review.at == w.id ? review.snippet?.plan : nil
         save {
             guard let take = w.take else { return try await model.choose(nil, mix) }
-            if let plan = take.exact ?? heard { try await model.choose(plan, mix) } else { try await model.choose(take, mix) }
+            if let plan = take.exact ?? heard.flatMap({ take.isOf($0) ? $0 : nil }) { try await model.choose(plan, mix) } else { try await model.choose(take, mix) }
         }
     }
 

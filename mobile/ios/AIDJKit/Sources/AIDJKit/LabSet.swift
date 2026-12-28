@@ -99,7 +99,7 @@ public final class LabSet {
     /// This set began as a replay: whether it goes on by itself after that.
     public private(set) var isReplay = false
     /// What you want for every mix of this set, where the pair has no way of its own.
-    public private(set) var wishes: LabRecipe?
+    public var wishes: LabRecipe?
     public var goesOn = true { didSet { onChange(); lockNext() } }
     public var mode = LabRecipe.Mode.dropchain
     /// Short builds, and a short break before each drop.
@@ -333,7 +333,7 @@ public final class LabSet {
         let A = p.track.analysis, fitted = own.analysis.fitted(to: setBpm), far = abs(setBpm / fitted.bpm - 1) > LabPick.maxStretch
         let track = Track(own.song, own.sound, far ? own.analysis : fitted), B = track.analysis
         let from = Int(A.bar(at: p.deck.place(at: clock + Self.lead * rate)).rounded(.up))
-        let known = hand != nil ? (plan: hand, recipe: wishes, how: How.yours) : rules ? (plan: nil, recipe: wishes, how: .byRules) : asBefore(own.song, B)
+        var known = hand != nil ? (plan: hand, recipe: wishes, how: How.yours) : rules ? (plan: nil, recipe: wishes, how: .byRules) : asBefore(own.song, B)
         let o = LabPlan.Options(mode: mode, fromBar: from, floorBar: floor, setBpm: setBpm, recipe: known.recipe, hard: hard)
         var notes: [String] = [], planned: LabPlan?
         if var p = known.plan {
@@ -341,6 +341,7 @@ public final class LabSet {
             let same = p.jump.map { far && abs($0.fromBpm - setBpm) < 0.1 } ?? !far
             if same, p.entryA >= from, known.how == .asThen || hand != nil || p.entryA >= floor, p.fits(A, B) { planned = p } else { notes.append("Not at the same place as before: that one is over already, or the songs have changed") }
         }
+        if hand != nil, planned == nil { known.how = .byRules }
         guard let plan = planned ?? (far ? LabPlan.jump(A, B, o) : LabPlan.make(A, B, o)) else { return failed(own.song, "There is no place left in this song to mix from", byItself) }
         let mine = turn, rateA = p.rate
         // Two beats that play together have to be together. A jump never overlaps them.
@@ -348,7 +349,8 @@ public final class LabSet {
             let lock = far ? nil : LabSet.check(p.track, track, plan, rateA), sure = plan.held(by: lock)
             return (sure.plan, sure.note, lock, LabPicture(p.track, track, sure.plan, rateA: rateA))
         }.value
-        guard turn == mine else { return }
+        // Meanwhile it may have begun, the way it was.
+        guard turn == mine, next?.stage != .committed, next?.stage != .mixing else { return }
         // Somebody jumped in the song meanwhile, or wants it another way.
         guard playing?.deck === p.deck, hard == o.hard else { return await schedule(own, byItself, by: hand, rules: rules) }
         notes += [plan.unmet, heard.note].compactMap { $0 }
@@ -371,7 +373,8 @@ public final class LabSet {
             return (same ? LabPlan(e.then, replay.set.mode) : nil, e.then.wishes?.over(yours) ?? yours, .asThen)
         }
         guard let take else { return (nil, wishes, .byRules) }
-        return (take.exact ?? takes[now.song.id + ">" + song.id].flatMap { take.isOf($0) ? $0 : nil }, yours, known?.status == .proven ? .proven : .yours)
+        let kept = take.exact ?? takes[now.song.id + ">" + song.id].flatMap { take.isOf($0) ? $0 : nil }
+        return (kept ?? take.plan(now.analysis, B, .init(mode: mode, fromBar: 0, floorBar: now.floorBar, setBpm: setBpm, hard: hard)), yours, known?.status == .proven ? .proven : .yours)
     }
 
     /// Where on the clock it all happens.

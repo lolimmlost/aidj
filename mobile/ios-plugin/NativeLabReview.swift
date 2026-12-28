@@ -435,7 +435,10 @@ final class LabReview: ObservableObject {
 
     /// It was edited, and that is saved: your word on it too, if you wanted that.
     func saved(_ plan: LabPlan, _ isProven: Bool) {
-        if isProven { proven += 1; next() } else { show() }
+        if isProven { proven += 1; return next() }
+        // From here on it is about your version: "Proven" would put the old mix in its place.
+        if let m = mix, let known { mixes[at] = known.mix(LabKnown.Take(plan), at: m.bpm) }
+        show()
     }
 
     func role(_ role: LabKnown.Role) {

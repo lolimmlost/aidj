@@ -83,7 +83,8 @@ public final class LabSnippet {
         let bpm = m.bpm > 0 ? m.bpm : LabMath.round(from.analysis.bpm * 10) / 10
         let a = from.analysis.fitted(to: bpm), fitted = to.analysis.fitted(to: bpm), far = abs(bpm / fitted.bpm - 1) > LabPick.maxStretch
         let A = LabSet.Track(from.song, from.sound, a), B = LabSet.Track(to.song, to.sound, far ? to.analysis : fitted)
-        var was = m.plan.flatMap { ($0.jump != nil) == far && $0.fits(a, B.analysis) ? $0 : nil }
+        let known = m.plan ?? (far ? nil : m.chosen?.plan(a, B.analysis, .init(mode: m.mode, fromBar: 0, floorBar: a.de, setBpm: bpm, hard: hard)))
+        var was = known.flatMap { ($0.jump != nil) == far && $0.fits(a, B.analysis) ? $0 : nil }
         was?.hold = 0
         // As if the first song had come in on its drop.
         let o = LabPlan.Options(mode: m.mode, fromBar: 0, floorBar: a.de, setBpm: bpm, recipe: m.wishes(into: B.analysis), hard: hard)

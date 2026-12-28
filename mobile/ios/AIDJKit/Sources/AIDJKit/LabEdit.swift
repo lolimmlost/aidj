@@ -118,10 +118,10 @@ public struct LabEdit: Sendable {
     /// The bass still changes over at the same bars of both songs: a longer mix begins earlier.
     @discardableResult public mutating func last(_ bars: Int) -> Bool {
         var p = plan
-        let tail = p.N - p.S, S = bars - tail
+        let tail = p.N - p.S, S = bars - tail, fromTop = entry == .intro
         guard S >= 1 else { return false }
         p.entryA += p.S - S
-        p.cueB += p.S - S
+        if !fromTop { p.cueB += p.S - S } // from its start stays from its start
         (p.N, p.S) = (bars, S)
         guard take(p) else { return false }
         wishes.bars = bars

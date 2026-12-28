@@ -83,6 +83,54 @@ final class LabEditTests: XCTestCase {
         XCTAssertEqual(lab.history.last?.plan?.entryA, 38)
         await set.until("the one after") { lab.next?.stage == .locked }
         XCTAssertEqual([lab.next?.plan?.N, lab.next.map { Int(($0.plan?.kill ?? 0) * 2) }], [4, 1])
+        // By hand to a place that is over by then: the rules find another, and it doesn't say it is yours.
+        var gone = try XCTUnwrap(lab.next?.plan)
+        gone.entryA = 1
+        lab.change(gone)
+        await set.until("an answer") { lab.next?.notes.isEmpty == false }
+        XCTAssertEqual(lab.next?.how, .byRules)
+    }
+
+    func testTheWaysOfAPair() throws {
+        let k = try JSONDecoder().decode(LabKnown.self, from: Data(#"{"id":"k","fromSongId":"a","toSongId":"b","techniques":[{"kind":"swap","bars":8,"count":3,"entryA":32,"cueB":0},{"kind":"chain","bars":4,"count":1,"entryA":28,"cueB":4}]}"#.utf8))
+        func names(_ w: [LabKnown.Way]) -> [String] { w.map { "\($0.kind) \($0.take?.kind ?? "-") \($0.take?.count ?? 0)" } }
+        var e = try edit()
+        let asPlayed = LabKnown.Take(e.plan)
+        XCTAssertEqual(names(k.ways(chosen: nil, byHand: nil)), ["played swap 3", "played chain 1", "byRules - 0"])
+        // Approved as it was played: the same row, now to the bar.
+        var ways = k.ways(chosen: asPlayed, byHand: nil)
+        XCTAssertEqual(names(ways), ["played swap 3", "played chain 1", "byRules - 0"])
+        XCTAssertNotNil(ways[0].take?.exact)
+        XCTAssertEqual(LabKnown.chosen(asPlayed, of: ways), 0)
+        // Only the cut is another: it begins at the same bars, and is a version of its own.
+        XCTAssertTrue(e.set(LabEdit.Cut(bars: 0.5, depth: .full)))
+        let mine = LabKnown.Take(e.plan)
+        ways = k.ways(chosen: mine, byHand: e.plan)
+        XCTAssertEqual(names(ways), ["byHand swap 0", "played swap 3", "played chain 1", "byRules - 0"])
+        XCTAssertEqual(LabKnown.chosen(mine, of: ways), 0)
+        // Another one chosen, and mine is still there.
+        ways = k.ways(chosen: asPlayed, byHand: e.plan)
+        XCTAssertEqual(names(ways), ["byHand swap 0", "played swap 3", "played chain 1", "byRules - 0"])
+        XCTAssertEqual(LabKnown.chosen(asPlayed, of: ways), 1)
+        XCTAssertEqual(LabKnown.chosen(nil, of: ways), 3)
+    }
+
+    func testAMixMovedByHandIsFoundAgainByItsBars() throws {
+        let e = try edit(), o = LabPlan.Options(fromBar: 0, floorBar: 8, setBpm: 126, hard: true)
+        for bar in [32, 33] { // where the rules go too, and where they never would
+            let p = try XCTUnwrap(LabKnown.Take(kind: "swap", bars: 8, entryA: bar, cueB: 0).plan(e.A, e.B, o))
+            XCTAssertEqual([p.entryA, p.cueB, p.N, p.S, p.endA, p.deB], [bar, 0, 8, 8, bar + 9, 8])
+            XCTAssertEqual(p.kill, 2)
+        }
+        XCTAssertNil(LabKnown.Take(kind: "swap", bars: 8, entryA: 70, cueB: 0).plan(e.A, e.B, o), "the song has no such bars any more")
+    }
+
+    func testFromItsStartAndLonger() throws {
+        var e = try edit()
+        XCTAssertTrue(e.last(4))
+        XCTAssertTrue(e.come(in: .intro))
+        XCTAssertTrue(e.last(16))
+        XCTAssertEqual([e.plan.cueB, e.plan.N, e.plan.entryA], [0, 16, 24])
     }
 
     func testASnippetMixedAnotherWay() async throws {

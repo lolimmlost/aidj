@@ -32,6 +32,21 @@ public struct LabKnown: Decodable, Identifiable, Sendable {
             count = try? c.decodeIfPresent(Int.self, forKey: .count) ?? nil
         }
 
+        /// The mix it stands for: all of it if that was kept, else on its bars with what the rules would do there. They only
+        /// know some places, and a mix moved by hand isn't at one of them.
+        func plan(_ A: LabAnalysis, _ B: LabAnalysis, _ options: LabPlan.Options) -> LabPlan? {
+            if let exact { return exact }
+            var o = options
+            (o.fromBar, o.recipe) = (0, recipe(into: B))
+            guard var p = LabPlan.make(A, B, o) else { return nil }
+            if isOf(p) { return p }
+            guard let entryA, let cueB, let kind = LabPlan.Kind(rawValue: kind), kind != .jump else { return nil }
+            let S = kind == .intro ? (bars >= 24 ? 8 : 4) : bars
+            (p.kind, p.N, p.S, p.entryA, p.cueB, p.endA, p.deB) = (kind, bars, S, entryA, cueB, entryA + bars + 1, cueB + S)
+            (p.kill, p.unmet, p.how) = (min(p.kill, Double(S)), nil, "as you played it")
+            return p.fits(A, B) ? p : nil
+        }
+
         public var summary: String { "\(kind), \(bars) bars" }
         /// For the server: the four it knows, and the whole mix.
         public var json: [String: Any] {
@@ -100,11 +115,41 @@ public struct LabKnown: Decodable, Identifiable, Sendable {
     /// The way to mix it. With "needs work" the rules decide again.
     var take: Take? { status == .needsWork ? nil : preferred }
 
+    /// One way to mix the two, for a list to choose from.
+    public struct Way: Identifiable, Sendable {
+        public enum Kind: Sendable { case byHand, played, byRules }
+        public let id: Int, kind: Kind, take: Take?
+    }
+
+    /// Every way there is. `chosen`: the one the Lab plays, with all that is known of it; `byHand`: the one you made, which
+    /// stays in the list when you choose another.
+    public func ways(chosen: Take?, byHand: LabPlan?) -> [Way] {
+        var all: [(Way.Kind, Take?)] = [], rest = techniques
+        if let byHand { all.append((.byHand, Take(byHand))) }
+        if let chosen, byHand.map({ !chosen.isSame(as: Take($0)) }) ?? true {
+            // One of those you played, but now it is known to the bar.
+            if let i = rest.firstIndex(where: { $0.isSame(as: chosen) }) {
+                var it = chosen
+                it.count = rest.remove(at: i).count
+                all.append((.played, it))
+            } else { all.append((.byHand, chosen)) }
+        }
+        all += rest.map { (.played, $0) }
+        all.append((.byRules, nil))
+        return all.enumerated().map { Way(id: $0, kind: $1.0, take: $1.1) }
+    }
+
+    /// Which of them that is.
+    public static func chosen(_ take: Take?, of ways: [Way]) -> Int? {
+        guard let take else { return ways.last?.id }
+        return ways.first { w in w.take.map { $0.isSame(as: take) } ?? false }?.id
+    }
+
     /// To hear it, mixed this way; nil: as the rules would.
-    public func mix(_ take: Take?) -> LabSavedSet.Mix {
+    public func mix(_ take: Take?, at bpm: Double? = nil) -> LabSavedSet.Mix {
         func song(_ s: LabThumb.Song) -> LabSavedSet.Song { .init(id: s.id, title: s.title, artist: s.artist) }
         let id = "\(self.id) \(take.map { "\($0.summary) \($0.entryA ?? -1) \($0.cueB ?? -1) \($0.exact?.kill ?? -1)" } ?? "rules")"
-        return .init(id: id, from: song(from), to: song(to), bpm: setBpm ?? 0, mode: .dropchain, chosen: take)
+        return .init(id: id, from: song(from), to: song(to), bpm: bpm ?? setBpm ?? 0, mode: .dropchain, chosen: take)
     }
 
     /// What there is to write down once you have said what is off. The server keeps 500 characters.

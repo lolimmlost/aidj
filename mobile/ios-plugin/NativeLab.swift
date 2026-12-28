@@ -551,15 +551,25 @@ final class LabModel: ObservableObject {
     /// The way the Lab mixes these two from now on; nil: as the rules say.
     func choose(_ plan: LabPlan?, _ m: LabSavedSet.Mix, status: LabKnown.Status? = nil) async throws {
         var body: [String: Any] = ["preferred": plan.map { LabKnown.Take($0).json as Any } ?? NSNull()]
-        if let status { body["status"] = status.rawValue }
+        if let status { body["status"] = status.rawValue } else if plan != nil { body.merge(open(m)) { $1 } }
         try await write(m, body)
         keep(plan, m)
     }
     /// A way that hasn't been heard here: where it begins is all there is of it.
     func choose(_ take: LabKnown.Take, _ m: LabSavedSet.Mix) async throws {
-        try await write(m, ["preferred": take.json])
+        try await write(m, open(m).merging(["preferred": take.json]) { $1 })
         keep(nil, m)
     }
+    /// With "needs work" the Lab goes by the rules. Another way for the pair is there to be tried: not judged yet.
+    private func open(_ m: LabSavedSet.Mix) -> [String: Any] { lab.book[m.from.id, m.to.id]?.status == .needsWork ? ["status": LabKnown.Status.lab.rawValue] : [:] }
+
+    /// The versions you made by hand, by "from>to". They stay when the Lab plays another way.
+    private(set) lazy var byHand: [String: LabPlan] = Self.settings.data(forKey: "aidj.lab.byhand").flatMap { try? JSONDecoder().decode([String: LabPlan].self, from: $0) } ?? [:]
+    func made(_ plan: LabPlan, _ m: LabSavedSet.Mix) {
+        byHand[m.from.id + ">" + m.to.id] = plan
+        Self.settings.set(try? JSONEncoder().encode(byHand), forKey: "aidj.lab.byhand")
+    }
+
     func say(_ status: LabKnown.Status, _ m: LabSavedSet.Mix) async throws { try await write(m, ["status": status.rawValue]) }
 
     /// The pair's own way with everything, also when the server only has where it begins.
