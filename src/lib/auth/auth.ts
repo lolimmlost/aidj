@@ -15,6 +15,7 @@ import {
 import { appBearer, appSession } from "~/lib/auth/app-session";
 import { buildSocialProviders, getAuthOptions } from "~/lib/auth/auth-options";
 import { INVITE_ONLY_MESSAGE, mayCreateAccount } from "~/lib/auth/invite-only";
+import { isInvited } from "~/lib/auth/invites";
 
 // Email one-time codes are offered as a 2FA method only when a working sender
 // is configured (see getAuthOptions); otherwise /two-factor/send-otp answers
@@ -29,13 +30,13 @@ const getAuthConfig = createServerOnlyFn(() =>
       provider: "pg",
     }),
 
-    // Invite-only (INVITE_ONLY / INVITE_EMAILS, see invite-only.ts): every path that creates a user
+    // Invite-only (INVITE_ONLY, INVITE_EMAILS and an admin's invites; see invite-only.ts, invites.ts): every path that creates a user
     // (email sign-up, /api/auth/register, a first GitHub/Google sign-in) passes through this hook.
     databaseHooks: {
       user: {
         create: {
           before: async (user, ctx) => {
-            if (!mayCreateAccount(user.email, process.env, ctx?.path)) {
+            if (!mayCreateAccount(user.email, process.env, ctx?.path) && !(await isInvited(user.email))) {
               console.warn(`[auth] Sign-up refused (invite-only): ${user.email} via ${ctx?.path ?? "unknown"}`);
               throw new APIError("FORBIDDEN", { message: INVITE_ONLY_MESSAGE, code: "INVITE_ONLY" });
             }

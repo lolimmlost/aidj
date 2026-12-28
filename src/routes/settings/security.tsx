@@ -71,10 +71,12 @@ export function SecuritySettings() {
 
     setIsSubmitting(true);
     try {
-      await authClient.changePassword({
-        currentPassword,
-        newPassword,
-      });
+      const { error } = await authClient.changePassword({ currentPassword, newPassword });
+      // it doesn't throw: a wrong password used to say "changed" as well
+      if (error) {
+        setPasswordError(twoFactorErrorMessage(error));
+        return;
+      }
       setPasswordSuccess(true);
       setCurrentPassword("");
       setNewPassword("");

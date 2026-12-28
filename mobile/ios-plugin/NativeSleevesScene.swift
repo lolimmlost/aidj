@@ -85,7 +85,8 @@ final class SleevesScene: VizScene {
     /// `sung`: when, in seconds of the song, for a word of the lyrics; nil for a letter of the title.
     private struct Word { let shape: Path; let home: CGPoint; let order: Int; var sung: Double? }
     private var letters: [Word] = []
-    private var lettersFor: (String, CGSize)?
+    /// What they are: a line of the lyrics, or the title.
+    private var lettersFor: (line: SungLine?, title: String, size: CGSize)?
     private let setter = VizSetter()
     /// What stood there before a line of the lyrics: until its first word lands.
     private var before: (letters: [Word], until: Double)?
@@ -270,7 +271,7 @@ final class SleevesScene: VizScene {
     // MARK: The title
 
     private func setTitle(_ title: String, _ size: CGSize) {
-        lettersFor = (title, size)
+        lettersFor = (nil, title, size)
         letters = []
         let words = title.uppercased().split(separator: " ").map(String.init)
         guard !words.isEmpty else { return }
@@ -306,10 +307,10 @@ final class SleevesScene: VizScene {
     /// the song starts or the kick is back they come flying out of a spiral.
     private func drawTitle(_ ctx: inout GraphicsContext, _ size: CGSize, _ now: VizMoment, _ song: VizSong) {
         // Between two lines the last one stays a while, then the title is back.
-        let sung = song.lines(at: now.place, ahead: 0.45, after: 2.5).last, text = sung.map { "\($0.number) \($0.start)" } ?? song.title
-        if lettersFor?.0 != text || lettersFor?.1 != size {
+        let sung = song.lines(at: now.place, ahead: 0.45, after: 2.5).last
+        if lettersFor?.size != size || lettersFor?.line != sung || sung == nil && lettersFor?.title != song.title {
             before = sung.map { (letters, $0.start - 0.03) }
-            if let sung { setLine(sung, size); lettersFor = (text, size) } else { setTitle(song.title, size) }
+            if let sung { setLine(sung, size); lettersFor = (sung, song.title, size) } else { setTitle(song.title, size) }
             flewAt = now.t
         }
         guard !letters.isEmpty else { return }

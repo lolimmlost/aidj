@@ -574,16 +574,20 @@ enum LyricsStore {
     }
 
     /// When each word is sung (`WordTimes`), for these lyrics and no others.
-    private struct Words: Codable { let lines: [Double]; let times: [[Double]] }
+    private struct Words: Codable {
+        /// Goes up when they are found better: those of before are looked for again.
+        static let now = 2
+        let version: Int, lines: [Double], times: [[Double]]
+    }
 
     static func words(_ songId: String, for lyrics: Lyrics) -> [[Double]]? {
         guard let data = try? Data(contentsOf: file(songId + ".words")), let saved = try? JSONDecoder().decode(Words.self, from: data),
-              saved.lines == lyrics.synced.map(\.time) else { return nil }
+              saved.version == Words.now, saved.lines == lyrics.synced.map(\.time) else { return nil }
         return saved.times
     }
 
     static func save(words times: [[Double]], _ songId: String, for lyrics: Lyrics) {
-        try? JSONEncoder().encode(Words(lines: lyrics.synced.map(\.time), times: times)).write(to: file(songId + ".words"), options: .atomic)
+        try? JSONEncoder().encode(Words(version: Words.now, lines: lyrics.synced.map(\.time), times: times)).write(to: file(songId + ".words"), options: .atomic)
     }
 
     /// Songs with none are saved too ("no lyrics"), so offline doesn't keep asking.

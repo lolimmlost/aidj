@@ -174,6 +174,32 @@ describe('the app signs in', () => {
     expect([again.status, ((await again.json()) as { code: string }).code, tokenOf(again)]).toEqual([401, 'INVALID_BACKUP_CODE', null]);
   });
 
+  it('without a code for 30 days on a phone it was told to trust', async () => {
+    const { authenticator } = await twoFactorOn(cookiesFrom(await pageSignIn()));
+    const from = (cookie: string) => ({ ...APP, referer: `${BASE}/`, cookie });
+    /** What the app keeps: only this cookie. */
+    const trustOf = (r: Response) => cookiesFrom(r).split('; ').find((c) => c.startsWith('__Secure-better-auth.trust_device=')) ?? '';
+    const passwordWith = (trust: string) => call('/sign-in/email', from(trust), { email: EMAIL, password: PASSWORD });
+
+    const code = await call('/two-factor/verify-totp', from(cookiesFrom(await appSignIn())), { code: await authenticator(), trustDevice: true });
+    const first = trustOf(code);
+    expect(first).not.toBe('');
+
+    later(29 * DAY);
+    const second = await passwordWith(first);
+    expect(await whoIs(tokenOf(second))).toEqual([userId, userId, userId]);
+    // each use gives a new one, good for 30 days from then, and ends the one before
+    const again = await passwordWith(first);
+    expect([await again.json(), tokenOf(again)]).toEqual([{ twoFactorRedirect: true, twoFactorMethods: ['totp', 'otp'] }, null]);
+    later(29 * DAY);
+    const third = await passwordWith(trustOf(second));
+    expect(tokenOf(third)).not.toBeNull();
+
+    later(31 * DAY);
+    const late = await passwordWith(trustOf(third));
+    expect([((await late.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect, tokenOf(late)]).toEqual([true, null]);
+  });
+
   it('not with a wrong password, and not with many tries', async () => {
     const answer = await appSignIn('wrong');
     expect([answer.status, ((await answer.json()) as { code: string }).code, tokenOf(answer)]).toEqual([401, 'INVALID_EMAIL_OR_PASSWORD', null]);
@@ -223,6 +249,83 @@ describe('the app signs in', () => {
     }
     expect(mem.db.user).toHaveLength(1);
     expect((await appSignIn()).status).toBe(200); // whoever has an account signs in as before
+  });
+});
+
+describe("the app's account page", () => {
+  const codeOf = async (r: Response) => [r.status, ((await r.json()) as { code?: string }).code];
+
+  it('changes the name and the password, and goes on with its own session', async () => {
+    const token = tokenOf(await appSignIn());
+    expect((await call('/update-user', bearer(token), { name: 'Ana B' })).status).toBe(200);
+    expect(((await (await call('/get-session', bearer(token))).json()) as { user: { name: string } }).user.name).toBe('Ana B');
+
+    const change = (currentPassword: string, revokeOtherSessions: boolean, by = token) =>
+      call('/change-password', bearer(by), { currentPassword, newPassword: 'another horse', revokeOtherSessions });
+    expect(await codeOf(await change('wrong', true))).toEqual([400, 'INVALID_PASSWORD']);
+    const done = await change(PASSWORD, false);
+    expect([done.status, tokenOf(done)]).toEqual([200, null]);
+    expect(await whoIs(token)).toEqual([userId, userId, userId]);
+    expect((await appSignIn()).status).toBe(401);
+    expect((await appSignIn('another horse')).status).toBe(200);
+  });
+
+  it('a new password can end every other sign-in: the app gets a new one', async () => {
+    const token = tokenOf(await appSignIn());
+    await pageSignIn();
+    expect(rows()).toHaveLength(2);
+    const done = await call('/change-password', bearer(token), { currentPassword: PASSWORD, newPassword: 'another horse', revokeOtherSessions: true });
+    expect(rows()).toHaveLength(1);
+    expect(await whoIs(token)).toEqual([null, null, null]);
+    expect(await whoIs(tokenOf(done))).toEqual([userId, userId, userId]);
+  });
+
+  it('shows the devices that are signed in, and signs one out', async () => {
+    const token = tokenOf(await appSignIn());
+    await pageSignIn({ 'user-agent': 'Mozilla/5.0 (Macintosh) Safari/605' });
+    const list = async () => (await (await call('/list-sessions', bearer(token))).json()) as { id: string; token: string; userAgent: string; updatedAt: string }[];
+    const all = await list();
+    expect(all.map((d) => d.userAgent).sort()).toEqual([APP['user-agent'], 'Mozilla/5.0 (Macintosh) Safari/605']);
+    // how the app finds itself in the list: its token is this one with a signature
+    const own = all.filter((d) => decodeURIComponent(token!).startsWith(`${d.token}.`));
+    expect(own.map((d) => d.userAgent)).toEqual([APP['user-agent']]);
+    const other = all.find((d) => d !== own[0])!;
+    expect((await call('/revoke-session', bearer(token), { token: other.token })).status).toBe(200);
+    expect((await list()).map((d) => d.id)).toEqual([own[0].id]);
+    await pageSignIn();
+    expect((await call('/revoke-other-sessions', bearer(token), {})).status).toBe(200);
+    expect(rows().map((r) => r.token)).toEqual([own[0].token]);
+  });
+
+  it('turns two-step verification on and off, each with a new session', async () => {
+    let token = tokenOf(await appSignIn());
+    expect(await codeOf(await call('/two-factor/enable', bearer(token), { password: 'wrong', method: 'totp' }))).toEqual([400, 'INVALID_PASSWORD']);
+    const setup = (await (await call('/two-factor/enable', bearer(token), { password: PASSWORD, method: 'totp' })).json()) as { totpURI: string; backupCodes: string[] };
+    expect(setup.backupCodes).toHaveLength(10);
+    const secret = new TextDecoder().decode(base32.decode(new URL(setup.totpURI).searchParams.get('secret')!));
+    const on = await call('/two-factor/verify-totp', bearer(token), { code: await createOTP(secret, { digits: 6, period: 30 }).totp() });
+    expect(on.status).toBe(200);
+    expect(await whoIs(token)).toEqual([null, null, null]);
+    token = tokenOf(on);
+    expect(((await (await call('/get-session', bearer(token))).json()) as { user: { twoFactorEnabled: boolean } }).user.twoFactorEnabled).toBe(true);
+
+    const codes = (await (await call('/two-factor/generate-backup-codes', bearer(token), { password: PASSWORD })).json()) as { backupCodes: string[] };
+    expect(codes.backupCodes).toHaveLength(10);
+    expect(codes.backupCodes).not.toEqual(setup.backupCodes);
+    const off = await call('/two-factor/disable', bearer(token), { password: PASSWORD });
+    expect(off.status).toBe(200);
+    expect(await whoIs(tokenOf(off) ?? token)).toEqual([userId, userId, userId]);
+  });
+
+  it('makes an account and is signed in with it, and has a link for a new password sent', async () => {
+    const made = await call('/sign-up/email', APP, { name: 'Bob', email: 'bob@aidj.test', password: PASSWORD });
+    expect(made.status).toBe(200);
+    expect((await whoIs(tokenOf(made)))[0]).toBe(((await made.json()) as { user: { id: string } }).user.id);
+    expect(await codeOf(await call('/sign-up/email', APP, { name: 'Bob', email: 'bob@aidj.test', password: PASSWORD }))).toEqual([422, 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL']);
+    expect(await codeOf(await call('/sign-up/email', APP, { name: 'Cleo', email: 'cleo@aidj.test', password: 'short' }))).toEqual([400, 'PASSWORD_TOO_SHORT']);
+    expect((await call('/request-password-reset', APP, { email: 'bob@aidj.test', redirectTo: '/reset-password' })).status).toBe(200);
+    expect(mem.mails.at(-1)).toMatchObject({ kind: 'reset', email: 'bob@aidj.test' });
+    expect((await call('/request-password-reset', APP, { email: 'nobody@aidj.test', redirectTo: '/reset-password' })).status).toBe(200);
   });
 });
 

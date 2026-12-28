@@ -36,12 +36,13 @@ struct VizLine {
 
 /// Sets the lines, each one once.
 final class VizSetter {
-    private struct Key: Hashable { let number: Int, start: Double, font: String, width, height: Double, rows: Int }
+    /// With all its words and their times: another song's line can begin at the same moment.
+    private struct Key: Hashable { let line: SungLine, font: String, width, height: Double, rows: Int }
     private var done: [Key: VizLine] = [:]
 
     /// As large as it fits into `width` and `height`, in as many rows as that takes, `rows` at most.
     func set(_ line: SungLine, font: String, width: Double, height: Double, rows: Int) -> VizLine {
-        let key = Key(number: line.number, start: line.start, font: font, width: width, height: height, rows: rows)
+        let key = Key(line: line, font: font, width: width, height: height, rows: rows)
         if let line = done[key] { return line }
         if done.count > 12 { done = [:] }
         let words = line.words.map { VizType.letters($0.text.uppercased(), font: font, size: 100) }

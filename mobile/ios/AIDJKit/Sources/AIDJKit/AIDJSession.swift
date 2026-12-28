@@ -90,7 +90,7 @@ public final class AIDJSession: @unchecked Sendable {
     /// For the app's log. Never gets the token.
     public var log: (String) -> Void = { _ in }
 
-    private let secrets: SecretStore, defaults: UserDefaults
+    private let secrets: SecretStore, trusted: SecretStore?, defaults: UserDefaults
     private let lock = NSLock()
     private var saved: Saved?
     private var connected = true
@@ -108,9 +108,12 @@ public final class AIDJSession: @unchecked Sendable {
     private var leaving: Task<Void, Never>?
     fileprivate var anyClient: Any? // a SignInClient, which wants iOS 15
 
-    /// `defaults`: for tests.
-    public init(server: URL, secrets: SecretStore, defaults: UserDefaults = .standard) {
-        (self.server, self.secrets, self.defaults) = (server, secrets, defaults)
+    /// Set with the first of `trusts`, and gone when the app is deleted.
+    private static let trustedKey = "aidj.trusted"
+
+    /// `trusted`: where it keeps who needs no code on this phone for a while. `defaults`: for tests.
+    public init(server: URL, secrets: SecretStore, trusted: SecretStore? = nil, defaults: UserDefaults = .standard) {
+        (self.server, self.secrets, self.trusted, self.defaults) = (server, secrets, trusted, defaults)
         load()
     }
 
@@ -149,8 +152,13 @@ public final class AIDJSession: @unchecked Sendable {
     /// has no public way to take a header.
     public var cookie: HTTPCookie? {
         guard let s = lock.withLock({ saved }), let token = s.token else { return nil }
-        let line = "\(cookieName)=\(Self.escaped(token)); Path=/; HttpOnly; Max-Age=\(max(0, Int(s.ends.timeIntervalSinceNow)))"
-        return HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": line + (secure ? "; Secure" : "")], for: server).first
+        return made("\(cookieName)=\(Self.escaped(token))", until: s.ends)
+    }
+
+    /// `what`: its name and value.
+    private func made(_ what: String, until ends: Date) -> HTTPCookie? {
+        let line = "\(what); Path=/; HttpOnly; Max-Age=\(max(0, Int(ends.timeIntervalSinceNow)))" + (secure ? "; Secure" : "")
+        return HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": line], for: server).first
     }
 
     /// From the app's network monitor.
@@ -245,8 +253,53 @@ extension AIDJSession {
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
 extension AIDJSession {
+    /// The password step. Whoever said "don't ask again on this iPhone" is let in without a code; what it
+    /// gives goes to `signedIn`.
+    public func signIn(email: String, password: String) async throws -> SignInClient.Step {
+        let email = email.trimmingCharacters(in: .whitespacesAndNewlines), who = email.lowercased(), client = client
+        let ours = trusts[who].flatMap { $0.isGood(for: email) ? $0 : nil }
+        // Once it is sent, the server throws it away and answers with a new one: that is kept at once, and the
+        // answer waited for, also when somebody taps Cancel meanwhile.
+        let step = try await Task { try await client.signIn(email: email, password: password, trust: ours) }.value
+        switch step {
+        case let .signedIn(session): if let new = session.trust { trusts[who] = new }
+        case .needsCode: if ours != nil { trusts[who] = nil } // the server doesn't take it any more
+        }
+        return step
+    }
+
+    /// Who needs no code on this iPhone for a while, by email. Apart from the sign-in: signing out leaves it, as
+    /// in a browser. The Keychain outlives the app being deleted, UserDefaults doesn't: then it doesn't count.
+    var trusts: [String: SignInClient.Trust] {
+        get {
+            guard defaults.bool(forKey: Self.trustedKey) else { return [:] }
+            return (try? trusted?.load()).flatMap { try? JSONDecoder().decode([String: SignInClient.Trust].self, from: $0) } ?? [:]
+        }
+        set {
+            let good = newValue.filter { $0.value.ends > Date() }
+            do {
+                try trusted?.save(good.isEmpty ? nil : try JSONEncoder().encode(good))
+                defaults.set(true, forKey: Self.trustedKey)
+            } catch { log("sign-in: a code will be asked for again (\(error))") }
+        }
+    }
+
+    /// The page has the one of who is signed in, as its cookie: a sign-in there needs no code either, and one
+    /// that was given there counts here. Of two, the one that ends later is the newer.
+    private func shareTrust(_ web: WebCookieJar) async {
+        guard let email = account?.email, case let who = email.lowercased() else { return }
+        let page = await web.cookies().first { $0.name.hasSuffix(".trust_device") && isFromHere($0) }
+        let there = page.map { "\($0.name)=\($0.value)" }, all = trusts, ours = all[who]
+        if let there, let ends = page?.expiresDate, ends > ours?.ends ?? .distantPast, !all.values.contains(where: { $0.cookie == there }) {
+            trusts[who] = SignInClient.Trust(email: email, cookie: there, ends: ends)
+        } else if let ours, ours.cookie != there, ours.isGood(for: email), let cookie = made(ours.cookie, until: ours.ends) {
+            await web.set(cookie)
+        }
+    }
+
     /// Someone signed in here (SignInClient). The page is signed in with it: load it again afterwards.
     public func signedIn(_ session: SignInClient.Session, web: WebCookieJar?) async {
+        if let new = session.trust, let who = session.account.email?.lowercased() { trusts[who] = new }
         take(session)
         await give(web)
     }
@@ -318,6 +371,7 @@ extension AIDJSession {
         let there = await web.cookies().first(where: isOurs)
         let same = there.map(Self.token) == Self.token(cookie)
         if !same || (there?.expiresDate ?? .distantPast) < ends.addingTimeInterval(-24 * 3600) { await web.set(cookie) }
+        await shareTrust(web)
         return !same
     }
 
@@ -333,8 +387,10 @@ extension AIDJSession {
 
     /// The web view has other sites' cookies too, and may have another AIDJ server's.
     private func isOurs(_ cookie: HTTPCookie) -> Bool {
-        cookie.name == cookieName && cookie.domain.lowercased() == server.host?.lowercased()
+        cookie.name == cookieName && isFromHere(cookie)
     }
+
+    func isFromHere(_ cookie: HTTPCookie) -> Bool { cookie.domain.lowercased() == server.host?.lowercased() }
 
     private static func token(_ cookie: HTTPCookie) -> String { cookie.value.removingPercentEncoding ?? cookie.value }
 }
@@ -360,7 +416,7 @@ extension AIDJSession {
         }
     }
 
-    /// The sign-in in the iPhone's Keychain, one per server.
+    /// A secret in the iPhone's Keychain, one of each name per server.
     public final class Keychain: SecretStore {
         struct Failure: Error, CustomStringConvertible {
             let status: OSStatus
@@ -368,8 +424,8 @@ extension AIDJSession {
         }
         private let item: [CFString: Any]
 
-        public init(server: URL) {
-            item = [kSecClass: kSecClassGenericPassword, kSecAttrService: "aidj.session", kSecAttrAccount: server.absoluteString]
+        public init(server: URL, name: String = "aidj.session") {
+            item = [kSecClass: kSecClassGenericPassword, kSecAttrService: name, kSecAttrAccount: server.absoluteString]
         }
 
         public func load() throws -> Data? {

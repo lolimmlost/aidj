@@ -28,7 +28,7 @@ Rules for `Sources/AIDJKit`:
 | Piece | Today | Target |
 |---|---|---|
 | Models (`AIDJSong`, `AIDJPlaylist`, `BeatGrid`) | AIDJKit | |
-| Signing in (`AIDJSession`: who is signed in, `SignInClient`: Better Auth's routes) | AIDJKit; the sheet and the web view's cookies in `NativeSignIn.swift` | the queue and device sync `join` it too, once they are wired in |
+| Signing in and the account (`AIDJSession`: who is signed in, `SignInClient` and `Account`: Better Auth's routes) | AIDJKit; the sheet and the web view's cookies in `NativeSignIn.swift` | the queue and device sync `join` it too, once they are wired in |
 | Server client (`AIDJClient`) | AIDJKit, used by the DJ and Play on | also the plugin's artwork, scrobbles, likes, AI DJ top-ups |
 | Coming back online (`Reconnect`: when to look for the server, when to load the page again) | AIDJKit; `NativeReconnect.swift` asks the server and tells the screens | |
 | Mix math (`MixMath`: sync, crossfader, bar mixes, next picks) | AIDJKit | |
@@ -36,6 +36,7 @@ Rules for `Sources/AIDJKit`:
 | Player engine (two AVPlayer decks, crossfade, recovery) | `NativeAudioPlugin.swift` | `PlayerEngine` in AIDJKit, with a delegate for events |
 | Now Playing + remote commands + artwork | plugin | `NowPlayingCenter` with one owner at a time (player or DJ), replacing the DJ's hand-off hook |
 | Audio session, interruptions, routes | plugin | `AudioSessionMonitor` |
+| The DJ Lab (`LabSet`, `LabMixer`) | AIDJKit; `NativeLab.swift` has the screen | |
 | DJ engine (AVAudioEngine decks) | `NativeDJ.swift` with its UI | `DJEngine` in AIDJKit; the SwiftUI views stay in the app |
 | Capacitor plugin | 1,200 lines, does everything | a thin bridge: JSObject ↔ models, events → `notifyListeners` |
 
@@ -47,6 +48,11 @@ load, when the app comes to the front, when the connection is back, and when the
 answers 401. So nothing of the app waits for the page: sign a request with
 `signIn.credential`, and give a stream or a download `signIn.cookie`.
 
+With two-factor on, "Don't ask again on this iPhone for 30 days" gives a `Trust`, Better Auth's
+trust_device cookie. It has a Keychain item of its own (`trusted`), with one for each person: it stays
+when you sign out, goes along with their next password, and the server gives a new one each time. The
+page gets it as its cookie, and one that was given there is taken over: signing in on either counts.
+
 What is kept for a person has to go when somebody else signs in: `signIn.join(name)`
 says when. In the plugin that is `forgetPerson`; add there whatever you start to keep.
 
@@ -56,6 +62,25 @@ says when. In the plugin that is `forgetPerson`; add there whatever you start to
 back when it can. A screen that loads something from the server adds `.whenServerIsBack { … }` for
 what it couldn't load, and doesn't look by itself. A request sent with the plugin's `apiGet`,
 `apiPost` or `libraryGet` that gets no answer makes it look.
+
+## The DJ Lab
+
+A set that mixes itself, drop to drop, also while the phone is locked. The web Lab (`src/lib/dj-lab`)
+needs its page for that, which iOS puts to sleep, so its rules are here in Swift, in files of the same
+names:
+
+| Here | There | Checked with |
+|---|---|---|
+| `LabAnalysis`, `LabPlan`, `LabPick`, `LabLock` | `analysis.ts` (what a song's analysis is), `plan.ts`, `crate.ts` and `pick.ts`, `lock.ts` | `mobile/ios/fixtures/lab.json`: made-up songs, and what the web makes of them (`ios-lab.test.ts` writes it, `LabTests` reads it) |
+| `LabMixer`, `LabSound` | `graph.ts` | `mobile/ios/fixtures/lab-mix.json`, from Chrome (`tools/lab-parity`) |
+| `LabSet` | `engine.ts` | `LabSetTests`: whole sets in fast motion, and the beat has to go on |
+
+Change a rule on both sides. `LabMixer.render` runs on the audio thread: it never waits and makes
+nothing new, everything to play is worked out before and handed over as a `LabScore`.
+`NativeLab.swift` adds the speaker, the lock screen and the screen. It mixes what the web Lab has
+analysed; analysing songs itself, the A/B votes, recording and the guests' page aren't in the app.
+
+On a Mac without a sound output (`-labQuiet`) the simulator plays to nobody.
 
 ## Visualizers
 

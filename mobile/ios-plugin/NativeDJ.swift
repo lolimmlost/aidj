@@ -82,6 +82,8 @@ final class DJDeck: ObservableObject, Identifiable {
     @Published var isPlaying = false
     @Published var position: Double = 0
     @Published var duration: Double = 0
+    /// Before the first sound: the engine runs.
+    var ready: () -> Bool = { false }
     /// Hot cues 1–4 (seconds).
     @Published var cues: [Double?] = [nil, nil, nil, nil]
     /// Main cue: where CUE returns to.
@@ -198,12 +200,8 @@ final class DJDeck: ObservableObject, Identifiable {
             }
         }
         position = Double(frame) / sr
-        if play {
-            player.play(at: when)
-            isPlaying = true
-        } else {
-            isPlaying = false
-        }
+        isPlaying = play && ready() // without its engine a player can't play
+        if isPlaying { player.play(at: when) }
     }
 
     func togglePlay() {
@@ -287,9 +285,9 @@ final class DJModel: ObservableObject {
         for d in decks {
             d.attach(to: engine)
             d.onEnded = { [weak self] deck in self?.deckEnded(deck) }
+            d.ready = { [weak self] in self?.startEngine() ?? false }
         }
         applyCrossfader()
-        startEngine()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -298,7 +296,6 @@ final class DJModel: ObservableObject {
             Task { @MainActor in
                 // Route change (headphones, car): the engine stopped and the players with it.
                 self?.decks.forEach { $0.pause() }
-                self?.startEngine()
                 self?.status = "Audio route changed: press play"
             }
         })
@@ -306,18 +303,22 @@ final class DJModel: ObservableObject {
             let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             Task { @MainActor in
                 guard let self, let raw, let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-                if type == .began { self.decks.forEach { $0.pause() } } else { self.startEngine() }
+                if type == .began { self.decks.forEach { $0.pause() } }
             }
         })
     }
 
-    private func startEngine() {
+    /// Not before something plays: until then another app's music goes on.
+    private func startEngine() -> Bool {
+        if engine.isRunning { return true }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
             try AVAudioSession.sharedInstance().setActive(true)
-            if !engine.isRunning { try engine.start() }
+            try engine.start()
+            return true
         } catch {
             status = "Audio engine: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -583,7 +584,10 @@ final class DJModel: ObservableObject {
         gridTask?.cancel()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         decks.forEach { $0.stop() }
+        guard engine.isRunning else { return }
         engine.stop()
+        // What another app played before may go on.
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 

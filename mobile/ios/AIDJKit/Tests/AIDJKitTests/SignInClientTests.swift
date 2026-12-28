@@ -120,6 +120,32 @@ final class SignInClientTests: XCTestCase {
         }
     }
 
+    func testDontAskAgainOnThisDevice() async throws {
+        FakeAuthServer.replies["email"] = .init(headers: ["Set-Cookie": "better-auth.two_factor=x.y; Path=/"], body: #"{"twoFactorRedirect":true,"twoFactorMethods":["totp"]}"#)
+        guard case let .needsCode(challenge) = try await client.signIn(email: "ana@aidj.test", password: "b") else { return XCTFail("signed in") }
+        var reply = signedIn
+        reply.headers["Set-Cookie"] = "__Secure-better-auth.trust_device=mac!id.Zm9v%3D; Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=None"
+        FakeAuthServer.replies["verify-totp"] = reply
+        let s = try await client.enter("123456", by: .authenticator, for: challenge, trust: true)
+        let body = try JSONSerialization.jsonObject(with: FakeAuthServer.asked.last?.httpBody ?? Data()) as? [String: Any]
+        XCTAssertEqual(body?["trustDevice"] as? Bool, true)
+        let trust = try XCTUnwrap(s.trust)
+        XCTAssertEqual(trust.ends.timeIntervalSinceNow, 30 * 24 * 3600, accuracy: 5)
+        XCTAssertTrue(trust.isGood(for: "Ana@AIDJ.test"))
+        XCTAssertFalse(trust.isGood(for: "bob@aidj.test"))
+
+        FakeAuthServer.replies["email"] = signedIn
+        guard case let .signedIn(next) = try await client.signIn(email: "ana@aidj.test", password: "b", trust: trust) else { return XCTFail("a code was asked for") }
+        XCTAssertNil(next.trust, "this server gave no new one")
+        let r = try XCTUnwrap(FakeAuthServer.asked.last)
+        XCTAssertEqual(r.value(forHTTPHeaderField: "Cookie"), "__Secure-better-auth.trust_device=mac!id.Zm9v%3D", "as it came")
+        XCTAssertEqual(r.value(forHTTPHeaderField: "Referer"), "https://aidj.test/")
+
+        var dumped = ""
+        dump(s, to: &dumped)
+        for text in ["\(trust)", String(reflecting: trust), dumped] { XCTAssertFalse(text.contains("mac!id"), text) }
+    }
+
     func testAnAccountWithEmailCodesOnlyHasNoBackupCodes() async throws {
         FakeAuthServer.replies["email"] = .init(headers: ["Set-Cookie": "better-auth.two_factor=x.y; Path=/"], body: #"{"twoFactorRedirect":true,"twoFactorMethods":["otp"]}"#)
         guard case let .needsCode(c) = try await client.signIn(email: "a", password: "b") else { return XCTFail("signed in") }

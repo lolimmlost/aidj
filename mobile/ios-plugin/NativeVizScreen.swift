@@ -343,16 +343,18 @@ struct SceneScreen: View {
             keeper.words = (lyrics, times)
             return
         }
-        // The song may still be on its way to the phone.
+        // The song may still be on its way to the phone. In the background nobody sees the words, and
+        // it is half a minute of work for every song: that waits until the app is back.
         var file: URL?
         while file == nil, !Task.isCancelled {
-            file = NativeAudioPlugin.shared?.storedFile(id)
-            if file == nil { try? await Task.sleep(nanoseconds: 3_000_000_000) }
+            if UIApplication.shared.applicationState != .background { file = NativeAudioPlugin.shared?.storedFile(id) }
+            if file == nil { try? await Task.sleep(nanoseconds: 1_000_000_000) }
         }
         guard let file, !Task.isCancelled else { return }
         let began = Date()
-        // First what plays right now: that takes a few seconds, the whole song up to half a minute.
-        let near = max(0, listener.songTime - 2), part = 40.0
+        // First what plays right now: that takes a few seconds, the whole song up to half a minute. While
+        // two songs blend, the one that is heard is still the old one: this one is at its beginning.
+        let near = listener.isShown ? max(0, listener.songTime - 2) : 0, part = 40.0
         let soon = Task.detached(priority: .userInitiated) { () -> [[Double]]? in
             guard let voice = SongVoice.of(file, from: near, seconds: part, isCancelled: { Task.isCancelled }) else { return nil }
             return WordTimes(voice: voice.samples, sampleRate: voice.sampleRate).match(lyrics.toHear, from: near, seconds: part)
@@ -367,7 +369,7 @@ struct SceneScreen: View {
         }
         let times = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
         guard !Task.isCancelled else { return }
-        NativeAudioPlugin.shared?.note(times == nil ? "scene words: this phone can't separate the voice" : String(format: "scene words: the first after %.1f s, all in %.1f s", first, Date().timeIntervalSince(began)))
+        NativeAudioPlugin.shared?.note(times == nil ? "scene words: this phone can't separate the voice" : String(format: "scene words: from %.0f s on after %.1f s, all in %.1f s", near, first, Date().timeIntervalSince(began)))
         guard let times else { return }
         LyricsStore.save(words: times, id, for: lyrics)
         keeper.words = (lyrics, times)
@@ -390,10 +392,12 @@ struct SceneScreen: View {
             guard let cover = (file.flatMap { UIImage(contentsOfFile: $0.path) } ?? image)?.cgImage else { return VizSong(colors: own) }
             let side = 32
             var pixels = [UInt8](repeating: 0, count: side * side * 4)
-            let small = CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-            small?.interpolationQuality = .medium
-            small?.draw(cover, in: CGRect(x: 0, y: 0, width: side, height: side))
+            pixels.withUnsafeMutableBytes { bytes in
+                let small = CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+                small?.interpolationQuality = .medium
+                small?.draw(cover, in: CGRect(x: 0, y: 0, width: side, height: side))
+            }
             var colors = own
             if let c = CoverColors.pick(rgba: pixels) {
                 colors.main = .init(c.main[0], c.main[1], c.main[2])

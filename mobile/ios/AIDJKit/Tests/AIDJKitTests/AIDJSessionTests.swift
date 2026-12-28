@@ -399,6 +399,120 @@ final class AIDJSessionTests: XCTestCase {
 
     // MARK: The account changed
 
+    private let trusted = Secrets(), trustName = "__Secure-better-auth.trust_device"
+    /// The app after a relaunch.
+    private func phone() -> AIDJSession {
+        let s = AIDJSession(server: FakeAuthServer.url, secrets: secrets, trusted: trusted, defaults: defaults)
+        s.client = FakeAuthServer.client()
+        return s
+    }
+    private func trust(_ cookie: String, _ user: String = "ana", days: Double = 30) -> SignInClient.Trust {
+        .init(email: "\(user)@aidj.test", cookie: cookie, ends: Date().addingTimeInterval(days * day))
+    }
+    /// What goes along with the password after a relaunch.
+    private func sent(_ email: String = "ana@aidj.test") async throws -> String? {
+        _ = try await phone().signIn(email: email, password: "p")
+        return FakeAuthServer.asked.last?.value(forHTTPHeaderField: "Cookie")
+    }
+    /// The server lets `user` in by the password, and may have a new trust for them.
+    private func passwordIsEnough(_ user: String = "ana", trust: String? = nil) {
+        var headers = ["set-auth-token": "t.1"]
+        if let trust { headers["Set-Cookie"] = "\(trust); Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=None" }
+        FakeAuthServer.replies["email"] = .init(headers: headers, body: #"{"user":\#(FakeAuthServer.user(user))}"#)
+    }
+
+    func testATrustedPhoneNeedsNoCode() async throws {
+        passwordIsEnough()
+
+        var first = signIn("ana", "t.1"), s = phone()
+        first.trust = trust("t=1")
+        await s.signedIn(first, web: nil)
+        await s.signOut(web: nil)
+        var cookie = try await sent(" Ana@aidj.test\n")
+        XCTAssertEqual(cookie, "t=1", "signing out leaves it, as in a browser")
+        cookie = try await sent("bob@aidj.test")
+        XCTAssertNil(cookie, "somebody else")
+
+        var second = signIn("ana", "t.2")
+        second.trust = trust("t=2") // the server gives a new one each time
+        s = phone()
+        await s.signedIn(second, web: nil)
+        await s.signedIn(signIn("ana", "t.3"), web: nil) // a sign-in without one leaves it
+        cookie = try await sent()
+        XCTAssertEqual(cookie, "t=2")
+
+        FakeAuthServer.replies["email"] = .init(headers: ["Set-Cookie": "better-auth.two_factor=x.y; Path=/"], body: #"{"twoFactorRedirect":true,"twoFactorMethods":["totp"]}"#)
+        cookie = try await sent()
+        XCTAssertEqual(cookie, "t=2")
+        XCTAssertNil(trusted.kept, "the server asked all the same: it's no good any more")
+
+        trusted.kept = try JSONEncoder().encode(["ana@aidj.test": trust("t=3", days: -1)])
+        cookie = try await sent()
+        XCTAssertNil(cookie, "the 30 days are over")
+        trusted.fails = errSecMissingEntitlement
+        cookie = try await sent()
+        XCTAssertNil(cookie, "no Keychain: a code, but no error")
+    }
+
+    func testAppAndPageTrustThePhoneTogether() async throws {
+        passwordIsEnough()
+        var pageTrust: String? { jar.all.first { $0.name == trustName }.map { "\($0.name)=\($0.value)" } }
+        var first = signIn("ana", "t.1")
+        first.trust = trust("\(trustName)=mac!one.Zm9v%3D")
+        await phone().signedIn(first, web: jar)
+        XCTAssertEqual(pageTrust, "\(trustName)=mac!one.Zm9v%3D", "as it came")
+        let ends = try XCTUnwrap(jar.all.first { $0.name == trustName }?.expiresDate)
+        XCTAssertEqual(ends.timeIntervalSinceNow, 30 * day, accuracy: 5)
+
+        // Out and in again on the page: that one is used up, and the page has the next.
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        signIn("ana", "t.2")
+        pageHas("t.2")
+        jar.all += HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": "\(trustName)=mac!two; Max-Age=2592000; Path=/; HttpOnly; Secure"], for: FakeAuthServer.url)
+        await phone().settle(web: jar)
+        var cookie = try await sent()
+        XCTAssertEqual(cookie, "\(trustName)=mac!two")
+
+        // Somebody else on the same phone, who wants a code every time: neither gets the other's.
+        await phone().signedIn(signIn("bob", "t.3"), web: jar)
+        cookie = try await sent("bob@aidj.test")
+        XCTAssertNil(cookie)
+        // And with one of their own: both keep theirs.
+        var bob = signIn("bob", "t.4")
+        bob.trust = trust("\(trustName)=mac!bob", "bob")
+        await phone().signedIn(bob, web: jar)
+        XCTAssertEqual(pageTrust, "\(trustName)=mac!bob")
+        cookie = try await sent("bob@aidj.test")
+        XCTAssertEqual(cookie, "\(trustName)=mac!bob")
+        cookie = try await sent()
+        XCTAssertEqual(cookie, "\(trustName)=mac!two")
+    }
+
+    func testTheNextTrustIsKeptWhateverComesOfTheSignIn() async throws {
+        var first = signIn("ana", "t.1")
+        first.trust = trust("\(trustName)=mac!one")
+        await phone().signedIn(first, web: nil)
+        // The server throws the old one away as it answers. Cancel is tapped before that.
+        passwordIsEnough(trust: "\(trustName)=mac!two")
+        let app = phone(), attempt = Task { _ = try await app.signIn(email: "ana@aidj.test", password: "p") }
+        attempt.cancel()
+        _ = await attempt.result
+        passwordIsEnough()
+        let cookie = try await sent()
+        XCTAssertEqual(cookie, "\(trustName)=mac!two")
+    }
+
+    func testADeletedAppTrustsNobody() async throws {
+        passwordIsEnough()
+        var first = signIn("ana", "t.1")
+        first.trust = trust("\(trustName)=mac!one")
+        await phone().signedIn(first, web: nil)
+        XCTAssertNotNil(trusted.kept)
+        defaults.removePersistentDomain(forName: suite) // installed again: the Keychain is still there
+        let cookie = try await sent()
+        XCTAssertNil(cookie)
+    }
+
     func testEachOwnerIsToldOnceAndNobodyIsSignedInMeanwhile() async {
         let s = session()
         var queue: [AIDJSession.Change] = [], outbox: String? = "?"

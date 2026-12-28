@@ -5,6 +5,7 @@
  */
 import { canonicalNavidromeId } from '@/lib/utils/navidrome-id';
 import type { MixMode, Recipe, TransitionPlan } from './plan';
+import { liveThumbs, loadVotes } from './votes';
 
 export interface SavedTrack {
   id: string;
@@ -26,6 +27,8 @@ export interface SavedTrack {
   /** the beat-lock correction B was placed with, when one was used (s, and rate trim) */
   lockShift?: number;
   lockDrift?: number;
+  /** your thumb on how it came in: kept with the set on the server, so it counts on every device */
+  thumb?: 'up' | 'down';
 }
 
 export type SavedCues = Pick<TransitionPlan, 'kind' | 'entryA' | 'cueB' | 'N' | 'S' | 'kill' | 'bass' | 'endA' | 'deB' | 'hold' | 'jump'>;
@@ -74,10 +77,23 @@ export function saveSet(set: SavedSet) {
 
 const ENDPOINT = '/api/dj/lab-sets';
 
+/** The set with the thumbs this browser has for its transitions (votes.ts). */
+function withThumbs(set: SavedSet): SavedSet {
+  const thumbs = liveThumbs(loadVotes());
+  if (!thumbs.size) return set;
+  return {
+    ...set,
+    tracks: set.tracks.map((t, i) => {
+      const thumb = i > 0 ? thumbs.get(`${canonicalNavidromeId(set.tracks[i - 1].id)}>${canonicalNavidromeId(t.id)}`) : undefined;
+      return thumb ? { ...t, thumb } : t;
+    }),
+  };
+}
+
 /** Copy a set to the server (#392), fire and forget: the browser's copy is the one the Lab reads. */
 export function uploadSet(set: SavedSet) {
   if (typeof window === 'undefined') return;
-  void fetch(ENDPOINT, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(set) }).catch(() => {});
+  void fetch(ENDPOINT, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(withThumbs(set)) }).catch(() => {});
 }
 
 let synced = false;

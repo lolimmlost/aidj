@@ -4,7 +4,8 @@ import Foundation
 /// what comes back goes to AIDJSession.
 ///
 /// Email and password first. With two-factor on, that gives a `Challenge` instead of a session, good for
-/// ten minutes, and a code from the authenticator, an email or the backup codes finishes it.
+/// ten minutes, and a code from the authenticator, an email or the backup codes finishes it. With a
+/// `Trust` from an earlier time it isn't asked for.
 @available(iOS 15.0, macOS 12.0, *)
 public final class SignInClient: Sendable {
     /// Someone signed in, as the server just said. It prints without the token.
@@ -13,6 +14,7 @@ public final class SignInClient: Sendable {
         let token: String
         /// By the server's clock.
         let began: Date, ends: Date
+        var trust: Trust?
 
         public var description: String { "a session of \(account.id)" }
         public var customMirror: Mirror { Mirror(self, children: []) }
@@ -36,6 +38,19 @@ public final class SignInClient: Sendable {
         /// What this account can use, the one to ask for first at the front.
         public let methods: [Method]
         let cookie: String
+    }
+
+    /// "Don't ask again on this device for 30 days": with it the password alone is enough. The server has it
+    /// as a cookie, and gives a new one each time it was used. It prints without it.
+    public struct Trust: Codable, Equatable, Sendable, CustomStringConvertible, CustomReflectable {
+        /// Whose it is: it's no good for anybody else.
+        let email: String
+        let cookie: String
+        let ends: Date
+
+        func isGood(for email: String) -> Bool { ends > Date() && email.lowercased() == self.email.lowercased() }
+        public var description: String { "a trusted device" }
+        public var customMirror: Mirror { Mirror(self, children: []) }
     }
 
     public enum Step: Sendable { case signedIn(Session), needsCode(Challenge) }
@@ -78,9 +93,10 @@ public final class SignInClient: Sendable {
 
     // MARK: Signing in
 
-    public func signIn(email: String, password: String) async throws -> Step {
+    /// `trust`: what this person's last sign-in here gave, if anything.
+    public func signIn(email: String, password: String, trust: Trust? = nil) async throws -> Step {
         let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        let a = try await post("sign-in/email", ["email": email, "password": password])
+        let a = try await post("sign-in/email", ["email": email, "password": password], cookie: trust?.cookie)
         guard a.json["twoFactorRedirect"] as? Bool == true else { return .signedIn(try session(from: a)) }
         // The challenge is a cookie the page can't read. Nothing of the kind, nothing to go on with.
         guard let cookie = a.cookies.first(where: { $0.name.hasSuffix(".two_factor") && !$0.value.isEmpty }) else { throw Failure.odd }
@@ -91,12 +107,14 @@ public final class SignInClient: Sendable {
 
     /// Have a code emailed. It's good for three minutes; a new one replaces it.
     public func emailCode(for challenge: Challenge) async throws {
-        _ = try await post("two-factor/send-otp", [:], challenge)
+        _ = try await post("two-factor/send-otp", [:], cookie: challenge.cookie)
     }
 
-    /// `code`: from `Method.code(from:)`.
-    public func enter(_ code: String, by method: Method, for challenge: Challenge) async throws -> Session {
-        try session(from: try await post("two-factor/verify-\(method.rawValue)", ["code": code], challenge, by: method))
+    /// `code`: from `Method.code(from:)`. `trust`: don't ask for one on this device for 30 days.
+    public func enter(_ code: String, by method: Method, for challenge: Challenge, trust: Bool = false) async throws -> Session {
+        var body: [String: Any] = ["code": code]
+        if trust { body["trustDevice"] = true }
+        return try session(from: try await post("two-factor/verify-\(method.rawValue)", body, cookie: challenge.cookie, by: method))
     }
 
     // MARK: Signed in
@@ -116,10 +134,12 @@ public final class SignInClient: Sendable {
 
     // MARK: Requests
 
-    private struct Answer {
+    struct Answer {
         let http: HTTPURLResponse
         let isNull: Bool
         let json: [String: Any]
+        /// When it is a list.
+        let list: [[String: Any]]
         /// Ours are marked Secure, also by a server at home on http, and Foundation drops those for an http address.
         var cookies: [HTTPCookie] {
             var from = URLComponents(url: http.url!, resolvingAgainstBaseURL: true)
@@ -132,28 +152,36 @@ public final class SignInClient: Sendable {
         }
     }
 
-    private func session(from a: Answer) throws -> Session {
+    func session(from a: Answer) throws -> Session {
         guard let account = a.account else { throw Failure.odd }
         guard let token = a.http.value(forHTTPHeaderField: "Set-Auth-Token") else { throw Failure.noToken }
         // It has just begun; settle() asks for the exact times.
         let now = a.http.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate.date(from:)) ?? Date()
-        return Session(account: account, token: token, began: now, ends: now.addingTimeInterval(24 * 3600))
+        var trust: Trust?
+        if let email = account.email, let c = a.cookies.first(where: { $0.name.hasSuffix(".trust_device") && !$0.value.isEmpty }), let ends = c.expiresDate {
+            trust = Trust(email: email, cookie: "\(c.name)=\(c.value)", ends: ends)
+        }
+        return Session(account: account, token: token, began: now, ends: now.addingTimeInterval(24 * 3600), trust: trust)
     }
 
-    private func post(_ path: String, _ body: [String: String], _ challenge: Challenge? = nil, token: String? = nil,
+    func post(_ path: String, _ body: [String: Any], cookie: String? = nil, token: String? = nil,
                       by method: Method? = nil) async throws -> Answer {
-        try await ask(path, body: body, challenge: challenge, token: token, by: method)
+        try await ask(path, body: body, cookie: cookie, token: token, by: method)
     }
 
-    private func ask(_ path: String, body: [String: String]? = nil, challenge: Challenge? = nil, token: String? = nil,
+    /// `path`: one of Better Auth's, or from the server's root when it begins with a slash.
+    func ask(_ path: String, query: [URLQueryItem] = [], verb: String? = nil, body: [String: Any]? = nil, cookie: String? = nil, token: String? = nil,
                      by method: Method? = nil) async throws -> Answer {
-        var r = URLRequest(url: server.appendingPathComponent("api/auth/" + path))
+        var url = server.appendingPathComponent(path.hasPrefix("/") ? String(path.dropFirst()) : "api/auth/" + path)
+        if !query.isEmpty, var c = URLComponents(url: url, resolvingAgainstBaseURL: true) { c.queryItems = query; url = c.url ?? url }
+        var r = URLRequest(url: url)
+        if let verb { r.httpMethod = verb }
         if let token { AIDJSession.Credential(account: "", token: token, server: server).sign(&r) }
         r.httpShouldHandleCookies = false
         r.setValue("ios", forHTTPHeaderField: "X-AIDJ-Client") // without it the answer has no token (app-session.ts)
         r.setValue(device, forHTTPHeaderField: "User-Agent")
-        if let challenge {
-            r.setValue(challenge.cookie, forHTTPHeaderField: "Cookie")
+        if let cookie {
+            r.setValue(cookie, forHTTPHeaderField: "Cookie")
             // With a cookie Better Auth wants to know what page a request is from. Not Origin: that makes it a browser's.
             r.setValue(server.absoluteString, forHTTPHeaderField: "Referer")
         }
@@ -170,15 +198,19 @@ public final class SignInClient: Sendable {
         } catch let e as URLError where e.code == .cancelled { throw CancellationError() } catch is URLError { throw Failure.noAnswer }
         let json = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
         let fields = json as? [String: Any] ?? [:]
-        guard http.statusCode == 200 else { throw Self.failure(http.statusCode, code: fields["code"] as? String, by: method) }
+        guard http.statusCode == 200 else { throw Self.failure(http.statusCode, code: fields["code"] as? String, says: fields["message"] as? String, by: method) }
         guard json != nil else { throw Failure.odd }
-        return Answer(http: http, isNull: json is NSNull, json: fields)
+        return Answer(http: http, isNull: json is NSNull, json: fields, list: json as? [[String: Any]] ?? [])
     }
 
     /// The server's codes in plain words, much like the web page's (src/lib/auth/two-factor.ts).
-    static func failure(_ status: Int, code: String?, by method: Method? = nil) -> Failure {
+    static func failure(_ status: Int, code: String?, says: String? = nil, by method: Method? = nil) -> Failure {
         switch code {
-        case "INVALID_EMAIL_OR_PASSWORD", "INVALID_PASSWORD": return Failure("Wrong email or password.")
+        case "INVALID_EMAIL_OR_PASSWORD": return Failure("Wrong email or password.")
+        case "INVALID_PASSWORD": return Failure("That isn't your password.") // of somebody who is signed in
+        case "PASSWORD_TOO_SHORT": return Failure("A password needs at least 8 characters.")
+        case "PASSWORD_TOO_LONG": return Failure("That password is too long.")
+        case "USER_ALREADY_EXISTS", "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL": return Failure("There is an account with this email already. Sign in with it.")
         case "INVALID_EMAIL": return Failure("That isn't an email address.")
         case "INVALID_CODE":
             return Failure(method == .email ? "That code isn't right. Use the one in the newest email."
@@ -198,7 +230,10 @@ public final class SignInClient: Sendable {
         switch status {
         case 429: return Failure("Too many tries. Wait a few seconds, then try again.")
         case 500...: return Failure("The server has a problem (\(status)). Try again later.")
-        default: return Failure("The server refused this (\(code ?? "\(status)")).")
+        default:
+            // Its own words, for what only this server knows (that it is by invitation).
+            if let says, !says.isEmpty, says.count < 200 { return Failure(says) }
+            return Failure("The server refused this (\(code ?? "\(status)")).")
         }
     }
 
@@ -208,7 +243,7 @@ public final class SignInClient: Sendable {
         return f
     }()
 
-    private static func date(_ json: Any?) -> Date? {
+    static func date(_ json: Any?) -> Date? {
         guard let text = json as? String else { return nil }
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

@@ -53,11 +53,19 @@ final class LibraryModel: ObservableObject {
         likeOverrides = [:]
     }
 
+    /// Whether this person may use the DJ Lab, as far as the server has said.
+    @Published private(set) var hasLab = false
+
     func load() async {
         guard let p = player else { return }
         let whose = person
         loading = true
         error = nil
+        hasLab = LabDoor.isOpen
+        Task {
+            await LabDoor.ask()
+            if whose == person { hasLab = LabDoor.isOpen }
+        }
         defer { if whose == person { loading = false } }
         do {
             async let l = p.libraryGet("getStarred2", [:])
@@ -264,6 +272,35 @@ final class LibraryModel: ObservableObject {
         shuffle(songs, context: genre)
     }
 
+    // MARK: New music
+
+    /// The newest songs, by when their files came into the library: a single that went into an old album is new as well.
+    func newSongs() async throws -> [LibrarySong] {
+        guard let p = player else { return [] }
+        return try Subsonic.nativeSongs(try await p.apiGet("api/navidrome/api/song", ["_sort": "createdAt", "_order": "DESC", "missing": "false", "_start": "0", "_end": "100"]))
+    }
+
+    /// The ten newest albums, whole, one after the other.
+    private func newAlbumSongs() async throws -> [LibrarySong] {
+        let albums = recent.isEmpty ? try await albumPage(type: "newest", genre: nil, offset: 0, size: 10) : Array(recent.prefix(10))
+        let parts = try await withThrowingTaskGroup(of: (Int, [LibrarySong]).self, returning: [Int: [LibrarySong]].self) { group in
+            for (i, al) in albums.enumerated() { group.addTask { (i, try await self.songs("getAlbum", id: al.id, parse: Subsonic.albumSongs)) } }
+            var got: [Int: [LibrarySong]] = [:]
+            for try await (i, songs) in group { got[i] = songs }
+            return got
+        }
+        return albums.indices.flatMap { parts[$0] ?? [] }
+    }
+
+    func playNewSongs(shuffled: Bool) async { await start("New songs", shuffled) { try await newSongs() } }
+    func playNewAlbums(shuffled: Bool) async { await start("New albums", shuffled) { try await newAlbumSongs() } }
+
+    private func start(_ name: String, _ shuffled: Bool, _ load: () async throws -> [LibrarySong]) async {
+        guard let songs = try? await load() else { return nowModel.flash("Couldn't load \(name.lowercased())") }
+        guard !songs.isEmpty else { return nowModel.flash("Nothing new in your library yet") }
+        if shuffled { shuffle(songs, context: name) } else { play(songs, from: 0, context: name) }
+    }
+
     /// A random 100 from the whole library.
     func shuffleLibrary() async {
         guard let p = player,
@@ -328,6 +365,16 @@ struct LibraryView: View {
                 Button { model.shuffle(model.liked, context: "Liked songs") } label: { Label("Shuffle liked songs", systemImage: "shuffle") }
             }
         }
+        if !model.recent.isEmpty {
+            Section("New music") {
+                QuickRow(title: "New songs", icon: "sparkles", play: model.playNewSongs) {
+                    SongListView(title: "New songs", model: model, load: { try await model.newSongs() })
+                }
+                QuickRow(title: "New albums", icon: "square.stack", play: model.playNewAlbums) {
+                    AlbumListView(title: "New albums", type: "newest", model: model)
+                }
+            }
+        }
         if !model.recentPlays.isEmpty {
             Section("Recently played") {
                 let songs = model.recentPlays.prefix(5).map(\.song)
@@ -353,6 +400,11 @@ struct LibraryView: View {
                 Label("Random albums", systemImage: "dice")
             }
             Button { Task { await model.shuffleLibrary() } } label: { Label("Shuffle my library", systemImage: "shuffle") }
+        }
+        if model.hasLab {
+            Section("DJ") {
+                Button { NativeAudioPlugin.shared?.openLab() } label: { Label("DJ Lab", systemImage: "waveform.path") }
+            }
         }
         Section("Playlists") {
             Button { model.nowModel.open(.addToPlaylist([])) } label: { Label("New playlist", systemImage: "plus") }
@@ -402,6 +454,43 @@ struct LibraryView: View {
 
     private func albumLink(_ al: LibraryAlbum) -> some View {
         AlbumLink(album: al, model: model)
+    }
+}
+
+/// A list to open, or to play right from its row.
+@available(iOS 15.0, *)
+private struct QuickRow<Page: View>: View {
+    let title: String, icon: String
+    let play: (_ shuffled: Bool) async -> Void
+    @ViewBuilder let page: () -> Page
+    @State private var isLoading = false
+    @State private var isOpen = false
+
+    // Not one link around it all: VoiceOver would only find the link.
+    var body: some View {
+        HStack(spacing: 22) {
+            Button { isOpen = true } label: {
+                Label { Text(title).foregroundColor(.primary) } icon: { Image(systemName: icon) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            if isLoading { ProgressView() } else {
+                button("shuffle", "Shuffle \(title.lowercased())", true)
+                button("play.fill", "Play \(title.lowercased())", false)
+            }
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(Color(.tertiaryLabel)).accessibilityHidden(true)
+        }
+        .background(NavigationLink(isActive: $isOpen, destination: page) { EmptyView() }.hidden())
+    }
+
+    private func button(_ image: String, _ name: String, _ shuffled: Bool) -> some View {
+        Button {
+            isLoading = true
+            Task { await play(shuffled); isLoading = false }
+        } label: { Image(systemName: image).font(.title3).frame(minWidth: 32, minHeight: 32) }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(name)
     }
 }
 

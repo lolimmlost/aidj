@@ -1,0 +1,10 @@
+[
+  { "name": "swap", "bpmA": 174, "bpmB": 172, "keyA": 220, "keyB": 261.6, "rateA": 1.01, "trimB": -2.5, "from": 3.5, "seconds": 10,
+    "plan": { "mode": "dropchain", "kind": "chain", "N": 4, "S": 4, "entryA": 4, "cueB": 2, "bass": "swap", "kill": 2, "hold": 0, "endA": 9, "deB": 6, "how": "" } },
+  { "name": "rise", "bpmA": 174, "bpmB": 172, "keyA": 220, "keyB": 261.6, "rateA": 1.01, "trimB": -2.5, "from": 3.5, "seconds": 10,
+    "plan": { "mode": "dropchain", "kind": "chain", "N": 4, "S": 4, "entryA": 4, "cueB": 2, "bass": "swap", "kill": 2, "depth": "rise", "hold": 2, "endA": 9, "deB": 6, "how": "" } },
+  { "name": "sweep", "bpmA": 174, "bpmB": 172, "keyA": 220, "keyB": 261.6, "rateA": 1.01, "trimB": -2.5, "from": 3.5, "seconds": 14,
+    "plan": { "mode": "classic", "kind": "intro", "N": 8, "S": 4, "entryA": 4, "cueB": 2, "bass": "sweep", "kill": 1, "hold": 0, "endA": 13, "deB": 6, "how": "" } },
+  { "name": "jump", "bpmA": 174, "bpmB": 128, "keyA": 220, "keyB": 261.6, "rateA": 1, "trimB": -2.5, "from": 3.5, "seconds": 14,
+    "plan": { "mode": "dropchain", "kind": "jump", "N": 4, "S": 4, "entryA": 4, "cueB": 2, "bass": "swap", "kill": 0, "hold": 0, "endA": 8, "deB": 6, "how": "", "jump": { "fromBpm": 174, "toBpm": 128, "fadeB": 2.94 } } }
+]

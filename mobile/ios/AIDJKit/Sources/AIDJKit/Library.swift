@@ -140,6 +140,12 @@ public enum Subsonic {
         (any as? [[String: Any]] ?? []).compactMap(song)
     }
 
+    /// Navidrome's own list of songs (/api/song), a plain array. Its likes are the shared admin account's: left out.
+    public static func nativeSongs(_ data: Data) throws -> [LibrarySong] {
+        guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { throw SubsonicError.notJSON }
+        return list.compactMap(song).map { var s = $0; s.starred = false; return s }
+    }
+
     static func album(_ o: [String: Any]) -> LibraryAlbum? {
         guard let id = str(o["id"]) else { return nil }
         return LibraryAlbum(id: id, name: o["name"] as? String ?? o["title"] as? String ?? "Unknown album",

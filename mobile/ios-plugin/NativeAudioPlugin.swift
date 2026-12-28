@@ -315,7 +315,9 @@ public class NativeAudioPlugin: CAPPlugin {
     /// A page from before native counted the plays: it does that itself while it listens (see prepare).
     private var pageCounts = false
     /// Who is signed in: the app's own sign-in, kept the same as the web page's (settleSignIn).
-    private(set) lazy var signIn: AIDJSession? = serverOrigin.map { AIDJSession(server: $0, secrets: AIDJSession.Keychain(server: $0)) }
+    private(set) lazy var signIn: AIDJSession? = serverOrigin.map {
+        AIDJSession(server: $0, secrets: AIDJSession.Keychain(server: $0), trusted: AIDJSession.Keychain(server: $0, name: "aidj.trusted"))
+    }
     /// When the page was last loaded again because it wasn't signed in as the app is.
     private var signedPageInAt = Date.distantPast
     /// For requests to the server: no cookie but the one we set, and a redirect to another address
@@ -2069,14 +2071,6 @@ public class NativeAudioPlugin: CAPPlugin {
         return s
     }
 
-    /// Where the playing song is now, for a scene that caught up on it meanwhile.
-    func scenePosition(of song: ObjectIdentifier) -> Double? {
-        for deck in [deckA, deckB] {
-            if let item = deck.currentItem, ObjectIdentifier(item) == song { return deck === activeDeck ? currentPosition() : item.currentTime().seconds }
-        }
-        return nil
-    }
-
     /// How the tap and the speaker lie apart, for the log.
     func tapReport() -> String {
         let session = AVAudioSession.sharedInstance()
@@ -2226,6 +2220,41 @@ public class NativeAudioPlugin: CAPPlugin {
             call.resolve()
         }
     }
+
+    /// The DJ Lab, from the Library. The music goes on until a set begins.
+    @available(iOS 15.0, *)
+    @MainActor
+    func openLab() {
+        guard djController == nil, let origin = serverOrigin, let host = NativeShell.tabs ?? bridge?.viewController, host.presentedViewController == nil else { return }
+        let model = LabModel(origin: origin) { [weak self] in self?.diag($0) }
+        let vc = model.screen()
+        model.onBegin = { [weak self, weak vc, weak model] in
+            guard let self, self.djController == nil else { return }
+            if self.wantsToPlay {
+                self.userPause("lab set")
+                self.emitRemote("pause")
+            }
+            self.djHandler = { cmd in Task { @MainActor in model?.remote(cmd) } }
+            self.djController = vc
+            self.showDJCommands(true)
+        }
+        model.onClose = { [weak self, weak vc, weak model] in
+            model?.shutdown()
+            // From below: over it there is still the question whether to end the set.
+            vc?.presentingViewController?.dismiss(animated: true)
+            guard let self, self.djController != nil else { return }
+            self.djHandler = nil
+            self.djController = nil
+            self.showDJCommands(false)
+            self.refreshNowPlaying()
+        }
+        host.present(vc, animated: true)
+    }
+
+    var isOnCellular: Bool { networkKind == .cellular }
+
+    /// The song's own file, when it is on the phone: not a smaller copy of it.
+    func storedOriginal(_ id: String) -> URL? { trackCache.file(for: id).flatMap { $0.version == "original" ? $0.url : nil } }
 
     // MARK: - Artwork (#621)
 
@@ -3293,7 +3322,14 @@ extension NativeAudioPlugin {
         return t
     }
 
-    @objc private func onLeaving() { saveQueue(leaving: true) }
+    @objc private func onLeaving() {
+        saveQueue(leaving: true)
+        // From here on the web app doesn't look after the queue. A short one is topped up while its song plays, not
+        // at the end of it: by then iOS may have put the app to sleep. What the web app has just asked for may still come.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            if let self, self.wantsToPlay, !self.webAppActive { self.refillIfNeeded() }
+        }
+    }
 
     /// The app ends when this returns.
     @objc private func onTerminate() {
@@ -3362,6 +3398,22 @@ extension NativeAudioPlugin {
         for _ in 0..<30 where !settled { try? await Task.sleep(nanoseconds: 100_000_000) }
         return await signIn.isShared(with: web)
     }
+
+    /// Something in the account ended the app's session and began this one.
+    @MainActor func goOn(with session: SignInClient.Session) async {
+        await signIn?.signedIn(session, web: webCookies)
+        reloadWebApp()
+    }
+
+    /// Here and on the page. The queue and the likes kept here go with it (forgetPerson).
+    @MainActor func signOut() async {
+        await signIn?.signOut(web: webCookies)
+        reloadWebApp()
+        await NativeShell.tabs?.libraryModel.load() // it says that nobody is signed in, and has the button for it
+    }
+
+    /// The next sign-in on this iPhone takes a code again.
+    @MainActor func forgetTrust() async { await signIn?.forgetTrust(web: webCookies) }
 
     /// The sign-in sheet, over whatever is showing.
     @MainActor func showSignIn() {

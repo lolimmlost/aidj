@@ -4,6 +4,15 @@ import XCTest
 final class LibraryTests: XCTestCase {
     private func data(_ s: String) -> Data { Data(s.utf8) }
 
+    /// The newest songs come from Navidrome's own list: an array, with likes that aren't yours.
+    func testNavidromesOwnList() throws {
+        let songs = try Subsonic.nativeSongs(Data(#"[{"id":"s1","title":"Fresh","artist":"A","album":"[Unknown Album]","albumId":"al","duration":151.4,"starred":true,"bitRate":136,"suffix":"mp3"},{"title":"no id"},{"id":"s2","title":"Newer","starred":false}]"#.utf8))
+        XCTAssertEqual(songs.map(\.id), ["s1", "s2"])
+        XCTAssertEqual(songs[0].durationSec, 151.4)
+        XCTAssertEqual(songs.map(\.starred), [false, false])
+        XCTAssertThrowsError(try Subsonic.nativeSongs(Data("<html>".utf8)))
+    }
+
     func testStarredSongsAreLiked() throws {
         let songs = try Subsonic.starredSongs(data("""
         {"subsonic-response":{"status":"ok","starred2":{"song":[
