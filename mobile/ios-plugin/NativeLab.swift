@@ -39,6 +39,9 @@ final class LabModel: ObservableObject {
     @Published private(set) var isLooking = false
     /// Plays mixes again, one after the other.
     weak var review: LabReview? { didSet { objectWillChange.send() } }
+    weak var editor: LabEditor?
+    /// A mix plays by itself, outside of a set.
+    private var hearsMix: Bool { review?.isPlaying == true || editor?.isPlaying == true }
 
     /// Before the first sound of a set: the app's own player has to be quiet, and leave the lock screen to it.
     var onBegin: () -> Void = {}
@@ -75,7 +78,7 @@ final class LabModel: ObservableObject {
         connect()
         // To judge a mix takes your eyes and a finger.
         away = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.review?.pause() }
+            Task { @MainActor in self?.review?.pause(); self?.editor?.pause() }
         }
     }
     private var away: NSObjectProtocol?
@@ -101,7 +104,7 @@ final class LabModel: ObservableObject {
         engine.connect(source, to: engine.mainMixerNode, format: format)
         // Headphones, a car: another output, and the engine has stopped. Its tempo stays the same.
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            Task { @MainActor in if let self, self.lab.status == .playing || self.review?.isPlaying == true { self.run("another output") } }
+            Task { @MainActor in if let self, self.lab.status == .playing || self.hearsMix { self.run("another output") } }
         }
     }
 
@@ -146,6 +149,7 @@ final class LabModel: ObservableObject {
         switch d {
         case .hold, .pause:
             lab.pause()
+            editor?.pause()
             review?.hold()
         case let .resume(why):
             if run(why) { lab.resume(); review?.goOn() }
@@ -208,6 +212,10 @@ final class LabModel: ObservableObject {
 
     /// From the lock screen.
     func remote(_ command: String) {
+        if let editor {
+            if command == "toggle" || command == (editor.isPlaying ? "pause" : "play") { editor.toggle() }
+            return
+        }
         if let review {
             if command == "toggle" || command == (review.isPlaying ? "pause" : "play") { review.toggle() }
             return
@@ -223,6 +231,7 @@ final class LabModel: ObservableObject {
 
     func shutdown() {
         isClosing = true
+        editor?.pause()
         review?.pause()
         end()
         timer?.invalidate()
@@ -258,6 +267,7 @@ final class LabModel: ObservableObject {
     private func tick() {
         lab.tick()
         review?.tick()
+        editor?.tick()
         ticks += 1
         // Twice a second is enough for a clock.
         if ticks % 3 == 0, UIApplication.shared.applicationState == .active { objectWillChange.send() }
@@ -270,7 +280,7 @@ final class LabModel: ObservableObject {
         // At rest it only costs battery.
         case .paused: if engine.isRunning, ticks % 10 == 0 { engine.pause() }
         case .idle:
-            if review?.isPlaying == true { if !engine.isRunning { run("it plays") }; return }
+            if hearsMix { if !engine.isRunning { run("it plays") }; return }
             if engine.isRunning { engine.pause() }
             if review == nil { lab.mixer.clear() } // the last songs: up to 200 MB
         }
@@ -525,13 +535,38 @@ final class LabModel: ObservableObject {
 
     /// For the book. `heard`: the mix as it just played, and as the Lab will play it when it is proven.
     func judge(_ m: LabSavedSet.Mix, _ heard: LabPlan, _ status: LabKnown.Status, why: String = "") async throws {
-        let take = LabKnown.Take(heard), key = m.from.id + ">" + m.to.id
-        var body: [String: Any] = ["status": status.rawValue, "preferred": ["kind": take.kind, "bars": take.bars, "entryA": take.entryA ?? 0, "cueB": take.cueB ?? 0]]
+        var body: [String: Any] = ["status": status.rawValue, "preferred": LabKnown.Take(heard).json]
         if !why.isEmpty { body["note"] = LabKnown.note(lab.book[m.from.id, m.to.id]?.note, add: why) }
         try await write(m, body)
-        lab.takes[key] = status == .proven ? heard : nil
-        Self.settings.set(try? JSONEncoder().encode(lab.takes), forKey: "aidj.lab.takes")
+        keep(status == .proven ? heard : nil, m)
         log("lab: \(m.from.title) into \(m.to.title), \(heard.summary): \(status.rawValue)")
+    }
+
+    /// To the bar on this iPhone too: an older server only keeps where it begins.
+    private func keep(_ plan: LabPlan?, _ m: LabSavedSet.Mix) {
+        lab.takes[m.from.id + ">" + m.to.id] = plan
+        Self.settings.set(try? JSONEncoder().encode(lab.takes), forKey: "aidj.lab.takes")
+    }
+
+    /// The way the Lab mixes these two from now on; nil: as the rules say.
+    func choose(_ plan: LabPlan?, _ m: LabSavedSet.Mix, status: LabKnown.Status? = nil) async throws {
+        var body: [String: Any] = ["preferred": plan.map { LabKnown.Take($0).json as Any } ?? NSNull()]
+        if let status { body["status"] = status.rawValue }
+        try await write(m, body)
+        keep(plan, m)
+    }
+    /// A way that hasn't been heard here: where it begins is all there is of it.
+    func choose(_ take: LabKnown.Take, _ m: LabSavedSet.Mix) async throws {
+        try await write(m, ["preferred": take.json])
+        keep(nil, m)
+    }
+    func say(_ status: LabKnown.Status, _ m: LabSavedSet.Mix) async throws { try await write(m, ["status": status.rawValue]) }
+
+    /// The pair's own way with everything, also when the server only has where it begins.
+    func own(_ k: LabKnown) -> LabKnown.Take? {
+        guard let take = k.preferred else { return nil }
+        if take.exact == nil, let plan = lab.takes[k.fromSongId + ">" + k.toSongId], take.kind == plan.kind.rawValue, take.bars == plan.N, take.entryA == plan.entryA, take.cueB == plan.cueB { return LabKnown.Take(plan) }
+        return take
     }
 
     func role(_ role: LabKnown.Role?, _ m: LabSavedSet.Mix) async throws { try await write(m, ["role": role?.rawValue ?? NSNull()]) }
@@ -579,6 +614,7 @@ struct LabView: View {
     @ObservedObject var model: LabModel
     @State private var asksToEnd = false
     @State private var picks = false
+    @State private var changes = false
     private var lab: LabSet { model.lab }
     private var isOn: Bool { lab.status != .idle }
 
@@ -605,6 +641,7 @@ struct LabView: View {
         .navigationViewStyle(.stack)
         .task { await model.open() }
         .sheet(isPresented: $picks) { PickNextView(model: model, isOpen: $picks) }
+        .background(EmptyView().sheet(isPresented: $changes) { ChangeNextView(model: model, isOpen: $changes) })
         // Not a second sheet on the same view: iOS 15 shows only one of them.
         .background(EmptyView().sheet(item: $model.ended) { AfterSetView(model: model, set: $0) })
     }
@@ -621,6 +658,9 @@ struct LabView: View {
             }
         }
         if let message = lab.message { Section { Text(message).foregroundColor(.secondary) } }
+        if !lab.book.all.isEmpty {
+            Section { NavigationLink { KnownView(model: model) } label: { HStack { Text("Known transitions"); Spacer(); Text("\(lab.book.all.filter { $0.status == .proven }.count) proven").foregroundColor(.secondary) } } }
+        }
         Section("Begin with") {
             ForEach(lab.pool, id: \.song.id) { s in
                 Button { model.start(s.song) } label: { row(s.song, "\(Self.bpm(s.analysis.bpm)) BPM") }.foregroundColor(.primary)
@@ -671,7 +711,10 @@ struct LabView: View {
             if let next = lab.next {
                 row(next.song, next.analysis.map { "\(Self.bpm($0.bpm)) BPM" } ?? "")
                 Text(stage(next)).font(.subheadline.monospacedDigit()).foregroundColor(next.stage == .failed ? .red : .secondary)
-                if let picture = next.picture { MixPicture(picture: picture) { lab.placeInMix } }
+                if let picture = next.picture {
+                    Button { if lab.edit != nil { changes = true } } label: { MixPicture(picture: picture) { lab.placeInMix } }
+                        .buttonStyle(.plain).accessibilityLabel("The next mix").accessibilityHint("Change it")
+                }
                 ForEach(next.notes, id: \.self) { Text($0).font(.footnote).foregroundColor(.secondary) }
                 if !isFixed { Button("Another song") { lab.another() } }
             } else {
@@ -706,7 +749,7 @@ struct LabView: View {
     private var isFixed: Bool { lab.next?.stage == .committed || lab.next?.stage == .mixing }
 
     private func stage(_ n: LabSet.Next) -> String {
-        let how = (n.plan.map(\.summary) ?? "") + (n.how == .proven ? " · proven" : "")
+        let how = (n.plan.map(\.summary) ?? "") + (n.how == .proven ? " · proven" : n.how == .yours ? " · yours" : "")
         switch n.stage {
         case .loading: return "Loading…"
         case .locked, .committed: return "In \(Self.time(lab.untilNext ?? 0)) · \(how)"

@@ -12,10 +12,41 @@ public struct LabKnown: Decodable, Identifiable, Sendable {
     }
 
     /// One way to mix the two: how, how long, from which bar of the first song, and with which one the second begins.
-    public struct Take: Codable, Equatable, Sendable {
+    public struct Take: Decodable, Equatable, Sendable {
         public let kind: String, bars: Int, entryA: Int?, cueB: Int?
+        /// The whole mix, when it was kept: with its cut and its filter.
+        var exact: LabPlan?
+        /// How often you played it this way.
+        public var count: Int?
         public init(kind: String, bars: Int, entryA: Int?, cueB: Int?) { (self.kind, self.bars, self.entryA, self.cueB) = (kind, bars, entryA, cueB) }
-        public init(_ p: LabPlan) { self.init(kind: p.kind.rawValue, bars: p.N, entryA: p.entryA, cueB: p.cueB) }
+        public init(_ p: LabPlan) {
+            self.init(kind: p.kind.rawValue, bars: p.N, entryA: p.entryA, cueB: p.cueB)
+            exact = p
+        }
+        private enum Keys: CodingKey { case kind, bars, entryA, cueB, exact, count }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            self.init(kind: try c.decode(String.self, forKey: .kind), bars: try c.decode(Int.self, forKey: .bars),
+                      entryA: try c.decodeIfPresent(Int.self, forKey: .entryA), cueB: try c.decodeIfPresent(Int.self, forKey: .cueB))
+            exact = (try? c.decodeIfPresent(LabSavedSet.Cues.self, forKey: .exact) ?? nil).flatMap { LabPlan($0, .dropchain) }
+            count = try? c.decodeIfPresent(Int.self, forKey: .count) ?? nil
+        }
+
+        public var summary: String { "\(kind), \(bars) bars" }
+        /// For the server: the four it knows, and the whole mix.
+        public var json: [String: Any] {
+            var o: [String: Any] = ["kind": kind, "bars": bars, "entryA": entryA ?? NSNull(), "cueB": cueB ?? NSNull()]
+            if let p = exact {
+                o["exact"] = ["kind": p.kind.rawValue, "entryA": p.entryA, "cueB": p.cueB, "N": p.N, "S": p.S, "kill": p.kill, "bass": p.bass.rawValue, "endA": p.endA, "deB": p.deB, "hold": 0, "depth": p.depth?.rawValue ?? NSNull()] as [String: Any]
+            }
+            return o
+        }
+        /// The same way to mix the two.
+        public func isSame(as o: Take) -> Bool {
+            guard kind == o.kind, bars == o.bars, entryA == o.entryA, cueB == o.cueB else { return false }
+            guard let p = exact, let q = o.exact else { return true }
+            return p.S == q.S && p.kill == q.kill && p.bass == q.bass && (p.depth ?? .sub) == (q.depth ?? .sub)
+        }
 
         func isOf(_ p: LabPlan) -> Bool { kind == p.kind.rawValue && bars == p.N && (entryA ?? p.entryA) == p.entryA && (cueB ?? p.cueB) == p.cueB }
 
@@ -40,16 +71,25 @@ public struct LabKnown: Decodable, Identifiable, Sendable {
     }
 
     public let id, fromSongId, toSongId: String
+    public let from: LabThumb.Song, to: LabThumb.Song
+    /// The ways you have mixed it in a set, the most played first.
+    public let techniques: [Take]
+    let setBpm: Double?
     /// How often you have played it.
     public let plays: Int
     /// The way you chose to mix it.
-    let preferred: Take?
+    public let preferred: Take?
     public let role: Role?, status: Status, note: String?
 
-    private enum Keys: CodingKey { case id, fromSongId, toSongId, plays, preferred, role, status, note }
+    private enum Keys: CodingKey { case id, fromSongId, toSongId, fromTitle, fromArtist, toTitle, toArtist, techniques, setBpm, plays, preferred, role, status, note }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         (id, fromSongId, toSongId) = (try c.decode(String.self, forKey: .id), try c.decode(String.self, forKey: .fromSongId), try c.decode(String.self, forKey: .toSongId))
+        func text(_ key: Keys) -> String { (try? c.decode(String.self, forKey: key)) ?? "" }
+        from = .init(id: fromSongId, title: text(.fromTitle), artist: text(.fromArtist))
+        to = .init(id: toSongId, title: text(.toTitle), artist: text(.toArtist))
+        techniques = (try? c.decode([Take].self, forKey: .techniques)) ?? []
+        setBpm = try? c.decodeIfPresent(Double.self, forKey: .setBpm) ?? nil
         plays = (try? c.decode(Int.self, forKey: .plays)) ?? 0
         preferred = try? c.decodeIfPresent(Take.self, forKey: .preferred) ?? nil
         role = try? c.decodeIfPresent(Role.self, forKey: .role) ?? nil
@@ -59,6 +99,13 @@ public struct LabKnown: Decodable, Identifiable, Sendable {
 
     /// The way to mix it. With "needs work" the rules decide again.
     var take: Take? { status == .needsWork ? nil : preferred }
+
+    /// To hear it, mixed this way; nil: as the rules would.
+    public func mix(_ take: Take?) -> LabSavedSet.Mix {
+        func song(_ s: LabThumb.Song) -> LabSavedSet.Song { .init(id: s.id, title: s.title, artist: s.artist) }
+        let id = "\(self.id) \(take.map { "\($0.summary) \($0.entryA ?? -1) \($0.cueB ?? -1) \($0.exact?.kill ?? -1)" } ?? "rules")"
+        return .init(id: id, from: song(from), to: song(to), bpm: setBpm ?? 0, mode: .dropchain, chosen: take)
+    }
 
     /// What there is to write down once you have said what is off. The server keeps 500 characters.
     public static func note(_ old: String?, add new: String) -> String {

@@ -296,7 +296,9 @@ struct PastSetView: View {
 final class LabReview: ObservableObject {
     enum Stage: Equatable { case loading, ready, failed(String), over }
 
-    let mixes: [LabSavedSet.Mix]
+    @Published private(set) var mixes: [LabSavedSet.Mix]
+    /// To choose from, not to go through.
+    private let isList: Bool
     @Published private(set) var at = 0
     @Published private(set) var stage = Stage.loading
     @Published private(set) var isSaving = false
@@ -308,7 +310,10 @@ final class LabReview: ObservableObject {
     private let model: LabModel
     private var job: Task<Void, Never>?, tracks: [String: Task<LabSet.Track, Error>] = [:], wasHeld = false, isOpen = false
 
-    init(model: LabModel, mixes: [LabSavedSet.Mix]) { (self.model, self.mixes) = (model, mixes) }
+    init(model: LabModel, mixes: [LabSavedSet.Mix], isList: Bool = false) { (self.model, self.mixes, self.isList) = (model, mixes, isList) }
+
+    func go(to i: Int) { at = i; show() }
+    func put(_ new: [LabSavedSet.Mix]) { mixes = new; go(to: 0) }
 
     var mix: LabSavedSet.Mix? { at < mixes.count ? mixes[at] : nil }
     var known: LabKnown? { mix.flatMap { model.lab.book[$0.from.id, $0.to.id] } }
@@ -318,7 +323,7 @@ final class LabReview: ObservableObject {
         isOpen = true
         model.review = self
         // The set may be only minutes old: then its pairs aren't in the book yet.
-        Task { await model.loadBook(fresh: true); objectWillChange.send() }
+        if !isList { Task { await model.loadBook(fresh: true); objectWillChange.send() } }
         show()
     }
 
@@ -428,6 +433,11 @@ final class LabReview: ObservableObject {
         }
     }
 
+    /// It was edited, and that is saved: your word on it too, if you wanted that.
+    func saved(_ plan: LabPlan, _ isProven: Bool) {
+        if isProven { proven += 1; next() } else { show() }
+    }
+
     func role(_ role: LabKnown.Role) {
         guard let m = mix, !isSaving else { return }
         isSaving = true
@@ -443,6 +453,7 @@ struct ReviewView: View {
     @ObservedObject var model: LabModel
     @StateObject private var review: LabReview
     @State private var asksWhy = false
+    @State private var edits = false
     @Environment(\.dismiss) private var dismiss
 
     init(model: LabModel, mixes: [LabSavedSet.Mix]) {
@@ -461,6 +472,9 @@ struct ReviewView: View {
         .onAppear { review.open() }
         .onDisappear { if !asksWhy { review.close() } }
         .sheet(isPresented: $asksWhy) { WhyView { why, leaves in review.say(.needsWork, why: why, leaves: leaves) } }
+        .background(EmptyView().sheet(isPresented: $edits) {
+            if let m = review.mix, let s = review.snippet { EditView(model: model, mix: m, was: s) { plan, isProven in review.saved(plan, isProven) } }
+        })
     }
 
     @ViewBuilder private func card(_ m: LabSavedSet.Mix) -> some View {
@@ -473,39 +487,7 @@ struct ReviewView: View {
                     Text(status == .proven ? "You called it proven" : "You said it needs work").font(.footnote).foregroundColor(.secondary)
                 }
             }
-            switch review.stage {
-            case .loading: HStack { ProgressView(); Text("Loading both songs…").padding(.leading, 6) }
-            case let .failed(why):
-                Text(why).foregroundColor(.red)
-                Button("Try again") { review.again() }
-            case .ready:
-                if let s = review.snippet {
-                    GeometryReader { g in
-                        MixPicture(picture: s.picture) { s.place / max(1, s.seconds) }
-                            .contentShape(Rectangle())
-                            .onTapGesture { }
-                            .gesture(DragGesture(minimumDistance: 0).onEnded { review.jump(to: max(0, min(1, $0.location.x / max(1, g.size.width)))) })
-                    }
-                    .frame(height: 84)
-                    HStack {
-                        Text("8 bars before")
-                        Spacer()
-                        Text("the mix")
-                        Spacer()
-                        Text("8 bars after")
-                    }
-                    .font(.caption).foregroundColor(.secondary)
-                    HStack(spacing: 40) {
-                        Spacer()
-                        Button { review.play(from: 0) } label: { Image(systemName: "backward.end.fill") }.accessibilityLabel("From the start")
-                        Button { review.toggle() } label: { Image(systemName: review.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 46)) }.accessibilityLabel(review.isPlaying ? "Pause" : "Play")
-                        Button { review.repeats.toggle() } label: { Image(systemName: review.repeats ? "repeat.circle.fill" : "repeat.circle").font(.title2) }.accessibilityLabel(review.repeats ? "Repeats" : "Doesn't repeat")
-                        Spacer()
-                    }
-                    .buttonStyle(.borderless)
-                }
-            case .over: EmptyView()
-            }
+            MixPlayer(review: review)
         } footer: {
             if review.snippet?.isExact == false { Text("This set only kept the kind and the length of its mixes. The rest is worked out anew, so it may not be on the same bars.") }
         }
@@ -528,6 +510,9 @@ struct ReviewView: View {
             .padding(.vertical, 4)
             .disabled(review.isSaving)
         } header: { Text("What it does to the night") } footer: { Text("Only if you like, as on the web.") }
+        Section {
+            Button("Edit it") { review.pause(); edits = true }.disabled(review.snippet?.edit == nil)
+        } footer: { if review.stage == .ready, review.snippet?.edit == nil { Text("A tempo jump can't be edited: the two beats never meet.") } }
     }
 
     @ViewBuilder private func role(_ r: LabKnown.Role) -> some View {
@@ -580,5 +565,47 @@ private struct WhyView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+}
+
+/// The mix that is on, to look at and to listen to.
+@available(iOS 15.0, *)
+struct MixPlayer: View {
+    @ObservedObject var review: LabReview
+
+    var body: some View {
+        switch review.stage {
+        case .loading: HStack { ProgressView(); Text("Loading both songs…").padding(.leading, 6) }
+        case let .failed(why):
+            Text(why).foregroundColor(.red)
+            Button("Try again") { review.again() }
+        case .ready:
+            if let s = review.snippet {
+                GeometryReader { g in
+                    MixPicture(picture: s.picture) { s.place / max(1, s.seconds) }
+                        .contentShape(Rectangle())
+                        .onTapGesture { }
+                        .gesture(DragGesture(minimumDistance: 0).onEnded { review.jump(to: max(0, min(1, $0.location.x / max(1, g.size.width)))) })
+                }
+                .frame(height: 84)
+                HStack {
+                    Text("8 bars before")
+                    Spacer()
+                    Text("the mix")
+                    Spacer()
+                    Text("8 bars after")
+                }
+                .font(.caption).foregroundColor(.secondary)
+                HStack(spacing: 40) {
+                    Spacer()
+                    Button { review.play(from: 0) } label: { Image(systemName: "backward.end.fill") }.accessibilityLabel("From the start")
+                    Button { review.toggle() } label: { Image(systemName: review.isPlaying ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 46)) }.accessibilityLabel(review.isPlaying ? "Pause" : "Play")
+                    Button { review.repeats.toggle() } label: { Image(systemName: review.repeats ? "repeat.circle.fill" : "repeat.circle").font(.title2) }.accessibilityLabel(review.repeats ? "Repeats" : "Doesn't repeat")
+                    Spacer()
+                }
+                .buttonStyle(.borderless)
+            }
+        case .over: EmptyView()
+        }
     }
 }

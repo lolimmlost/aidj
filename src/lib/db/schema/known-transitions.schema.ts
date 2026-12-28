@@ -13,7 +13,24 @@ export interface KnownTechnique {
 }
 
 /** One technique the DJ picked as the best way to mix a pair (Set prep preselects it). */
-export type KnownTechniquePick = Pick<KnownTechnique, "kind" | "bars" | "entryA" | "cueB">;
+export type KnownTechniquePick = Pick<KnownTechnique, "kind" | "bars" | "entryA" | "cueB"> & {
+  /** the whole mix, when it was edited or approved in the iPhone app: cut, filter and all (kept in the jsonb) */
+  exact?: ExactMix;
+};
+
+export interface ExactMix {
+  kind: string;
+  entryA: number;
+  cueB: number;
+  N: number;
+  S: number;
+  kill: number;
+  bass: "swap" | "sweep";
+  depth: "sub" | "full" | "rise" | null;
+  endA: number;
+  deB: number;
+  hold: number;
+}
 
 /** The DJ's role for a pair: what it does to the night. */
 export const TRANSITION_ROLES = ["stable", "build", "plateau", "breather", "cooldown"] as const;

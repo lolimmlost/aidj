@@ -190,7 +190,7 @@ final class LabReplayTests: XCTestCase {
         XCTAssertEqual(s.mixes[1].plan?.jump?.toBpm, 150.04)
         XCTAssertEqual(s.mixes[1].summary, "tempo jump 124.5 → 150")
         XCTAssertEqual(s.mixes[2].plan?.depth, .rise)
-        XCTAssertEqual(LabKnown.Take(try XCTUnwrap(s.mixes[2].plan)), LabKnown.Take(kind: "chain", bars: 8, entryA: 56, cueB: 24))
+        XCTAssertTrue(LabKnown.Take(try XCTUnwrap(s.mixes[2].plan)).isSame(as: LabKnown.Take(kind: "chain", bars: 8, entryA: 56, cueB: 24)))
         XCTAssertEqual(s.bpm(into: 1), 124.5)
         // One that can't be read doesn't hide the others.
         let list = try JSONDecoder().decode(LabList<LabSavedSet>.self, from: Data("{\"data\":[{\"id\":7},\(text)]}".utf8))

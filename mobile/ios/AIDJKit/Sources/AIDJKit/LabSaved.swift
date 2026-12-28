@@ -30,6 +30,10 @@ public struct LabSavedSet: Decodable, Identifiable, Sendable {
             thumb = (maybe(.thumb) as String?).map { $0 == "up" }
         }
 
+        init(id: String, title: String, artist: String) {
+            (self.id, self.title, self.artist, at, kind, bars, recipe, cues, thumb) = (id, title, artist, 0, nil, nil, nil, nil, nil)
+        }
+
         /// For a thumb on it.
         public var name: LabThumb.Song { .init(id: id, title: title, artist: artist) }
         /// What to ask for when there are no exact cues: as the web Lab does it (replayRecipe).
@@ -91,9 +95,16 @@ public struct LabSavedSet: Decodable, Identifiable, Sendable {
         /// The set's tempo then.
         public let bpm: Double
         let mode: LabRecipe.Mode
-        public var summary: String { plan?.summary ?? "\(to.kind?.rawValue ?? "mix"), \(to.bars ?? 0) bars" }
+        /// One of the book's, not of a set: the way you chose, or one you have played.
+        var chosen: LabKnown.Take?
+        public var summary: String { plan?.summary ?? chosen.map { "\($0.kind), \($0.bars) bars" } ?? "\(to.kind?.rawValue ?? "mix"), \(to.bars ?? 0) bars" }
         /// Exactly how it was. Nil when only the kind and the length were kept.
-        var plan: LabPlan? { LabPlan(to, mode) }
+        var plan: LabPlan? { chosen?.exact ?? LabPlan(to, mode) }
+        func wishes(into B: LabAnalysis) -> LabRecipe? { chosen?.recipe(into: B) ?? to.wishes }
+
+        init(id: String, from: Song, to: Song, bpm: Double, mode: LabRecipe.Mode, chosen: LabKnown.Take? = nil) {
+            (self.id, self.from, self.to, self.bpm, self.mode, self.chosen) = (id, from, to, bpm, mode, chosen)
+        }
     }
 
     /// All of them, in the order they were played.
@@ -108,8 +119,14 @@ public struct LabSavedSet: Decodable, Identifiable, Sendable {
 extension LabPlan {
     /// The same mix once more, to the bar.
     init?(_ s: LabSavedSet.Song, _ mode: LabRecipe.Mode) {
-        guard let c = s.cues, let kind = c.kind ?? s.kind, let N = c.N, N > 0, let S = c.S, let entryA = c.entryA, let cueB = c.cueB, let bass = c.bass, (c.jump != nil) == (kind == .jump) else { return nil }
-        self.init(mode: mode, kind: kind, N: N, S: S, entryA: entryA, cueB: cueB, bass: bass, kill: c.kill ?? 0, depth: c.depth ?? s.recipe?.depth, hold: c.hold ?? 0,
+        guard var c = s.cues else { return nil }
+        (c.kind, c.depth) = (c.kind ?? s.kind, c.depth ?? s.recipe?.depth)
+        self.init(c, mode)
+    }
+
+    init?(_ c: LabSavedSet.Cues, _ mode: LabRecipe.Mode) {
+        guard let kind = c.kind, let N = c.N, N > 0, let S = c.S, let entryA = c.entryA, let cueB = c.cueB, let bass = c.bass, (c.jump != nil) == (kind == .jump) else { return nil }
+        self.init(mode: mode, kind: kind, N: N, S: S, entryA: entryA, cueB: cueB, bass: bass, kill: c.kill ?? 0, depth: c.depth, hold: c.hold ?? 0,
                   endA: c.endA ?? entryA + N + 1, deB: c.deB ?? cueB + S, lift: nil, breakdown: nil, how: "as in the set", jump: c.jump)
     }
 

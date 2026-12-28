@@ -8,6 +8,8 @@ public struct LabPicture: Equatable, Sendable {
     let seconds, entry: Double
     /// 0...1 from left to right: the second song begins, the bass goes, it changes over, and the first song is gone.
     public let begins, cut, swap, ends: Double
+    /// How wide a bar of the old song is, 0...1.
+    public let bar: Double
 
     static let columns = 96, around = 8
 
@@ -28,6 +30,7 @@ public struct LabPicture: Equatable, Sendable {
         self.b = levels(B.sound, { u + ($0 - entry) * rateB }) { $0 < 0 ? 0 : open(plan.coming($0 / barB)) }
         let swap = entry + Double(plan.S) * barB
         (self.seconds, self.entry, begins, self.swap) = (seconds, entry, entry / seconds, min(1, swap / seconds))
+        self.bar = bar / seconds
         cut = plan.jump == nil && plan.bass == .swap ? (swap - plan.kill * bar) / seconds : self.swap
         ends = min(1, (entry + Double(plan.N) * bar) / seconds)
     }
@@ -63,7 +66,7 @@ public final class LabSnippet {
     public private(set) var isPlaying = false
 
     private let mixer: LabMixer
-    private nonisolated let A, B: LabSet.Track, lock: LabLock?, rateA: Double
+    private nonisolated let A, B: LabSet.Track, lock: LabLock?, rateA: Double, options: LabPlan.Options
     /// When this round began, on the mixer's clock, and what plays of it; the next one, once it is near.
     private var zero = 0.0, parts: [LabScore.Part] = [], next: (zero: Double, parts: [LabScore.Part])?
     /// Where to go on.
@@ -77,18 +80,36 @@ public final class LabSnippet {
     }
 
     nonisolated init?(_ m: LabSavedSet.Mix, _ from: LabSet.Track, _ to: LabSet.Track, _ mixer: LabMixer, hard: Bool) {
-        let a = from.analysis.fitted(to: m.bpm), fitted = to.analysis.fitted(to: m.bpm), far = abs(m.bpm / fitted.bpm - 1) > LabPick.maxStretch
+        let bpm = m.bpm > 0 ? m.bpm : LabMath.round(from.analysis.bpm * 10) / 10
+        let a = from.analysis.fitted(to: bpm), fitted = to.analysis.fitted(to: bpm), far = abs(bpm / fitted.bpm - 1) > LabPick.maxStretch
         let A = LabSet.Track(from.song, from.sound, a), B = LabSet.Track(to.song, to.sound, far ? to.analysis : fitted)
         var was = m.plan.flatMap { ($0.jump != nil) == far && $0.fits(a, B.analysis) ? $0 : nil }
         was?.hold = 0
         // As if the first song had come in on its drop.
-        let o = LabPlan.Options(mode: m.mode, fromBar: 0, floorBar: a.de, setBpm: m.bpm, recipe: m.to.wishes, hard: hard)
+        let o = LabPlan.Options(mode: m.mode, fromBar: 0, floorBar: a.de, setBpm: bpm, recipe: m.wishes(into: B.analysis), hard: hard)
         guard let plan = was ?? (far ? LabPlan.jump(a, B.analysis, o) : LabPlan.make(a, B.analysis, o)) else { return nil }
-        rateA = m.bpm / a.bpm
+        rateA = bpm / a.bpm
         lock = far ? nil : LabSet.check(A, B, plan, rateA)
         self.plan = plan.held(by: lock).plan
         picture = LabPicture(A, B, self.plan, rateA: rateA)
-        (self.A, self.B, self.mixer, isExact) = (A, B, mixer, was != nil)
+        (self.A, self.B, self.mixer, isExact, options) = (A, B, mixer, was != nil, o)
+    }
+
+    /// The same two songs, mixed another way.
+    private nonisolated init(_ s: LabSnippet, _ plan: LabPlan) {
+        (A, B, mixer, rateA, options, isExact) = (s.A, s.B, s.mixer, s.rateA, s.options, true)
+        lock = LabSet.check(A, B, plan, rateA)
+        self.plan = plan.held(by: lock).plan
+        picture = LabPicture(A, B, self.plan, rateA: rateA)
+    }
+    public func with(_ plan: LabPlan) async -> LabSnippet { await Task.detached(priority: .userInitiated) { LabSnippet(self, plan) }.value }
+
+    /// To change it by hand. Nil for a tempo jump.
+    public var edit: LabEdit? {
+        var o = options
+        // The places the rules offer are those around this mix, not at the song's first drop.
+        (o.fromBar, o.recipe) = (max(0, plan.entryA - 32), nil)
+        return LabEdit(A.analysis, B.analysis, plan, o)
     }
 
     private var clock: Double { Double(mixer.time) }
@@ -97,11 +118,14 @@ public final class LabSnippet {
     public var place: Double { isPlaying ? max(0, min(seconds, (clock - zero) / mixer.sampleRate)) : rest }
 
     /// Goes on, or from there.
-    public func play(from place: Double? = nil) {
+    /// `instead`: of this one, which goes at that moment.
+    public func play(from place: Double? = nil, instead other: LabSnippet? = nil) {
         var x = place ?? rest
         if x >= seconds - 0.1 || x < 0 { x = 0 }
         let at = clock + 0.12 * mixer.sampleRate // locked, the phone asks for a tenth of a second at a time
-        let old = isPlaying ? parts.map { LabScore.Part($0.deck, going: $0.going, ends: min($0.ends, at), softly: true) } : []
+        let before = isPlaying ? parts : other?.isPlaying == true ? other!.parts : []
+        other?.letGo()
+        let old = before.map { LabScore.Part($0.deck, going: $0.going, ends: min($0.ends, at), softly: true) }
         zero = at - x * mixer.sampleRate
         parts = round(zero, from: x)
         next = nil
@@ -118,6 +142,8 @@ public final class LabSnippet {
         rest = place
         stop()
     }
+
+    private func letGo() { if isPlaying { rest = place }; (isPlaying, parts, next) = (false, [], nil) }
 
     private func stop() {
         isPlaying = false

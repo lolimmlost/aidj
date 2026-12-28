@@ -98,6 +98,8 @@ public final class LabSet {
     public private(set) var replay: Replay? { didSet { onChange() } }
     /// This set began as a replay: whether it goes on by itself after that.
     public private(set) var isReplay = false
+    /// What you want for every mix of this set, where the pair has no way of its own.
+    public private(set) var wishes: LabRecipe?
     public var goesOn = true { didSet { onChange(); lockNext() } }
     public var mode = LabRecipe.Mode.dropchain
     /// Short builds, and a short break before each drop.
@@ -199,6 +201,7 @@ public final class LabSet {
     public func start(with song: AIDJSong, setBpm wanted: Double? = nil, fromBar: Int? = nil) {
         stop()
         if isReplay { mode = .dropchain }
+        wishes = nil
         (replay, isReplay, replayOf) = (nil, false, nil)
         history = []
         queue = []
@@ -325,18 +328,18 @@ public final class LabSet {
     }
 
     /// Works out the transition from where the song is now, and has it ready.
-    private func schedule(_ own: Track, _ byItself: Bool) async {
+    private func schedule(_ own: Track, _ byItself: Bool, by hand: LabPlan? = nil, rules: Bool = false) async {
         guard let p = playing, let floor = now?.floorBar else { return }
         let A = p.track.analysis, fitted = own.analysis.fitted(to: setBpm), far = abs(setBpm / fitted.bpm - 1) > LabPick.maxStretch
         let track = Track(own.song, own.sound, far ? own.analysis : fitted), B = track.analysis
         let from = Int(A.bar(at: p.deck.place(at: clock + Self.lead * rate)).rounded(.up))
-        let known = asBefore(own.song, B)
+        let known = hand != nil ? (plan: hand, recipe: wishes, how: How.yours) : rules ? (plan: nil, recipe: wishes, how: .byRules) : asBefore(own.song, B)
         let o = LabPlan.Options(mode: mode, fromBar: from, floorBar: floor, setBpm: setBpm, recipe: known.recipe, hard: hard)
         var notes: [String] = [], planned: LabPlan?
         if var p = known.plan {
             p.hold = 0
             let same = p.jump.map { far && abs($0.fromBpm - setBpm) < 0.1 } ?? !far
-            if same, p.entryA >= from, known.how == .asThen || p.entryA >= floor, p.fits(A, B) { planned = p } else { notes.append("Not at the same place as before: that one is over already, or the songs have changed") }
+            if same, p.entryA >= from, known.how == .asThen || hand != nil || p.entryA >= floor, p.fits(A, B) { planned = p } else { notes.append("Not at the same place as before: that one is over already, or the songs have changed") }
         }
         guard let plan = planned ?? (far ? LabPlan.jump(A, B, o) : LabPlan.make(A, B, o)) else { return failed(own.song, "There is no place left in this song to mix from", byItself) }
         let mine = turn, rateA = p.rate
@@ -347,7 +350,7 @@ public final class LabSet {
         }.value
         guard turn == mine else { return }
         // Somebody jumped in the song meanwhile, or wants it another way.
-        guard playing?.deck === p.deck, hard == o.hard else { return await schedule(own, byItself) }
+        guard playing?.deck === p.deck, hard == o.hard else { return await schedule(own, byItself, by: hand, rules: rules) }
         notes += [plan.unmet, heard.note].compactMap { $0 }
         loaded = track
         next = Next(song: own.song, stage: .locked, analysis: B, plan: heard.plan, lock: heard.lock, notes: notes, picture: heard.picture, how: known.how)
@@ -367,8 +370,8 @@ public final class LabSet {
             let same = replay.entries.contains { $0.place == e.place - 1 && $0.song.id == now.song.id }
             return (same ? LabPlan(e.then, replay.set.mode) : nil, e.then.wishes?.over(yours) ?? yours, .asThen)
         }
-        guard let take else { return (nil, nil, .byRules) }
-        return (takes[now.song.id + ">" + song.id].flatMap { take.isOf($0) ? $0 : nil }, yours, known?.status == .proven ? .proven : .yours)
+        guard let take else { return (nil, wishes, .byRules) }
+        return (take.exact ?? takes[now.song.id + ">" + song.id].flatMap { take.isOf($0) ? $0 : nil }, yours, known?.status == .proven ? .proven : .yours)
     }
 
     /// Where on the clock it all happens.
@@ -436,6 +439,21 @@ public final class LabSet {
         let had = coming != nil
         (coming, loaded) = (nil, nil)
         if had { next?.placed = nil; send() }
+    }
+
+    /// The next mix, to change it by hand while the set plays. Nil once it begins, and for a tempo jump.
+    public var edit: LabEdit? {
+        guard next?.stage == .locked, let p = playing, let plan = next?.plan, let b = next?.analysis, let floor = now?.floorBar else { return nil }
+        let a = p.track.analysis, from = Int(a.bar(at: p.deck.place(at: clock + Self.lead * rate)).rounded(.up))
+        return LabEdit(a, b, plan, .init(mode: mode, fromBar: from, floorBar: floor, setBpm: setBpm, hard: hard))
+    }
+
+    /// This way, then. Nil: as the rules say. `rest`: also for the mixes after it.
+    public func change(_ plan: LabPlan?, rest: LabRecipe? = nil) {
+        guard next?.stage == .locked, let track = loaded else { return }
+        wishes = rest
+        turn += 1
+        Task { await schedule(track, false, by: plan, rules: plan == nil) }
     }
 
     /// The same song with other wishes.

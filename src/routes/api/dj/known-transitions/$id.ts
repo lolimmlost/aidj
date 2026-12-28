@@ -6,7 +6,17 @@ import { createFileRoute } from '@tanstack/react-router';
 import { and, eq } from 'drizzle-orm';
 import { auth } from '~/lib/auth/auth';
 import { db } from '~/lib/db';
-import { knownTransitions, TRANSITION_ROLES, TRANSITION_STATUSES, type KnownTechniquePick, type TransitionRole, type TransitionStatus } from '~/lib/db/schema';
+import { knownTransitions, TRANSITION_ROLES, TRANSITION_STATUSES, type ExactMix, type KnownTechniquePick, type TransitionRole, type TransitionStatus } from '~/lib/db/schema';
+
+/** The whole mix with a pick, only what belongs in it; undefined when it isn't one. */
+export function exactMix(v: unknown): ExactMix | undefined {
+  if (!v || typeof v !== 'object') return undefined;
+  const x = v as Record<string, unknown>;
+  const n = (k: string) => (typeof x[k] === 'number' && Number.isFinite(x[k]) && Math.abs(x[k] as number) < 10_000 ? (x[k] as number) : NaN);
+  const mix = { entryA: n('entryA'), cueB: n('cueB'), N: n('N'), S: n('S'), kill: n('kill'), endA: n('endA'), deB: n('deB'), hold: n('hold') };
+  if (typeof x.kind !== 'string' || (x.bass !== 'swap' && x.bass !== 'sweep') || Object.values(mix).some(Number.isNaN)) return undefined;
+  return { ...mix, kind: x.kind.slice(0, 20), bass: x.bass, depth: x.depth === 'sub' || x.depth === 'full' || x.depth === 'rise' ? x.depth : null };
+}
 
 export const Route = createFileRoute('/api/dj/known-transitions/$id')({
   server: {
@@ -39,7 +49,8 @@ export const Route = createFileRoute('/api/dj/known-transitions/$id')({
           if (p !== null && (typeof p !== 'object' || typeof p.kind !== 'string' || typeof p.bars !== 'number' || !intOrNull(p.entryA) || !intOrNull(p.cueB))) {
             return new Response('Bad preferred', { status: 400 });
           }
-          set.preferred = p === null ? null : { kind: String(p.kind).slice(0, 20), bars: p.bars as number, entryA: p.entryA as number | null, cueB: p.cueB as number | null };
+          const exact = p === null ? undefined : exactMix(p.exact);
+          set.preferred = p === null ? null : { kind: String(p.kind).slice(0, 20), bars: p.bars as number, entryA: p.entryA as number | null, cueB: p.cueB as number | null, ...(exact ? { exact } : {}) };
         }
         const [row] = await db
           .update(knownTransitions)
