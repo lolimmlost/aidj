@@ -39,10 +39,12 @@ interface MatchingStepProps {
   isMatching: boolean;
   importJobData?: ImportJobData;
   importResult: ImportResult | null;
+  /** What your review has brought so far. */
+  review?: { added: number; none: unknown[]; open: unknown[] } | null;
   onReviewClick?: () => void;
 }
 
-export function MatchingStep({ isMatching, importJobData, importResult, onReviewClick }: MatchingStepProps) {
+export function MatchingStep({ isMatching, importJobData, importResult, review, onReviewClick }: MatchingStepProps) {
   const processed = importJobData?.importJob?.processedSongs || 0;
   const total = importJobData?.importJob?.totalSongs || importResult?.matchReport?.summary?.total || 0;
   const progress = total > 0 ? (processed / total) * 100 : 0;
@@ -80,6 +82,9 @@ export function MatchingStep({ isMatching, importJobData, importResult, onReview
   }
 
   const { matchReport } = importResult;
+  const matched = matchReport.summary.matched + (review?.added ?? 0);
+  const pendingReview = review ? review.open.length : matchReport.summary.pendingReview;
+  const noMatch = matchReport.summary.noMatch + (review?.none.length ?? 0);
 
   return (
     <div className="space-y-4 md:space-y-6">
@@ -99,23 +104,23 @@ export function MatchingStep({ isMatching, importJobData, importResult, onReview
         <div className="text-center p-2 md:p-4 rounded-2xl bg-success/10">
           <CheckCircle2 className="h-4 w-4 md:h-6 md:w-6 text-success mx-auto mb-1 md:mb-2" />
           <p className="text-base md:text-2xl font-bold text-success">
-            {matchReport.summary.matched}
+            {matched}
           </p>
           <p className="text-[10px] md:text-xs text-muted-foreground">Matched</p>
         </div>
 
-        {matchReport.summary.pendingReview > 0 && (
+        {pendingReview > 0 && (
           <div className="text-center p-2 md:p-4 rounded-2xl bg-warning/10">
             <AlertCircle className="h-4 w-4 md:h-6 md:w-6 text-warning mx-auto mb-1 md:mb-2" />
             <p className="text-base md:text-2xl font-bold text-warning">
-              {matchReport.summary.pendingReview}
+              {pendingReview}
             </p>
             <p className="text-[10px] md:text-xs text-muted-foreground">Review</p>
             {onReviewClick && (
               <Button
                 size="sm"
                 variant="outline"
-                className="mt-1 md:mt-2 h-6 md:h-8 text-[10px] md:text-xs px-2 md:px-3"
+                className="mt-1 h-11 px-3 text-[13px] md:mt-2 md:h-8 md:text-xs"
                 onClick={onReviewClick}
               >
                 <Eye className="mr-1 h-3 w-3 md:h-4 md:w-4" />
@@ -128,7 +133,7 @@ export function MatchingStep({ isMatching, importJobData, importResult, onReview
         <div className="text-center p-2 md:p-4 rounded-2xl bg-muted border">
           <XCircle className="h-4 w-4 md:h-6 md:w-6 text-muted-foreground mx-auto mb-1 md:mb-2" />
           <p className="text-base md:text-2xl font-bold">
-            {matchReport.summary.noMatch}
+            {noMatch}
           </p>
           <p className="text-[10px] md:text-xs text-muted-foreground">Not Found</p>
         </div>
@@ -154,11 +159,11 @@ export function MatchingStep({ isMatching, importJobData, importResult, onReview
         <div className="flex justify-between text-xs md:text-sm">
           <span className="text-muted-foreground">Success Rate</span>
           <span className="font-medium">
-            {total > 0 ? Math.round((matchReport.summary.matched / total) * 100) : 0}%
+            {total > 0 ? Math.round((matched / total) * 100) : 0}%
           </span>
         </div>
         <Progress
-          value={total > 0 ? (matchReport.summary.matched / total) * 100 : 0}
+          value={total > 0 ? (matched / total) * 100 : 0}
           className="h-1.5 md:h-2"
         />
       </div>
