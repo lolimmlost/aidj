@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FixTags } from '../FixTags';
 
 const song = { id: 's1', title: 'Glow', artist: 'Wrong Band', album: 'Old', genre: 'Rock', duration: 274, search: { artist: 'Wrong Band', title: 'Glow' }, problems: [] };
-const right = { source: 'MusicBrainz', title: 'Glow', artist: 'Nova Kite', album: 'Glow', date: '2017-01-13', genre: 'house', duration: 273, sure: true, recordingId: 'rec', releaseId: 'rel', link: 'https://mb/1' };
+const right = { source: 'MusicBrainz', title: 'Glow', artist: 'Nova Kite', albumArtist: 'Nova Kite', album: 'Glow', date: '2017-01-13', genre: 'house', duration: 273, sure: true, recordingId: 'rec', releaseId: 'rel', link: 'https://mb/1' };
 let posted: unknown, silent: string[];
 beforeEach(() => {
   posted = undefined; silent = ['MusicBrainz'];
@@ -32,7 +32,7 @@ it('looks for another artist, picks the song and makes the file', async () => {
   fireEvent.change(screen.getByLabelText(/Your music folder/), { target: { value: '/Volumes/music' } });
   fireEvent.click(screen.getByText('Get the Picard file'));
   await screen.findByText(/The file is in your downloads/);
-  expect(posted).toEqual({ root: '/Volumes/music', picks: [{ songId: 's1', title: 'Glow', artist: 'Nova Kite', album: 'Glow', date: '2017-01-13', genre: 'house', recordingId: 'rec', releaseId: 'rel' }] });
+  expect(posted).toEqual({ root: '/Volumes/music', picks: [{ songId: 's1', title: 'Glow', artist: 'Nova Kite', albumArtist: 'Nova Kite', album: 'Glow', date: '2017-01-13', genre: 'house', recordingId: 'rec', releaseId: 'rel' }] });
   expect(localStorage.getItem('aidj-picard-music-folder')).toBe('/Volumes/music');
 });
 

@@ -23,7 +23,7 @@ export interface LibrarySong {
 
 export interface TagMatch {
   source: 'MusicBrainz' | 'Deezer' | 'iTunes';
-  title: string; artist: string; album: string; date: string; genre: string; duration: number;
+  title: string; artist: string; albumArtist: string; album: string; date: string; genre: string; duration: number;
   /** Title, artist and length all agree with the song. */
   sure: boolean;
   recordingId?: string; releaseId?: string; isrc?: string; link: string;
@@ -31,7 +31,7 @@ export interface TagMatch {
 
 export interface TagPick {
   songId: string;
-  title: string; artist: string; album?: string; date?: string; genre?: string; isrc?: string;
+  title: string; artist: string; albumArtist?: string; album?: string; date?: string; genre?: string; isrc?: string;
   recordingId?: string; releaseId?: string;
 }
 
@@ -65,7 +65,7 @@ const plain = (s: string) => s.toLowerCase().normalize('NFKD').replace(/\p{M}/gu
 interface Wanted { artist: string; title: string; duration: number }
 
 function isSure(w: Wanted, m: { title: string; artist: string; duration: number }): boolean {
-  return plain(m.title) === plain(w.title) && creditedArtists(w.artist).some((a) => creditsArtist(m.artist, a)) && !!m.duration && Math.abs(m.duration - w.duration) <= 4;
+  return !!plain(w.title) && plain(m.title) === plain(w.title) && creditedArtists(w.artist).some((a) => creditsArtist(m.artist, a)) && !!m.duration && Math.abs(m.duration - w.duration) <= 4;
 }
 
 async function getJson(url: string): Promise<unknown> {
@@ -90,7 +90,7 @@ async function musicBrainzJson(url: string): Promise<unknown> {
   }
 }
 
-interface MbRelease { id: string; title: string; status?: string; date?: string; 'release-group'?: { 'primary-type'?: string; 'secondary-types'?: string[] } }
+interface MbRelease { id: string; 'artist-credit'?: { name: string }[]; title: string; status?: string; date?: string; 'release-group'?: { 'primary-type'?: string; 'secondary-types'?: string[] } }
 interface MbRecording { id: string; title: string; length?: number; 'artist-credit'?: { name: string; joinphrase?: string }[]; releases?: MbRelease[]; tags?: { name: string; count: number }[] }
 
 /** The release a song belongs on: an official one, its own rather than a collection, the earliest. */
@@ -109,7 +109,7 @@ async function fromMusicBrainz(w: Wanted): Promise<TagMatch[]> {
     const release = bestRelease(r.releases);
     if (!release) return []; // Picard files a song under a release
     const m = {
-      title: r.title, artist: (r['artist-credit'] ?? []).map((c) => c.name + (c.joinphrase ?? '')).join(''), album: release.title, date: release.date ?? '',
+      title: r.title, artist: (r['artist-credit'] ?? []).map((c) => c.name + (c.joinphrase ?? '')).join(''), albumArtist: (release['artist-credit'] ?? r['artist-credit'])?.[0]?.name ?? '', album: release.title, date: release.date ?? '',
       genre: [...(r.tags ?? [])].sort((a, b) => b.count - a.count)[0]?.name ?? '', duration: Math.round((r.length ?? 0) / 1000),
     };
     return [{ ...m, source: 'MusicBrainz' as const, sure: isSure(w, m), recordingId: r.id, releaseId: release.id, link: `https://musicbrainz.org/recording/${r.id}` }];
@@ -118,7 +118,8 @@ async function fromMusicBrainz(w: Wanted): Promise<TagMatch[]> {
 
 async function fromDeezer(w: Wanted): Promise<TagMatch[]> {
   type Hit = { id: number; title: string; duration: number; artist: { name: string }; album: { id: number; title: string } };
-  const found = (await getJson(`https://api.deezer.com/search?limit=8&q=${encodeURIComponent(`${w.artist} ${w.title}`)}`)) as { data?: Hit[] };
+  const found = (await getJson(`https://api.deezer.com/search?limit=8&q=${encodeURIComponent(`${w.artist} ${w.title}`)}`)) as { data?: Hit[]; error?: unknown };
+  if (found.error) throw new Error('Deezer refused'); // too many questions: it says so with a 200
   const hits = (found.data ?? []).map((h) => ({ h, sure: isSure(w, { title: h.title, artist: h.artist.name, duration: h.duration }) })).sort((a, b) => Number(b.sure) - Number(a.sure)).slice(0, 3);
   return Promise.all(hits.map(async ({ h, sure }) => {
     const [track, album] = await Promise.all([
@@ -127,7 +128,7 @@ async function fromDeezer(w: Wanted): Promise<TagMatch[]> {
     ]);
     const artists = [...new Set((track.contributors ?? []).map((c) => c.name))];
     return {
-      source: 'Deezer' as const, title: h.title, artist: artists.join(', ') || h.artist.name, album: h.album.title, date: track.release_date ?? '',
+      source: 'Deezer' as const, title: h.title, artist: artists.join(', ') || h.artist.name, albumArtist: h.artist.name, album: h.album.title, date: track.release_date ?? '',
       genre: album.genres?.data?.[0]?.name ?? '', duration: h.duration, sure, isrc: track.isrc, link: `https://www.deezer.com/track/${h.id}`,
     };
   }));
@@ -136,9 +137,9 @@ async function fromDeezer(w: Wanted): Promise<TagMatch[]> {
 async function fromITunes(w: Wanted): Promise<TagMatch[]> {
   type Hit = { trackName: string; artistName: string; collectionName?: string; releaseDate?: string; primaryGenreName?: string; trackTimeMillis?: number; trackViewUrl?: string };
   const found = (await getJson(`https://itunes.apple.com/search?entity=song&limit=8&term=${encodeURIComponent(`${w.artist} ${w.title}`)}`)) as { results?: Hit[] };
-  return (found.results ?? []).map((h) => {
+  return (found.results ?? []).filter((h) => h.trackViewUrl).map((h) => {
     const m = { title: h.trackName, artist: h.artistName, duration: Math.round((h.trackTimeMillis ?? 0) / 1000) };
-    return { ...m, source: 'iTunes' as const, album: (h.collectionName ?? '').replace(/ - (Single|EP)$/, ''), date: (h.releaseDate ?? '').slice(0, 10), genre: h.primaryGenreName ?? '', sure: isSure(w, m), link: h.trackViewUrl ?? '' };
+    return { ...m, source: 'iTunes' as const, albumArtist: h.artistName, album: (h.collectionName ?? '').replace(/ - (Single|EP)$/, ''), date: (h.releaseDate ?? '').slice(0, 10), genre: h.primaryGenreName ?? '', sure: isSure(w, m), link: h.trackViewUrl! };
   }).sort((a, b) => Number(b.sure) - Number(a.sure)).slice(0, 3);
 }
 
@@ -160,8 +161,8 @@ export async function findMatches(w: Wanted): Promise<{ matches: TagMatch[]; sil
 
 // --- The file for Picard ---
 
-/** What belongs to the song it was taken for. Empty means "remove" to Picard. The genre stays unless there is a new one. */
-const OF_THE_OLD_SONG = ['date', 'originaldate', 'originalyear', 'isrc', 'tracknumber', 'totaltracks', 'discnumber', 'totaldiscs', 'albumsort', 'artistsort', 'albumartistsort', 'artists', 'label', 'catalognumber', 'barcode',
+/** What belongs to the song and release it was taken for. Empty means "remove" to Picard. The genre stays unless there is a new one. */
+const OF_THE_OLD_SONG = ['date', 'originaldate', 'originalyear', 'isrc', 'tracknumber', 'totaltracks', 'discnumber', 'totaldiscs', 'albumsort', 'artistsort', 'albumartistsort', 'artists', 'label', 'catalognumber', 'barcode', 'asin', 'media', 'compilation', 'releasestatus', 'releasetype', 'releasecountry',
   'musicbrainz_recordingid', 'musicbrainz_trackid', 'musicbrainz_albumid', 'musicbrainz_releasegroupid', 'musicbrainz_artistid', 'musicbrainz_albumartistid', 'musicbrainz_workid', 'acoustid_id', 'acoustid_fingerprint'];
 
 /** Where Picard's computer finds the file. `root` is the music folder as seen from there: "/Volumes/music", "M:\\". */
@@ -171,11 +172,12 @@ export function pathForPicard(root: string, path: string): string {
   return windows ? `${base}\\${path.replace(/\//g, '\\')}` : `${base}/${path}`;
 }
 
-export function picardSession(files: { path: string; pick: TagPick }[]): Buffer {
-  const items = files.map(({ path, pick }) => {
-    const tags: Record<string, string[]> = Object.fromEntries(OF_THE_OLD_SONG.map((k) => [k, []]));
+/** `same`: the file is this song on this album already, and only lacks things. Its track number and the like stay. */
+export function picardSession(files: { path: string; pick: TagPick; same?: boolean }[]): Buffer {
+  const items = files.map(({ path, pick, same }) => {
+    const tags: Record<string, string[]> = Object.fromEntries(same ? [] : OF_THE_OLD_SONG.map((k) => [k, []]));
     const set = {
-      title: pick.title, artist: pick.artist, albumartist: creditedArtists(pick.artist)[1] ?? pick.artist, album: pick.album || pick.title, date: pick.date, genre: pick.genre, isrc: pick.isrc,
+      title: pick.title, artist: pick.artist, albumartist: pick.albumArtist || pick.artist, album: pick.album || pick.title, date: pick.date, genre: pick.genre, isrc: pick.isrc,
       musicbrainz_recordingid: pick.recordingId, musicbrainz_albumid: pick.releaseId,
     };
     for (const [k, v] of Object.entries(set)) if (v) tags[k] = [v];
@@ -194,7 +196,9 @@ export async function sessionFor(root: string, picks: TagPick[]): Promise<{ file
   const songs = new Map(((await apiFetch<(NativeSong & { missing?: boolean })[]>(`/api/song?${ids}&_start=0&_end=${picks.length}`)) ?? []).map((s) => [s.id, s]));
   const files = picks.flatMap((pick) => {
     const song = songs.get(pick.songId);
-    return song?.path && !song.missing ? [{ path: pathForPicard(root, song.path), pick }] : [];
+    if (!song?.path || song.missing) return [];
+    const same = ([[pick.title, song.title || song.name], [pick.artist, song.artist], [pick.album || pick.title, song.album]] as const).every(([a, b]) => plain(a) === plain(b ?? ''));
+    return [{ path: pathForPicard(root, song.path), pick, same }];
   });
   return { file: picardSession(files), gone: picks.length - files.length };
 }

@@ -23,7 +23,7 @@ const Body = z.object({
   root: text.min(1),
   picks: z.array(z.object({
     songId: text.min(1), title: text.min(1), artist: text.min(1),
-    album: text.optional(), date: text.optional(), genre: text.optional(), isrc: text.optional(), recordingId: z.uuid().optional(), releaseId: z.uuid().optional(),
+    albumArtist: text.optional(), album: text.optional(), date: text.optional(), genre: text.optional(), isrc: text.optional(), recordingId: z.uuid().optional(), releaseId: z.uuid().optional(),
   })).min(1).max(100),
 });
 
@@ -45,7 +45,7 @@ async function POST({ request }: { request: Request }) {
   if (refused) return refused;
   if (!/^application\/json\b/i.test(request.headers.get('content-type') ?? '')) return no(415, 'Send JSON.');
   const body = Body.safeParse(await request.json().catch(() => null));
-  if (!body.success) return no(400, 'Pick at least one song, and say where Picard finds your music.');
+  if (!body.success) return no(400, 'Pick 1 to 100 songs, and say where Picard finds your music.');
   try {
     const { file, gone } = await sessionFor(body.data.root, body.data.picks);
     if (gone === body.data.picks.length) return no(404, 'The library no longer has these songs. Search again.');

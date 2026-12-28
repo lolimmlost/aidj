@@ -51,6 +51,11 @@ describe('matches', () => {
     expect(matches[1]).toMatchObject({ album: 'Glow', date: '2017-01-13', genre: 'Dance' });
   });
 
+  it('Deezer refusing with a 200 is no "nothing found"', async () => {
+    answers({ 'deezer.com': () => Response.json({ error: { code: 4 } }) });
+    expect((await findMatches({ artist: 'Nova Kite', title: 'Glow', duration: 274 })).silent).toEqual(['Deezer']);
+  });
+
   it('asks MusicBrainz again when it is busy', async () => {
     let n = 0;
     answers({ 'musicbrainz.org': () => (n++ ? Response.json({ recordings: [recording(REC, 'Glow', 'Nova Kite', 273000)] }) : new Response('', { status: 503 })) });
@@ -75,17 +80,27 @@ describe('the file for Picard', () => {
 
   it("writes the new tags, takes away what belonged to the wrong song, and leaves Picard's settings alone", () => {
     const s = read(picardSession([
-      { path: '/m/b\u2028é.mp3', pick: { songId: '1', title: 'Glow', artist: 'Nova Kite, Guest', genre: 'Dance' } },
-      { path: '/m/a.mp3', pick: { songId: '2', title: 'Glow', artist: 'Nova Kite', album: 'LP', date: '2017', recordingId: REC, releaseId: REL } },
+      { path: '/m/b\u2028é.mp3', pick: { songId: '1', title: 'Glow', artist: 'Nova Kite, Guest', albumArtist: 'Nova Kite', genre: 'Dance' } },
+      { path: '/m/a.mp3', pick: { songId: '2', title: 'Glow', artist: 'Nova & Kite', album: 'LP', date: '2017', recordingId: REC, releaseId: REL } },
     ]));
     expect(s).not.toHaveProperty('options');
     expect(s.items[0]).toMatchObject({ file_path: '/m/b\u2028é.mp3', location: { type: 'unclustered' }, metadata: { tags: { title: ['Glow'], artist: ['Nova Kite, Guest'], albumartist: ['Nova Kite'], album: ['Glow'], genre: ['Dance'], date: [], tracknumber: [], musicbrainz_recordingid: [], acoustid_id: [] } } });
-    expect(s.items[1].metadata.tags).toMatchObject({ album: ['LP'], date: ['2017'], musicbrainz_recordingid: [REC], musicbrainz_albumid: [REL], musicbrainz_artistid: [] });
+    expect(s.items[1].metadata.tags).toMatchObject({ albumartist: ['Nova & Kite'], album: ['LP'], date: ['2017'], musicbrainz_recordingid: [REC], musicbrainz_albumid: [REL], musicbrainz_artistid: [] });
     expect(s.items[1].metadata.tags).not.toHaveProperty('genre'); // the old one stays
   });
 
   it('is YAML that Picard can read', () => {
     expect(gunzipSync(picardSession([{ path: '/m/b\u2028.mp3', pick: { songId: '1', title: 'x', artist: 'y' } }])).toString()).not.toContain('\u2028');
+  });
+
+  it('a song that only lacks a genre keeps its track number', async () => {
+    const pick = { songId: '1', title: 'Glow', artist: 'Nova Kite', album: 'LP', genre: 'House' };
+    const tags = async (album: string) => {
+      apiFetch.mockResolvedValue([{ id: '1', path: 'a.mp3', title: 'Glow', artist: 'Nova Kite', album }]);
+      return read((await sessionFor('/m', [pick])).file).items[0].metadata.tags;
+    };
+    expect(await tags('LP')).toEqual({ title: ['Glow'], artist: ['Nova Kite'], albumartist: ['Nova Kite'], album: ['LP'], genre: ['House'] });
+    expect(await tags('Hits')).toMatchObject({ tracknumber: [] });
   });
 
   it('leaves out songs whose file is gone', async () => {

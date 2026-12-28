@@ -21,8 +21,8 @@ const line = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' 
 
 /** `source: 'you'` is what was typed. */
 type Choice = Omit<TagMatch, 'source'> & { source: TagMatch['source'] | 'you' };
-const typed = (artist: string, title: string): Choice => ({ source: 'you', artist, title, album: '', date: '', genre: '', duration: 0, sure: false, link: `${artist}\n${title}` });
-const pickOf = (songId: string, { title, artist, album, date, genre, isrc, recordingId, releaseId }: Choice): TagPick => ({ songId, title, artist, album, date, genre, isrc, recordingId, releaseId });
+const typed = (artist: string, title: string): Choice => ({ source: 'you', artist, title, albumArtist: '', album: '', date: '', genre: '', duration: 0, sure: false, link: `${artist}\n${title}` });
+const pickOf = (songId: string, { title, artist, albumArtist, album, date, genre, isrc, recordingId, releaseId }: Choice): TagPick => ({ songId, title, artist, albumArtist, album, date, genre, isrc, recordingId, releaseId });
 
 function Matches({ song, chosen, onPick }: { song: LibrarySong; chosen?: Choice; onPick: (m: Choice) => void }) {
   const [artist, setArtist] = useState(song.search.artist);
