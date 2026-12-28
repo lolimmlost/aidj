@@ -25,6 +25,13 @@ describe('set review: transitions you liked live come first', () => {
     expect(stepsOf(set, thumbs)[0].liked).toBe(false);
   });
 
+  it('counts thumbs kept with the set, given on another device', () => {
+    const fromPhone: SavedSet = { ...set, tracks: set.tracks.map((t) => (t.id === 'e' ? { ...t, thumb: 'up' } : t.id === 'b' ? { ...t, thumb: 'up' } : t)) };
+    expect(stepsOf(fromPhone).map((s) => s.toId)).toEqual(['b', 'e', 'c', 'd']);
+    // a newer word in this browser wins
+    expect(stepsOf(fromPhone, liveThumbs([flag('a', 'b', 'down', '2026-12-02T00:00:00Z')])).map((s) => s.toId)).toEqual(['e', 'b', 'c', 'd']);
+  });
+
   it('keeps play order when nothing was liked', () => {
     expect(stepsOf(set).map((s) => s.fromId)).toEqual(['a', 'b', 'c', 'd']);
   });

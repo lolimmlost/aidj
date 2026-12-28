@@ -8,7 +8,7 @@ public struct LabThumb: Codable, Equatable, Sendable {
         public init(_ s: AIDJSong) { self.init(id: s.id, title: s.title, artist: s.artist) }
 
         /// The same song: by its id, or by artist and title, for a new tag can give the file a new id.
-        func isSame(as o: Song) -> Bool { id == o.id || key == o.key }
+        public func isSame(as o: Song) -> Bool { id == o.id || key == o.key }
 
         private var key: String {
             func plain(_ s: String) -> String {

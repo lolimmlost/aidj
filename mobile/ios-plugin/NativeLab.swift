@@ -8,7 +8,7 @@ import UIKit
  * AIDJKit (LabSet, LabMixer); here are a speaker, the songs from the server, the lock screen and a plain screen.
  *
  * It mixes songs the web Lab has analysed (GET /api/dj/grids). A set ends when this screen is closed; the server
- * keeps what was played, next to the web Lab's sets.
+ * keeps what was played, next to the web Lab's sets. What can be done with those afterwards is in NativeLabReview.swift.
  */
 
 @available(iOS 15.0, *)
@@ -29,7 +29,16 @@ final class LabModel: ObservableObject {
     @Published private(set) var songs: [AIDJSong] = []
     @Published private(set) var checked = 0
     @Published private(set) var candidates: [LabPick.Candidate] = []
-    @Published private(set) var past: [PastSet]?
+    @Published private(set) var past: [LabSavedSet]?
+    /// The page of past sets is open. Playing one again closes it.
+    @Published var showsPast = false
+    /// The set that has just ended, to look back at, and whether the server has all of it.
+    @Published var ended: LabSavedSet?
+    @Published private(set) var isKept = false
+    /// It looks for the songs of an old set.
+    @Published private(set) var isLooking = false
+    /// Plays mixes again, one after the other.
+    weak var review: LabReview? { didSet { objectWillChange.send() } }
 
     /// Before the first sound of a set: the app's own player has to be quiet, and leave the lock screen to it.
     var onBegin: () -> Void = {}
@@ -37,7 +46,12 @@ final class LabModel: ObservableObject {
     private let log: (String) -> Void
 
     private static let settings = UserDefaults.standard
-    private var art: (id: String, image: UIImage)?, sent = 0, ranked = "", ticks = 0
+    private var art: (id: String, image: UIImage)?, ranked = "", ticks = 0
+    /// How many songs of which set the server has.
+    private var sent = (set: "", songs: 0)
+    private var wasOn = false, isClosing = false
+    /// Sets with everything the server has of them, and the library's song for each of theirs (nil: there is none any more).
+    private var wholes: [String: LabSavedSet] = [:], found: [String: AIDJSong?] = [:]
     private var crate: Task<Void, Never>?
 
     init(origin: URL, log: @escaping (String) -> Void) {
@@ -51,13 +65,20 @@ final class LabModel: ObservableObject {
         lab.hard = s.object(forKey: "aidj.lab.hard") as? Bool ?? true
         lab.window = s.data(forKey: "aidj.lab.window").flatMap { try? JSONDecoder().decode(LabPick.Window.self, from: $0) } ?? .init()
         lab.thumbs = s.data(forKey: "aidj.lab.thumbs").flatMap { try? JSONDecoder().decode([LabThumb].self, from: $0) } ?? []
+        lab.takes = s.data(forKey: "aidj.lab.takes").flatMap { try? JSONDecoder().decode([String: LabPlan].self, from: $0) } ?? [:]
+        lab.provenFirst = s.object(forKey: "aidj.lab.proven") as? Bool ?? true
         lab.log = log
         lab.onChange = { [weak self] in self?.changed() }
         phone.log = { log("lab: \($0)") }
         phone.appState = { UIApplication.shared.applicationState == .active ? .active : UIApplication.shared.applicationState == .inactive ? .inactive : .background }
         phone.onDecision = { [weak self] in self?.decide($0) }
         connect()
+        // To judge a mix takes your eyes and a finger.
+        away = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.review?.pause() }
+        }
     }
+    private var away: NSObjectProtocol?
 
     func screen() -> UIViewController {
         let vc = UIHostingController(rootView: LabView(model: self))
@@ -80,7 +101,7 @@ final class LabModel: ObservableObject {
         engine.connect(source, to: engine.mainMixerNode, format: format)
         // Headphones, a car: another output, and the engine has stopped. Its tempo stays the same.
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            Task { @MainActor in if let self, self.lab.status == .playing { self.run("another output") } }
+            Task { @MainActor in if let self, self.lab.status == .playing || self.review?.isPlaying == true { self.run("another output") } }
         }
     }
 
@@ -123,8 +144,11 @@ final class LabModel: ObservableObject {
 
     private func decide(_ d: AudioSessionPolicy.Decision) {
         switch d {
-        case .hold, .pause: lab.pause()
-        case let .resume(why): if run(why) { lab.resume() }
+        case .hold, .pause:
+            lab.pause()
+            review?.hold()
+        case let .resume(why):
+            if run(why) { lab.resume(); review?.goOn() }
         case .rebuild: // every engine is dead
             end()
             problem = "iOS has restarted its audio. Close the Lab and open it again."
@@ -136,16 +160,26 @@ final class LabModel: ObservableObject {
     // MARK: Buttons
 
     func start(_ song: AIDJSong) {
+        begin("a set") { lab.start(with: song) }
+    }
+
+    /// The phone's sound is the Lab's from now on.
+    func begin(_ why: String, _ play: () -> Void) {
         onBegin()
         hasSound = true
         phone.start()
         phone.hear(.played)
-        guard run("a set") else { return }
+        guard run(why) else { return }
         problem = nil
-        sent = 0
-        lab.start(with: song)
+        play()
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
+    }
+
+    /// It rests, because you said so.
+    func rests() {
+        phone.hear(.paused)
+        updateLockScreen()
     }
 
     func toggle() {
@@ -165,8 +199,19 @@ final class LabModel: ObservableObject {
         lab.stop()
     }
 
+    /// Its page comes next. Without a mix there is nothing to look back at, and the Lab closes.
+    func endSet() {
+        let hasMixes = lab.history.count > 1
+        end()
+        if !hasMixes { onClose() }
+    }
+
     /// From the lock screen.
     func remote(_ command: String) {
+        if let review {
+            if command == "toggle" || command == (review.isPlaying ? "pause" : "play") { review.toggle() }
+            return
+        }
         switch command {
         case "play": if lab.status == .paused { toggle() }
         case "pause": if lab.status == .playing { toggle() }
@@ -177,24 +222,34 @@ final class LabModel: ObservableObject {
     }
 
     func shutdown() {
+        isClosing = true
+        review?.pause()
         end()
         timer?.invalidate()
         crate?.cancel()
-        observer.map(NotificationCenter.default.removeObserver)
+        [observer, away].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver)
         engine.stop()
         // What another app played before may go on. Without a set it is the app's own player that plays.
         if hasSound { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
-    func thumb(up: Bool, _ p: LabSet.Played) {
-        lab.thumb(up: up, p)
-        Self.settings.set(try? JSONEncoder().encode(lab.thumbs), forKey: "aidj.lab.thumbs")
+    /// Your word on how one song came in after the other. It is kept on this iPhone and with the set.
+    func thumb(up: Bool, from: LabThumb.Song, to: LabThumb.Song) {
+        lab.thumb(up: up, from: from, to: to)
+        keepThumbs()
+        if lab.history.contains(where: { $0.from?.id == from.id && $0.song.id == to.id }) {
+            sent.songs = 0
+            save()
+        }
         rank(again: true)
     }
+
+    private func keepThumbs() { Self.settings.set(try? JSONEncoder().encode(lab.thumbs), forKey: "aidj.lab.thumbs") }
 
     func keepSettings() {
         Self.settings.set(lab.chooses, forKey: "aidj.lab.chooses")
         Self.settings.set(lab.hard, forKey: "aidj.lab.hard")
+        Self.settings.set(lab.provenFirst, forKey: "aidj.lab.proven")
         Self.settings.set(try? JSONEncoder().encode(lab.window), forKey: "aidj.lab.window")
     }
 
@@ -202,6 +257,7 @@ final class LabModel: ObservableObject {
 
     private func tick() {
         lab.tick()
+        review?.tick()
         ticks += 1
         // Twice a second is enough for a clock.
         if ticks % 3 == 0, UIApplication.shared.applicationState == .active { objectWillChange.send() }
@@ -214,8 +270,9 @@ final class LabModel: ObservableObject {
         // At rest it only costs battery.
         case .paused: if engine.isRunning, ticks % 10 == 0 { engine.pause() }
         case .idle:
+            if review?.isPlaying == true { if !engine.isRunning { run("it plays") }; return }
             if engine.isRunning { engine.pause() }
-            lab.mixer.clear() // the last songs: up to 200 MB
+            if review == nil { lab.mixer.clear() } // the last songs: up to 200 MB
         }
     }
 
@@ -224,6 +281,15 @@ final class LabModel: ObservableObject {
         rank()
         save()
         updateLockScreen()
+        let isOn = lab.status != .idle
+        if wasOn, !isOn, !isClosing, lab.history.count > 1, let set = lab.saved {
+            wholes[set.id] = set
+            // The question whether to end it may only just be closing, and iOS shows nothing new until it has.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                if let self, self.lab.status == .idle, !self.isClosing { self.ended = set }
+            }
+        }
+        wasOn = isOn
     }
 
     private func rank(again: Bool = false) {
@@ -235,17 +301,35 @@ final class LabModel: ObservableObject {
 
     /// After each transition, as the web Lab does it.
     private func save() {
-        guard lab.history.count > max(1, sent), let record = lab.record, let body = try? JSONSerialization.jsonObject(with: record) as? [String: Any] else { return }
-        sent = lab.history.count
-        Task { [log] in
-            do { _ = try await NativeAudioPlugin.shared?.apiPost("api/dj/lab-sets", body) } catch { log("lab: the set isn't on the server: \(error.localizedDescription)") }
+        let id = lab.id, songs = lab.history.count
+        if sent.set != id { sent = (id, 0) }
+        guard songs > max(1, sent.songs), let record = lab.record, let body = try? JSONSerialization.jsonObject(with: record) as? [String: Any] else { return }
+        sent.songs = songs
+        isKept = false
+        Task { [weak self, log] in
+            do {
+                _ = try await NativeAudioPlugin.shared?.apiPost("api/dj/lab-sets", body)
+                self?.isKept = true
+            } catch {
+                log("lab: the set isn't on the server: \(error.localizedDescription)")
+                if let self, self.sent.set == id { self.sent.songs = 0 } // with the next change
+            }
         }
     }
 
-    private func updateLockScreen() {
+    func updateLockScreen() {
+        if let review, let m = review.mix, let s = review.snippet {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+                MPMediaItemPropertyTitle: "\(m.from.title) → \(m.to.title)", MPMediaItemPropertyArtist: "DJ Lab · Review",
+                MPMediaItemPropertyPlaybackDuration: s.seconds, MPNowPlayingInfoPropertyElapsedPlaybackTime: s.place, MPNowPlayingInfoPropertyPlaybackRate: s.isPlaying ? 1.0 : 0.0,
+            ]
+            MPNowPlayingInfoCenter.default().playbackState = s.isPlaying ? .playing : .paused
+            return
+        }
         guard let h = lab.heard else { return }
+        let replay = lab.replay.flatMap { r in lab.replayPlace.map { " · \($0) of \(r.set.tracks.count)" } } ?? ""
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: h.song.title, MPMediaItemPropertyArtist: "DJ Lab · \(h.song.artist)",
+            MPMediaItemPropertyTitle: h.song.title, MPMediaItemPropertyArtist: "DJ Lab · \(h.song.artist)\(replay)",
             MPMediaItemPropertyPlaybackDuration: h.length, MPNowPlayingInfoPropertyElapsedPlaybackTime: h.place,
             MPNowPlayingInfoPropertyPlaybackRate: lab.status == .playing ? 1.0 : 0.0,
         ]
@@ -312,6 +396,9 @@ final class LabModel: ObservableObject {
         do { playlists = [AIDJPlaylist.liked] + (try await signed().playlists()) } catch { problem = error.localizedDescription }
         let last = Self.settings.string(forKey: "aidj.lab.playlist")
         choose(playlists.first { $0.id == last } ?? AIDJPlaylist.liked)
+        // Your proven transitions, and thumbs from another device: they count when the next song is chosen.
+        await loadBook()
+        await loadPast(quietly: true)
     }
 
     /// The songs to choose from. A set that plays goes on with those of the new playlist.
@@ -347,26 +434,141 @@ final class LabModel: ObservableObject {
 
     // MARK: Past sets
 
-    struct PastSet: Decodable, Identifiable {
-        struct Song: Decodable { let title: String, artist: String, at: Double, kind: String?, bars: Int? }
-        let id: String, startedAt: String?, setBpm: Double?, tracks: [Song]
-        var day: String {
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            guard let text = startedAt, let d = f.date(from: text) ?? ISO8601DateFormatter().date(from: text) else { return "A set" }
-            return d.formatted(date: .abbreviated, time: .shortened)
+    func loadPast(quietly: Bool = false) async {
+        do {
+            guard let data = try await NativeAudioPlugin.shared?.apiGet("api/dj/lab-sets", ["limit": "30"]) else { return }
+            let sets = try JSONDecoder().decode(LabList<LabSavedSet>.self, from: data).data
+            past = sets
+            lab.learn(from: sets)
+            keepThumbs()
+        } catch {
+            if quietly { return }
+            if past == nil { past = [] }
+            problem = "Past sets: \(error.localizedDescription)"
         }
     }
 
-    func loadPast() async {
-        struct Answer: Decodable { let data: [PastSet] }
-        do {
-            guard let data = try await NativeAudioPlugin.shared?.apiGet("api/dj/lab-sets", ["limit": "30"]) else { return }
-            past = try JSONDecoder().decode(Answer.self, from: data).data
-        } catch {
-            past = []
-            problem = "Past sets: \(error.localizedDescription)"
+    /// With the bars of every mix: the list of all sets doesn't have them.
+    func whole(_ set: LabSavedSet) async throws -> LabSavedSet {
+        if let known = wholes[set.id] { return known }
+        guard let data = try await NativeAudioPlugin.shared?.apiGet("api/dj/lab-sets", ["id": set.id]) else { return set }
+        let whole = try JSONDecoder().decode(LabOne<LabSavedSet>.self, from: data).data
+        wholes[set.id] = whole
+        return whole
+    }
+
+    /// Whether the library still has a set's song. Nil: nobody has looked yet.
+    func isGone(_ t: LabSavedSet.Song) -> Bool? { found[t.id].map { $0 == nil } }
+
+    /// The library's song for each of these; nil where there is none any more.
+    func find(_ tracks: [LabSavedSet.Song]) async throws -> [AIDJSong?] {
+        for s in songs { found[s.id] = s }
+        let open = tracks.filter { found[$0.id] == nil }, client = signed()
+        for from in stride(from: 0, to: open.count, by: 8) {
+            let some = Array(open[from..<min(open.count, from + 8)])
+            for (id, song) in try await withThrowingTaskGroup(of: (String, AIDJSong?).self, returning: [(String, AIDJSong?)].self, body: { group in
+                for t in some { group.addTask { (t.id, try await Self.lookUp(t, client)) } }
+                var got: [(String, AIDJSong?)] = []
+                for try await r in group { got.append(r) }
+                return got
+            }) { found[id] = .some(song) }
         }
+        objectWillChange.send()
+        return tracks.map { found[$0.id] ?? nil }
+    }
+
+    /// By its id, or by artist and title: a new tag can give the file a new id.
+    private nonisolated static func lookUp(_ t: LabSavedSet.Song, _ client: AIDJClient) async throws -> AIDJSong? {
+        do {
+            if let o = try await client.subsonic("getSong?id=\(AIDJClient.queryEscape(t.id))")["song"] as? [String: Any], let song = AIDJSong(subsonic: o) { return song }
+        } catch AIDJClientError.server { /* not by that id */ }
+        let r = try await client.subsonic("search3?query=\(AIDJClient.queryEscape(t.title))&songCount=20&artistCount=0&albumCount=0")
+        let hits = ((r["searchResult3"] as? [String: Any])?["song"] as? [[String: Any]] ?? []).compactMap(AIDJSong.init(subsonic:))
+        return hits.first { t.name.isSame(as: .init($0)) }
+    }
+
+    /// A song of an old set, ready to be mixed.
+    func track(_ t: LabSavedSet.Song) async throws -> LabSet.Track {
+        guard let song = try await find([t])[0] else { throw Gone(title: t.title) }
+        return try await Self.fetch(song, signed(), known)
+    }
+    private struct Gone: LocalizedError { let title: String; var errorDescription: String? { "\(title) is no longer in your library." } }
+
+    /// An old set once more, from one of its songs on (0 is the first). `bar`: where that song came in, to go on from there.
+    func play(_ set: LabSavedSet, from: Int = 0, bar: Int? = nil) async {
+        guard lab.status == .idle, !isLooking else { return }
+        isLooking = true
+        defer { isLooking = false }
+        do {
+            let set = try await whole(set), songs = try await find(set.tracks)
+            guard let replay = LabSet.Replay(set, songs, from: from) else { problem = "None of these songs is in your library any more."; return }
+            begin("a replay") { lab.play(replay, fromBar: replay.entries[0].place == from + 1 ? bar : nil) }
+            (showsPast, ended) = (false, nil)
+        } catch { problem = "Couldn't play the set again: \(error.localizedDescription)" }
+    }
+
+    func saveAsPlaylist(_ set: LabSavedSet) async throws {
+        var ids: [String] = []
+        for t in set.tracks where !ids.contains(t.id) { ids.append(t.id) }
+        _ = try await NativeAudioPlugin.shared?.apiPost("api/playlists/create-from-ids", ["name": "Lab set · \(set.day)", "songIds": ids])
+    }
+
+    // MARK: Your word on a mix
+
+    /// Your known transitions. `fresh`: with those of the set you have just played.
+    func loadBook(fresh: Bool = false) async {
+        guard let p = NativeAudioPlugin.shared else { return }
+        if fresh { _ = try? await p.apiPost("api/dj/known-transitions/import", [:]) }
+        do { lab.book = LabBook(try JSONDecoder().decode(LabList<LabKnown>.self, from: try await p.apiGet("api/dj/known-transitions", [:])).data) } catch { log("lab: no known transitions: \(error.localizedDescription)") }
+        objectWillChange.send()
+    }
+
+    /// For the book. `heard`: the mix as it just played, and as the Lab will play it when it is proven.
+    func judge(_ m: LabSavedSet.Mix, _ heard: LabPlan, _ status: LabKnown.Status, why: String = "") async throws {
+        let take = LabKnown.Take(heard), key = m.from.id + ">" + m.to.id
+        var body: [String: Any] = ["status": status.rawValue, "preferred": ["kind": take.kind, "bars": take.bars, "entryA": take.entryA ?? 0, "cueB": take.cueB ?? 0]]
+        if !why.isEmpty { body["note"] = LabKnown.note(lab.book[m.from.id, m.to.id]?.note, add: why) }
+        try await write(m, body)
+        lab.takes[key] = status == .proven ? heard : nil
+        Self.settings.set(try? JSONEncoder().encode(lab.takes), forKey: "aidj.lab.takes")
+        log("lab: \(m.from.title) into \(m.to.title), \(heard.summary): \(status.rawValue)")
+    }
+
+    func role(_ role: LabKnown.Role?, _ m: LabSavedSet.Mix) async throws { try await write(m, ["role": role?.rawValue ?? NSNull()]) }
+
+    private func write(_ m: LabSavedSet.Mix, _ body: [String: Any]) async throws {
+        if lab.book[m.from.id, m.to.id] == nil { await loadBook(fresh: true) }
+        guard let p = NativeAudioPlugin.shared, let known = lab.book[m.from.id, m.to.id] else { throw NotInBook() }
+        lab.book.put(try JSONDecoder().decode(LabOne<LabKnown>.self, from: try await p.apiSend("PATCH", "api/dj/known-transitions/\(known.id)", body)).data)
+        objectWillChange.send()
+    }
+    private struct NotInBook: LocalizedError { var errorDescription: String? { "The server doesn't know this pair yet. Try again in a moment." } }
+}
+
+@available(iOS 15.0, *)
+extension LabSavedSet {
+    /// "Dec 27, 2026 at 11:57 AM", and "Dec 27".
+    var day: String { began?.formatted(date: .abbreviated, time: .shortened) ?? "A set" }
+    var shortDay: String { began?.formatted(.dateTime.month(.abbreviated).day()) ?? "a set" }
+}
+
+/// Who may use the DJ Lab, the server says: today only an admin (src/routes/api/dj/lab-sets.ts). The app asks, instead of
+/// looking at who it is, so that opening the Lab to others doesn't take a new app.
+@available(iOS 15.0, *)
+@MainActor
+enum LabDoor {
+    private static var key: String { "aidj.lab.open." + (NativeAudioPlugin.shared?.signIn?.credential?.account ?? "") }
+    static var isOpen: Bool { UserDefaults.standard.bool(forKey: key) }
+
+    static func ask() async {
+        guard let p = NativeAudioPlugin.shared, let origin = p.serverOrigin, let who = p.signIn?.credential else { return }
+        let client = AIDJClient(origin: origin), key = key
+        client.credential = who
+        do { _ = try await client.json("/api/dj/lab-sets?id=none") } catch AIDJClientError.http(let code, _) {
+            // There is no set by that name: who is told so may come in. Anything but these two says nothing.
+            if code == 404 { UserDefaults.standard.set(true, forKey: key) }
+            if code == 403 { UserDefaults.standard.set(false, forKey: key) }
+        } catch {}
     }
 }
 
@@ -376,6 +578,7 @@ final class LabModel: ObservableObject {
 struct LabView: View {
     @ObservedObject var model: LabModel
     @State private var asksToEnd = false
+    @State private var picks = false
     private var lab: LabSet { model.lab }
     private var isOn: Bool { lab.status != .idle }
 
@@ -393,14 +596,17 @@ struct LabView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { if isOn { asksToEnd = true } else { model.onClose() } }
                         .confirmationDialog("End this set?", isPresented: $asksToEnd, titleVisibility: .visible) {
-                            Button("End the set", role: .destructive) { model.onClose() }
+                            Button("End the set", role: .destructive) { model.endSet() }
                         } message: { Text("Closing the Lab stops the music. With the phone locked, or in another app, the set goes on.") }
                 }
-                ToolbarItem(placement: .primaryAction) { NavigationLink("Past sets") { PastSetsView(model: model) } }
+                ToolbarItem(placement: .primaryAction) { NavigationLink("Past sets", isActive: $model.showsPast) { PastSetsView(model: model) } }
             }
         }
         .navigationViewStyle(.stack)
         .task { await model.open() }
+        .sheet(isPresented: $picks) { PickNextView(model: model, isOpen: $picks) }
+        // Not a second sheet on the same view: iOS 15 shows only one of them.
+        .background(EmptyView().sheet(item: $model.ended) { AfterSetView(model: model, set: $0) })
     }
 
     // MARK: No set yet
@@ -433,6 +639,18 @@ struct LabView: View {
     // MARK: A set
 
     @ViewBuilder private var playing: some View {
+        if let replay = lab.replay {
+            Section {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("Replay of \(replay.set.shortDay)")
+                        Text("Song \(lab.replayPlace ?? replay.entries[0].place) of \(replay.set.tracks.count), mixed as it was").font(.footnote).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button("Leave") { lab.leaveReplay() }.buttonStyle(.borderless)
+                }
+            }
+        }
         Section("Playing") {
             if let now = lab.now {
                 row(now.song, "\(Self.bpm(lab.setBpm)) BPM")
@@ -453,10 +671,14 @@ struct LabView: View {
             if let next = lab.next {
                 row(next.song, next.analysis.map { "\(Self.bpm($0.bpm)) BPM" } ?? "")
                 Text(stage(next)).font(.subheadline.monospacedDigit()).foregroundColor(next.stage == .failed ? .red : .secondary)
+                if let picture = next.picture { MixPicture(picture: picture) { lab.placeInMix } }
                 ForEach(next.notes, id: \.self) { Text($0).font(.footnote).foregroundColor(.secondary) }
                 if !isFixed { Button("Another song") { lab.another() } }
             } else {
                 Text(lab.message ?? (lab.now == nil ? "Comes with the first song." : "Nothing left that goes with it. Pick another playlist below.")).foregroundColor(.secondary)
+            }
+            if lab.now != nil {
+                Button { picks = true } label: { HStack { Text("Pick what comes next").foregroundColor(.primary); Spacer(); Image(systemName: "chevron.right").font(.footnote).foregroundColor(.secondary) } }
             }
         }
         if !lab.queue.isEmpty {
@@ -464,14 +686,16 @@ struct LabView: View {
                 ForEach(lab.queue) { row($0, "") }.onDelete { i in i.map { lab.queue[$0].id }.forEach(lab.removeFromQueue) }
             }
         }
-        if lab.now != nil {
-            Section {
-                ForEach(model.candidates.prefix(25), id: \.song.id) { c in
-                    Button { lab.lock(c.song) } label: { candidate(c) }
-                        .foregroundColor(.primary).disabled(isFixed || c.song.id == lab.next?.song.id)
-                        .swipeActions { Button("After next") { lab.add(c.song) }.tint(.blue) }
+        if !lab.toCome.isEmpty {
+            Section("Then, as in the set") {
+                ForEach(lab.toCome.prefix(2), id: \.place) { e in
+                    VStack(alignment: .leading) {
+                        Text(e.song.title).lineLimit(1)
+                        if let kind = e.then.kind { Text("\(kind.rawValue), \(e.then.bars ?? 0) bars").font(.footnote).foregroundColor(.secondary) }
+                    }
                 }
-            } header: { Text("Goes with it") } footer: { Text("Tap to mix it in next. Swipe to play it after the next one.") }
+                if lab.toCome.count > 2 { Text("\(lab.toCome.count - 2) more").foregroundColor(.secondary) }
+            }
         }
         if lab.history.count > 1 {
             Section("This set") { ForEach(lab.history.reversed()) { played($0) } }
@@ -482,7 +706,7 @@ struct LabView: View {
     private var isFixed: Bool { lab.next?.stage == .committed || lab.next?.stage == .mixing }
 
     private func stage(_ n: LabSet.Next) -> String {
-        let how = n.plan.map(\.summary) ?? ""
+        let how = (n.plan.map(\.summary) ?? "") + (n.how == .proven ? " · proven" : "")
         switch n.stage {
         case .loading: return "Loading…"
         case .locked, .committed: return "In \(Self.time(lab.untilNext ?? 0)) · \(how)"
@@ -494,21 +718,9 @@ struct LabView: View {
     private func played(_ p: LabSet.Played) -> some View {
         HStack {
             row(p.song, Self.time(p.at) + (p.plan.map { " · \($0.summary)" } ?? ""))
-            if p.from != nil {
-                let mine = lab.thumb(for: p)
-                Button { model.thumb(up: true, p) } label: { Image(systemName: mine == true ? "hand.thumbsup.fill" : "hand.thumbsup") }.accessibilityLabel("Good transition")
-                Button { model.thumb(up: false, p) } label: { Image(systemName: mine == false ? "hand.thumbsdown.fill" : "hand.thumbsdown") }.accessibilityLabel("Bad transition")
-            }
+            if let from = p.from { Thumbs(model: model, from: .init(from), to: .init(p.song)) }
         }
         .buttonStyle(.borderless)
-    }
-
-    private func candidate(_ c: LabPick.Candidate) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            row(c.song, "\(Self.bpm(c.analysis.bpm)) BPM")
-            let words = c.reasons + c.warnings
-            if !words.isEmpty { Text(words.joined(separator: " · ")).font(.caption).foregroundColor(c.thumb == false ? .red : .secondary) }
-        }
     }
 
     // MARK: How
@@ -516,14 +728,21 @@ struct LabView: View {
     private var options: some View {
         Section {
             if isOn { playlistRow }
-            Toggle("Choose songs by itself", isOn: Binding(get: { lab.chooses }, set: { lab.chooses = $0; model.keepSettings() }))
+            if isOn, lab.isReplay {
+                Toggle("Go on by itself after the last song", isOn: Binding(get: { lab.goesOn }, set: { lab.goesOn = $0 }))
+            } else {
+                Toggle("Choose songs by itself", isOn: Binding(get: { lab.chooses }, set: { lab.chooses = $0; model.keepSettings() }))
+            }
+            Toggle("Your proven transitions first", isOn: Binding(get: { lab.provenFirst }, set: { lab.provenFirst = $0; model.keepSettings(); model.objectWillChange.send() }))
             Toggle("Short, hard mixes", isOn: Binding(get: { lab.hard }, set: { lab.hard = $0; model.keepSettings() }))
             Stepper("Up to \(Int(lab.window.down)) % slower", value: Binding(get: { lab.window.down }, set: { lab.window.down = $0; model.keepSettings() }), in: 0...8)
             Stepper("Up to \(Int(lab.window.up)) % faster", value: Binding(get: { lab.window.up }, set: { lab.window.up = $0; model.keepSettings() }), in: 0...8)
         } header: { Text("How it mixes") } footer: { Text("The tempo it prefers for the next song. When nothing is left there, it takes one from further away.") }
     }
 
-    private func row(_ s: AIDJSong, _ detail: String) -> some View {
+    private func row(_ s: AIDJSong, _ detail: String) -> some View { Self.row(s, detail) }
+
+    static func row(_ s: AIDJSong, _ detail: String) -> some View {
         HStack {
             VStack(alignment: .leading) { Text(s.title).lineLimit(1); Text(s.artist).font(.footnote).foregroundColor(.secondary).lineLimit(1) }
             Spacer()
@@ -534,39 +753,4 @@ struct LabView: View {
 
     static func bpm(_ x: Double) -> String { x == x.rounded() ? "\(Int(x))" : String(format: "%.1f", x) }
     static func time(_ s: Double) -> String { let t = max(0, Int(s)); return String(format: "%d:%02d", t / 60, t % 60) }
-}
-
-@available(iOS 15.0, *)
-private struct PastSetsView: View {
-    @ObservedObject var model: LabModel
-
-    var body: some View {
-        List {
-            if let past = model.past {
-                if past.isEmpty { Text("No sets yet.").foregroundColor(.secondary) }
-                ForEach(past) { s in
-                    NavigationLink {
-                        List(Array(s.tracks.enumerated()), id: \.offset) { _, t in
-                            HStack {
-                                VStack(alignment: .leading) { Text(t.title).lineLimit(1); Text(t.artist).font(.footnote).foregroundColor(.secondary).lineLimit(1) }
-                                Spacer()
-                                Text(LabView.time(t.at) + (t.kind.map { " · \($0)" } ?? "")).font(.footnote.monospacedDigit()).foregroundColor(.secondary)
-                            }
-                        }
-                        .navigationTitle(s.day)
-                        .navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text(s.day)
-                            Text("\(s.tracks.count) songs" + (s.setBpm.map { " · \(LabView.bpm($0)) BPM" } ?? "")).font(.footnote).foregroundColor(.secondary)
-                        }
-                    }
-                }
-            } else {
-                ProgressView()
-            }
-        }
-        .navigationTitle("Past sets")
-        .task { await model.loadPast() }
-    }
 }

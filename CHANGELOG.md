@@ -16,6 +16,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 ### Added
 
 - **iPhone DJ Lab:** a set that mixes itself, in the app and with the phone locked: Library > DJ Lab. Pick a playlist and a first song. It finds the next one, brings it in on its drop with the beats together, and goes on. Tap a song to have it next, skip straight to the next mix, and give a transition a thumb: that counts for the next choice. It sounds like the web Lab, which has to have analysed the songs. Your sets are saved with the web Lab's, and you can look them up.
+- **iPhone DJ Lab, after the set:** a set you end comes up again with all its transitions. Give the good ones a thumb and hear them once more: the app makes each mix anew from the two songs, from eight bars before it to eight bars after it, on the bars it was mixed on. Say "Proven" and the Lab takes that pair first from then on, mixed the same way; say "Needs work" and what is off. It goes into the same book of known transitions as on the web.
+- **iPhone DJ Lab, sets again:** Past sets plays any of your sets again, from the web Lab as well, each mix as it was: from the first song, from any song, or on from where its last replay stopped. After the last song it goes on by itself, if you like. A set can be saved as a playlist.
+- **iPhone DJ Lab, the next mix as a picture:** both songs, where the bass goes, where it changes over and how long both play. What could come next has a page of its own, with your proven transitions on top.
 - **iPhone account page:** Settings > Account has your name, password, two-step verification with its backup codes, the devices that are signed in, and Sign out. When signing in you can look at the password you type, have a link for a new one sent, or create an account.
 - **iPhone sign-in without a code for 30 days:** with two-factor on, the page that asks for the code has "Don't ask again on this iPhone for 30 days", as on the web. After that your password is enough on this iPhone, also when you signed out in between. Each sign-in starts the 30 days again.
 - **iPhone visualizer scenes:** two pictures that play along, next to Paint. Pick one in the menu at the top of the visualizer.
@@ -34,6 +37,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/). Versions use [Se
 
 ### Fixed
 
+- **Thumbs from the Lab count everywhere:** a thumb on a transition was only known to the browser or the iPhone it was given on. It is now kept with the set on the server, and both the app and the web's review go by it.
 - **iPhone music stopped after a short list with the phone locked:** started just before locking it, the list was only topped up by the AI DJ at the end of its last song, when iOS may have put the app to sleep. It happens within seconds now, while the song plays.
 - **iPhone DJ decks stopped other apps' music when opened:** they wait until you play something.
 - **"Password changed" for a wrong password:** the web's security page said so even when the current password was wrong and nothing had changed. It says what is wrong now.

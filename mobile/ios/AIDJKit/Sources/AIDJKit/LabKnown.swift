@@ -15,6 +15,7 @@ public struct LabKnown: Decodable, Identifiable, Sendable {
     public struct Take: Codable, Equatable, Sendable {
         public let kind: String, bars: Int, entryA: Int?, cueB: Int?
         public init(kind: String, bars: Int, entryA: Int?, cueB: Int?) { (self.kind, self.bars, self.entryA, self.cueB) = (kind, bars, entryA, cueB) }
+        public init(_ p: LabPlan) { self.init(kind: p.kind.rawValue, bars: p.N, entryA: p.entryA, cueB: p.cueB) }
 
         func isOf(_ p: LabPlan) -> Bool { kind == p.kind.rawValue && bars == p.N && (entryA ?? p.entryA) == p.entryA && (cueB ?? p.cueB) == p.cueB }
 

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { continuation, cuesOf, replayRecipe, type SavedSet, type SavedTrack } from '../sets';
+import { continuation, cuesOf, replayRecipe, saveSet, type SavedSet, type SavedTrack } from '../sets';
 import { findSongs, type LabSong } from '../crate';
 import type { TransitionPlan } from '../plan';
+import { saveVote, type LabVote } from '../votes';
 
 const track = (patch: Partial<SavedTrack> = {}): SavedTrack => ({ id: 'a', title: 'T', artist: 'A', at: 0, ...patch });
 const song = (id: string, artist: string, title: string): LabSong => ({ id, artist, title, duration: 200 });
@@ -103,5 +104,26 @@ describe('continuation (#569)', () => {
     const older = mk('old', 0, ['a', 'b']);
     const elsewhere = mk('r3', 8, ['a', 'b'], { replayOf: 'someone-else' });
     expect(continuation(original, [original, other, older, elsewhere])).toBeNull();
+  });
+});
+
+describe('thumbs on the server', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("go along with the set, so the iPhone app knows them; this browser's copy stays as it was", () => {
+    const fetch = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(new Response()));
+    vi.stubGlobal('fetch', fetch);
+    const flag = (a: string, b: string, thumb: 'up' | 'down') => saveVote({ id: a + b, at: '2026-12-27T20:00:00Z', kind: 'flag', a: { id: a, title: a, artist: 'x' }, b: { id: b, title: b, artist: 'x' }, setBpm: 126, thumb, tags: [], note: '' } as LabVote);
+    flag('a', 'b', 'up');
+    flag('b', 'c', 'down');
+    flag('x', 'a', 'up');
+    const set: SavedSet = { id: 'mh2abc9', startedAt: '2026-12-27T19:57:00Z', updatedAt: '2026-12-27T20:30:00Z', setBpm: 126, mode: 'dropchain', tracks: ['a', 'b', 'c', 'd'].map((id, i) => track({ id, at: i * 100 })) };
+    saveSet(set);
+    const sent = JSON.parse(String(fetch.mock.calls[0][1].body)) as SavedSet;
+    expect(sent.tracks.map((t) => t.thumb)).toEqual([undefined, 'up', 'down', undefined]);
+    expect(JSON.parse(localStorage.getItem('aidj:dj-lab:sets')!)[0].tracks[1].thumb).toBeUndefined();
   });
 });

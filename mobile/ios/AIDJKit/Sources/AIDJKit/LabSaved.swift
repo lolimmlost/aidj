@@ -94,8 +94,6 @@ public struct LabSavedSet: Decodable, Identifiable, Sendable {
         public var summary: String { plan?.summary ?? "\(to.kind?.rawValue ?? "mix"), \(to.bars ?? 0) bars" }
         /// Exactly how it was. Nil when only the kind and the length were kept.
         var plan: LabPlan? { LabPlan(to, mode) }
-        /// How it was, for the book of known transitions.
-        public var take: LabKnown.Take { .init(kind: to.kind?.rawValue ?? "", bars: to.bars ?? 0, entryA: to.cues?.entryA, cueB: to.cues?.cueB) }
     }
 
     /// All of them, in the order they were played.
@@ -118,3 +116,13 @@ extension LabPlan {
     /// Whether both songs have the bars for it. One of them may be another file by now.
     func fits(_ A: LabAnalysis, _ B: LabAnalysis) -> Bool { entryA >= 0 && entryA + N <= A.nBars && cueB >= 0 && cueB + S < B.nBars }
 }
+
+/// A list from the server, `{"data": [...]}`. What can't be read is left out, and the rest still counts.
+public struct LabList<T: Decodable>: Decodable {
+    public let data: [T]
+    private struct Maybe: Decodable { let it: T?; init(from decoder: Decoder) throws { it = try? T(from: decoder) } }
+    private enum Keys: CodingKey { case data }
+    public init(from decoder: Decoder) throws { data = try decoder.container(keyedBy: Keys.self).decode([Maybe].self, forKey: .data).compactMap(\.it) }
+}
+/// One thing from the server, `{"data": ...}`.
+public struct LabOne<T: Decodable>: Decodable { public let data: T }

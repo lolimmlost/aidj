@@ -40,7 +40,8 @@ export function stepsOf(set: SavedSet, thumbs: Map<string, 'up' | 'down'> = new 
     out.push({
       fromId: a.id, toId: b.id, fromTitle: a.title, fromArtist: a.artist, toTitle: b.title, toArtist: b.artist,
       take: { kind: b.kind, bars: b.bars, entryA: b.cues?.entryA ?? null, cueB: b.cues?.cueB ?? null },
-      liked: thumbs.get(`${canonicalNavidromeId(a.id)}>${canonicalNavidromeId(b.id)}`) === 'up',
+      // this browser's thumb, else the one kept with the set: given in the iPhone app, or in another browser
+      liked: (thumbs.get(`${canonicalNavidromeId(a.id)}>${canonicalNavidromeId(b.id)}`) ?? b.thumb) === 'up',
     });
   }
   return [...out.filter((s) => s.liked), ...out.filter((s) => !s.liked)];
