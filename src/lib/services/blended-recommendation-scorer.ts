@@ -35,7 +35,7 @@ import { getCurrentSeasonalPattern, type SeasonalPattern } from './seasonal-patt
 import { normalizeGenre, getGenreSimilarity } from './genre-hierarchy';
 import { getCachedSimilarArtistNames, getCachedArtistGenresAndTags } from './aurral';
 import { getFeatureFlags } from '@/lib/config/features';
-import { creditsArtist, expandSimilarArtists } from '@/lib/utils/artist-credits';
+import { creditedArtists, creditsArtist, expandSimilarArtists } from '@/lib/utils/artist-credits';
 
 // ============================================================================
 // Constants
@@ -205,9 +205,12 @@ export async function gatherCandidates(
   // Run sources sequentially to avoid rate limiting
   // Priority order: Last.fm (best quality), Same artist, Similar artists, Genre
 
+  let theirs: Promise<Song[]> | undefined;
+  const theirSongs = () => (theirs ??= otherSongsByTheArtists(seedSong));
+
   // 0. AudioMuse: songs and artists that sound like the seed (Last.fm similarity needs Pro since 2026-12)
   if (isAudioMuseConfigured()) {
-    await gatherSonicNeighbours(seedSong, addCandidate).catch((e) => console.warn('⚠️ [BlendedScorer] AudioMuse neighbours failed:', e));
+    await gatherSonicNeighbours(seedSong, theirSongs, addCandidate).catch((e) => console.warn('⚠️ [BlendedScorer] AudioMuse neighbours failed:', e));
     await gatherSonicArtistSongs(seedSong, addCandidate, excludeArtistsLower).catch((e) => console.warn('⚠️ [BlendedScorer] AudioMuse artists failed:', e));
   }
 
@@ -217,7 +220,7 @@ export async function gatherCandidates(
   }
 
   // 2. Same artist songs (limited, single search)
-  await gatherSameArtistSongs(seedSong, addCandidate, excludeSet).catch(() => {});
+  await gatherSameArtistSongs(theirSongs, addCandidate, excludeSet).catch(() => {});
 
   // 3. Similar artists songs (sequential searches)
   if (lastFm) {
@@ -291,11 +294,38 @@ export async function gatherCandidates(
 const SONIC_MAX_DURATION_S = 600;
 
 /** AudioMuse neighbours: already library songs (Navidrome ids), so one batch lookup, no searching. */
+/**
+ * The library's other songs by the seed's artists. "Nova Kite, lumen" is no artist in the library:
+ * after the credit as it stands, each of its artists counts.
+ */
+async function otherSongsByTheArtists(seedSong: { artist: string; title: string }): Promise<Song[]> {
+  const title = seedSong.title.toLowerCase();
+  const found = new Map<string, Song>();
+  for (const name of creditedArtists(seedSong.artist).slice(0, 4)) {
+    for (const song of await throttledSearch(name, 0, 20)) {
+      if (creditsArtist(song.artist, name) && (song.title || song.name || '').toLowerCase() !== title) found.set(song.id, song);
+    }
+  }
+  return [...found.values()];
+}
+
 async function gatherSonicNeighbours(
   seedSong: { id?: string; artist: string; title: string },
+  theirSongs: () => Promise<Song[]>,
   addCandidate: (song: Song, source: CandidateSource) => void,
 ): Promise<void> {
-  const near = await getSonicNeighbours(seedSong, CANDIDATE_LIMITS.sonic + 10);
+  let near = await getSonicNeighbours(seedSong, CANDIDATE_LIMITS.sonic + 10);
+  let weight = 1.0;
+  if (near.length === 0) {
+    // Too new for AudioMuse: what sounds like the artists' other songs, closest first.
+    const others = (await theirSongs()).filter((s) => (s.duration ?? 0) <= SONIC_MAX_DURATION_S).slice(0, 3);
+    const lists = await Promise.all(others.map((s) => getSonicNeighbours({ id: s.id, title: s.title || s.name || '', artist: s.artist || '' }, CANDIDATE_LIMITS.sonic).catch(() => [])));
+    const best = new Map<string, (typeof near)[number]>();
+    for (const t of lists.flat()) if (t.itemId !== seedSong.id && (best.get(t.itemId)?.distance ?? Infinity) > t.distance) best.set(t.itemId, t);
+    near = [...best.values()].sort((a, b) => a.distance - b.distance);
+    weight = 0.8;
+    if (near.length) console.log(`🔊 [BlendedScorer] AudioMuse doesn't know "${seedSong.artist} - ${seedSong.title}" yet, going by ${others.length} other songs of theirs`);
+  }
   if (near.length === 0) {
     console.log(`🔊 [BlendedScorer] AudioMuse: no neighbours for "${seedSong.artist} - ${seedSong.title}"`);
     return;
@@ -308,7 +338,7 @@ async function gatherSonicNeighbours(
     const song = byId.get(t.itemId);
     if (!song) continue; // gone from the library since AudioMuse analysed it
     if ((song.duration ?? 0) > SONIC_MAX_DURATION_S) continue;
-    addCandidate({ ...song, url: song.url || `/api/navidrome/stream/${song.id}` }, { source: 'sonic', weight: 1.0, matchScore: sonicMatchScore(t.distance) });
+    addCandidate({ ...song, url: song.url || `/api/navidrome/stream/${song.id}` }, { source: 'sonic', weight, matchScore: sonicMatchScore(t.distance) });
     count++;
   }
   console.log(`🔊 [BlendedScorer] AudioMuse: ${count} sounds-like songs from ${near.length} neighbours`);
@@ -320,7 +350,14 @@ async function gatherSonicArtistSongs(
   addCandidate: (song: Song, source: CandidateSource) => void,
   excludeArtistsLower: Set<string>,
 ): Promise<void> {
-  const artists = (await getSonicArtists(seedSong.artist, CANDIDATE_LIMITS.sonicArtists + 4))
+  let near: Awaited<ReturnType<typeof getSonicArtists>> = [];
+  const credited = creditedArtists(seedSong.artist).slice(0, 4);
+  for (const name of credited) {
+    near = await getSonicArtists(name, CANDIDATE_LIMITS.sonicArtists + 4);
+    if (near.length) break;
+  }
+  const artists = near
+    .filter((a) => !credited.some((c) => c.toLowerCase() === a.name.toLowerCase()))
     .filter((a) => !excludeArtistsLower.has(a.name.toLowerCase()))
     .slice(0, CANDIDATE_LIMITS.sonicArtists);
   let count = 0;
@@ -405,40 +442,17 @@ async function gatherLastFmSimilarTracks(
  * Gather songs from the same artist (limited to prevent domination)
  */
 async function gatherSameArtistSongs(
-  seedSong: { artist: string; title: string },
+  theirSongs: () => Promise<Song[]>,
   addCandidate: (song: Song, source: CandidateSource) => void,
   excludeSet: Set<string>
 ): Promise<void> {
   try {
-    const artistSongs = await throttledSearch(seedSong.artist, 0, 20);
-    const artistLower = seedSong.artist.toLowerCase();
-    const titleLower = seedSong.title.toLowerCase();
-
     let count = 0;
-    for (const song of artistSongs) {
+    for (const song of await theirSongs()) {
       if (count >= CANDIDATE_LIMITS.sameArtist) break;
-
-      const songArtistLower = (song.artist || '').toLowerCase();
-      const songTitleLower = (song.title || song.name || '').toLowerCase();
-
-      // Must be same artist but different song
-      if (
-        songArtistLower === artistLower &&
-        songTitleLower !== titleLower &&
-        !excludeSet.has(song.id)
-      ) {
-        // search() already returns Song[], just add stream URL if missing
-        const songWithUrl: Song = {
-          ...song,
-          url: song.url || `/api/navidrome/stream/${song.id}`,
-        };
-        addCandidate(songWithUrl, {
-          source: 'same_artist',
-          weight: 0.8,
-          matchScore: 0.6,
-        });
-        count++;
-      }
+      if (excludeSet.has(song.id.toLowerCase())) continue;
+      addCandidate({ ...song, url: song.url || `/api/navidrome/stream/${song.id}` }, { source: 'same_artist', weight: 0.8, matchScore: 0.6 });
+      count++;
     }
     console.log(`🎤 [BlendedScorer] Same artist: ${count} songs`);
   } catch (error) {

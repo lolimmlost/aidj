@@ -420,8 +420,20 @@ const GENRE_ALIASES: Record<string, string> = {
 /**
  * Normalize a genre string to its canonical form
  */
+/**
+ * Says nothing about how a song sounds: what downloads from YouTube are filed under, and tags for "none".
+ * Two songs that share one of these have nothing in common.
+ */
+const NO_GENRE = new Set([
+  'music', 'other', 'unknown', 'unknown genre', 'undefined', 'none', 'misc', 'n/a',
+  'people & blogs', 'entertainment', 'film & animation', 'howto & style', 'gaming', 'education', 'science & technology',
+  'news & politics', 'sports', 'travel & events', 'nonprofits & activism', 'autos & vehicles', 'pets & animals',
+]);
+
+/** Empty when it says nothing. */
 export function normalizeGenre(genre: string): string {
   const lower = genre.toLowerCase().trim();
+  if (NO_GENRE.has(lower)) return '';
 
   // Check aliases first
   if (GENRE_ALIASES[lower]) {
@@ -452,6 +464,8 @@ export function normalizeGenre(genre: string): string {
 export function getGenreSimilarity(genre1: string, genre2: string): number {
   const g1 = normalizeGenre(genre1);
   const g2 = normalizeGenre(genre2);
+
+  if (!g1 || !g2) return 0;
 
   // Exact match (including after normalization)
   if (g1 === g2) {

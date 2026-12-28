@@ -68,6 +68,13 @@ describe('AudioMuse client', () => {
     expect(r.map((t) => t.artist)).toEqual(['Clarcq']);
   });
 
+  it('404 is its answer for a song it does not know: no error, and the name is tried', async () => {
+    const f = vi.fn(async (url: string) => (url.endsWith('/auth') ? loginOk() : url.includes('item_id=') ? new Response('{}', { status: 404 }) : json([{ item_id: 'c3', title: 'T', author: 'A', distance: 0.04 }])));
+    expect(await getSonicNeighbours({ id: 'new1', title: 'new one', artist: 'X' }, 5, f as unknown as typeof fetch)).toHaveLength(1);
+    const none = vi.fn(async (url: string) => (url.endsWith('/auth') ? loginOk() : new Response('{}', { status: 404 })));
+    expect(await getSonicNeighbours({ id: 'new1', title: 'new one', artist: 'X' }, 5, none as unknown as typeof fetch)).toEqual([]);
+  });
+
   it('distance maps to a Last.fm-like match score', () => {
     expect(sonicMatchScore(0.01)).toBe(1);
     expect(sonicMatchScore(0.05)).toBeCloseTo(0.65);
