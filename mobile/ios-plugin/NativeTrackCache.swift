@@ -91,10 +91,11 @@ final class NativeTrackCache {
     private lazy var wantedFile = store.directory.appendingPathComponent("keep-queue.json")
     private let backoff: [TimeInterval] = [30, 120, 600]
 
-    init() {
+    /// `folder`: each server's songs are in their own.
+    init(folder: String = "aidj-tracks") {
         let fm = FileManager.default
         var dir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("aidj-tracks", isDirectory: true)
+            .appendingPathComponent(folder, isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         var rv = URLResourceValues()
         rv.isExcludedFromBackup = true

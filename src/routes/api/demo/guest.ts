@@ -1,8 +1,11 @@
 /**
  * POST /api/demo/guest — one tap into the public demo: creates a throwaway guest account and
- * signs it in (demo mode only; 404 otherwise).
+ * signs it in (demo mode only; 404 otherwise). The iPhone app gets the session as a token, like from any
+ * other sign-in (app-session.ts).
  */
 import { createFileRoute } from '@tanstack/react-router';
+import { parseSetCookieHeader } from 'better-auth/cookies';
+import { mayGetToken } from '~/lib/auth/app-session';
 import { auth } from '~/lib/auth/auth';
 import { isDemoMode, isGuestEmail } from '~/lib/demo/demo-mode';
 
@@ -50,27 +53,32 @@ export const Route = createFileRoute('/api/demo/guest')({
         if (existing && isGuestEmail(existing.user.email)) return json({ ok: true, reused: true }, 200);
 
         const ip = request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for')?.split(',')[0].trim() || 'unknown';
-        if (rateLimited(ip)) return json({ error: 'Too many demo sessions from your network. Try again in an hour.' }, 429);
+        if (rateLimited(ip)) return json({ code: 'DEMO_LIMIT', error: 'Too many demo sessions from your network. Try again in an hour.' }, 429);
 
         try {
           const { guestCapReached, newGuestIdentity } = await import('~/lib/demo/guest-accounts');
-          if (await guestCapReached()) return json({ error: 'The demo is full for today. Please come back tomorrow.' }, 503);
+          if (await guestCapReached()) return json({ code: 'DEMO_FULL', error: 'The demo is full for today. Please come back tomorrow.' }, 503);
           const res = await auth.api.signUpEmail({ body: newGuestIdentity(), headers: request.headers, asResponse: true });
           if (!res.ok) {
             console.error(`[Demo] Guest sign-up failed: HTTP ${res.status} ${await res.text().catch(() => '')}`);
             return json({ error: 'Could not start a demo session' }, 500);
           }
+          const body = (await res.clone().json()) as { user?: { id?: string; name?: string; email?: string } };
           // their starting library; never blocks the sign-in
           try {
             const { seedGuestLibrary } = await import('~/lib/demo/guest-accounts');
-            const body = (await res.clone().json()) as { user?: { id?: string; name?: string; email?: string } };
             if (body.user?.id) await seedGuestLibrary(body.user.id, body.user.name, body.user.email);
           } catch (err) {
             console.warn('[Demo] Could not seed the guest library:', err);
           }
           const cookies = new Headers();
           for (const c of res.headers.getSetCookie()) cookies.append('Set-Cookie', c);
-          return json({ ok: true }, 200, cookies);
+          if (!mayGetToken(request.headers)) return json({ ok: true }, 200, cookies);
+          // The bearer plugin only answers requests that came in through /api/auth.
+          const { name } = (await auth.$context).authCookies.sessionToken;
+          const token = res.headers.getSetCookie().map((c) => parseSetCookieHeader(c).get(name)?.value).find(Boolean);
+          if (!token) return json({ error: 'Could not start a demo session' }, 500);
+          return json({ ok: true, user: body.user }, 200, new Headers({ 'Set-Auth-Token': token }));
         } catch (err) {
           console.error('[Demo] Guest sign-up failed:', err);
           return json({ error: 'Could not start a demo session' }, 500);

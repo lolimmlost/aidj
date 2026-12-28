@@ -315,8 +315,9 @@ public class NativeAudioPlugin: CAPPlugin {
     /// A page from before native counted the plays: it does that itself while it listens (see prepare).
     private var pageCounts = false
     /// Who is signed in: the app's own sign-in, kept the same as the web page's (settleSignIn).
-    private(set) lazy var signIn: AIDJSession? = serverOrigin.map {
-        AIDJSession(server: $0, secrets: AIDJSession.Keychain(server: $0), trusted: AIDJSession.Keychain(server: $0, name: "aidj.trusted"))
+    private(set) lazy var signIn: AIDJSession? = serverOrigin.map(Self.session)
+    private static func session(at server: URL) -> AIDJSession {
+        AIDJSession(server: server, secrets: AIDJSession.Keychain(server: server), trusted: AIDJSession.Keychain(server: server, name: "aidj.trusted"))
     }
     /// When the page was last loaded again because it wasn't signed in as the app is.
     private var signedPageInAt = Date.distantPast
@@ -363,7 +364,14 @@ public class NativeAudioPlugin: CAPPlugin {
 
     // MARK: Song cache (rev 8)
 
-    private let trackCache = NativeTrackCache()
+    private var trackCache: NativeTrackCache { ServerChoice.inDemo ? demoCache : homeCache }
+    /// Both stay once they are there: a download that was asked for goes on.
+    private let homeCache = NativeTrackCache()
+    private lazy var demoCache: NativeTrackCache = {
+        let cache = NativeTrackCache(folder: "aidj-tracks-demo")
+        cache.log = { [weak self] in self?.diag($0) }
+        return cache
+    }()
     private var networkKind: DownloadPlan.Network = .wifi
 
     // MARK: Visualizer (rev 7)
@@ -526,7 +534,7 @@ public class NativeAudioPlugin: CAPPlugin {
             })
         }
 
-        trackCache.log = { [weak self] in self?.diag($0) }
+        homeCache.log = { [weak self] in self?.diag($0) }
         nc.addObserver(self, selector: #selector(onPowerStateChange(_:)),
                        name: .NSProcessInfoPowerStateDidChange, object: nil)
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -1875,7 +1883,9 @@ public class NativeAudioPlugin: CAPPlugin {
     }
 
     private func pushCacheConditions() {
-        trackCache.setConditions(.init(network: networkKind, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+        for cache in ServerChoice.demo == nil ? [homeCache] : [homeCache, demoCache] {
+            cache.setConditions(.init(network: networkKind, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled))
+        }
     }
 
     @objc private func onPowerStateChange(_ n: Notification) {
@@ -1894,7 +1904,7 @@ public class NativeAudioPlugin: CAPPlugin {
         }
         // Before anything is queued (the native tab at launch) the app's own server is the host.
         // A stored song's URL is a file (no host): use the first web URL, else the app's own server.
-        let web = ([currentTrack?.url] + upcoming.prefix(5).map { Optional($0.url) } + [bridge?.config.appStartServerURL])
+        let web = ([currentTrack?.url] + upcoming.prefix(5).map { Optional($0.url) } + [ServerChoice.start])
             .compactMap { $0 }.first { !$0.isFileURL && $0.host != nil }
         guard let host = web?.host else { return then() }
         let matches = { (c: HTTPCookie) -> Bool in
@@ -1995,7 +2005,7 @@ public class NativeAudioPlugin: CAPPlugin {
     func storedTotals() -> TrackStore.Totals { trackCache.totals() }
 
     private func reloadServerPage() {
-        guard let url = bridge?.config.appStartServerURL else { return }
+        guard let url = ServerChoice.start else { return }
         bridge?.webView?.load(URLRequest(url: url))
     }
 
@@ -2992,7 +3002,7 @@ extension NativeAudioPlugin: OfflinePlayer {
 
     /// The server the app was opened from, e.g. https://aidj.example.com/
     var serverOrigin: URL? {
-        guard let start = bridge?.config.appStartServerURL,
+        guard let start = ServerChoice.start,
               var c = URLComponents(url: start, resolvingAgainstBaseURL: false) else { return nil }
         c.path = "/"; c.query = nil; c.fragment = nil
         return c.url
@@ -3192,7 +3202,7 @@ extension NativeAudioPlugin: OfflinePlayer {
     }
 
     func offlineFillInfo(done: @escaping (Int) -> Void) {
-        guard let start = bridge?.config.appStartServerURL,
+        guard let start = ServerChoice.start,
               var c = URLComponents(url: start, resolvingAgainstBaseURL: false) else { return done(0) }
         c.path = "/"; c.query = nil; c.fragment = nil
         guard let origin = c.url else { return done(0) }
@@ -3348,11 +3358,7 @@ extension NativeAudioPlugin {
 
     /// Before the page loads, and without one.
     private func setUpSignIn() {
-        guard let signIn else { return }
-        signIn.log = { [weak self] in self?.diag($0) }
-        signIn.join("player") { [weak self] in if $0.from != nil { self?.forgetPerson() } }
-        signIn.onChange { [weak self] _ in self?.signInChanged() }
-        signInChanged() // signed in since an earlier start: that is no change
+        followSignIn()
         for name in [UIApplication.willEnterForegroundNotification, UIApplication.protectedDataDidBecomeAvailableNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { await self?.settleSignIn() }
@@ -3365,6 +3371,54 @@ extension NativeAudioPlugin {
             // Loading (again): the page that had the queue is gone. Its listeners stay, so they can't tell.
             if web.isLoading { self?.webHasQueue = false } else { Task { await self?.settleSignIn() } }
         })
+    }
+
+    /// Of the server the app is at.
+    private func followSignIn() {
+        guard let signIn else { return }
+        signIn.log = { [weak self] in self?.diag($0) }
+        signIn.online = networkKind != .offline
+        signIn.join("player") { [weak self] in if $0.from != nil { self?.forgetPerson() } }
+        signIn.onChange { [weak self, weak signIn] _ in if let signIn, signIn === self?.signIn { self?.signInChanged() } }
+        signInChanged() // signed in since an earlier start: that is no change
+    }
+
+    // MARK: The demo
+
+    /// To the demo and back. The queue here goes, as with somebody else's sign-in; the sign-in and the songs
+    /// stored on the phone stay with their server.
+    @MainActor private func move(toDemo: Bool) {
+        guard toDemo != ServerChoice.inDemo, ServerChoice.demo != nil, ServerChoice.home != nil else { return }
+        diag("server: \(toDemo ? "to the demo" : "back from the demo")")
+        forgetPerson()
+        ServerChoice.inDemo = toDemo
+        signIn = serverOrigin.map(Self.session)
+        pushCacheConditions()
+        followSignIn()
+        if let server = serverOrigin { Connection.shared.move(to: server) }
+        NativeShell.tabs?.deviceModel.reload()
+    }
+
+    /// One tap, no account: as the guest this iPhone already is there, or else a new one. Throws SignInClient.Failure,
+    /// and then the app is still where it was.
+    @MainActor func startDemo() async throws {
+        guard let demo = ServerChoice.demo else { return }
+        let kept = ServerChoice.inDemo ? signIn : Self.session(at: demo)
+        var guest: SignInClient.Session?
+        if let token = kept?.credential?.token { guest = try await SignInClient(server: demo).session(token) }
+        let session: SignInClient.Session
+        if let guest { session = guest } else { session = try await SignInClient(server: demo).guest() }
+        try Task.checkCancellation()
+        move(toDemo: true)
+        await goOn(with: session)
+        await NativeShell.tabs?.libraryModel.load()
+    }
+
+    /// Home, signed in as before. The guest stays for the next time.
+    @MainActor func leaveDemo() async {
+        move(toDemo: false)
+        reloadWebApp()
+        await NativeShell.tabs?.libraryModel.load()
     }
 
     /// Signed in, out, or online again.

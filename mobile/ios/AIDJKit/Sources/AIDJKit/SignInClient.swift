@@ -117,6 +117,11 @@ public final class SignInClient: Sendable {
         return try session(from: try await post("two-factor/verify-\(method.rawValue)", body, cookie: challenge.cookie, by: method))
     }
 
+    /// A guest of the demo: a new account that nobody typed anything for (/api/demo/guest).
+    public func guest() async throws -> Session {
+        try session(from: try await post("/api/demo/guest", [:]))
+    }
+
     // MARK: Signed in
 
     /// Whose session this is. Nil when the server knows nobody by it (any more).
@@ -224,6 +229,8 @@ public final class SignInClient: Sendable {
         case "INVALID_TWO_FACTOR_COOKIE": return Failure("That took too long. Enter your password again.", .startOver)
         case "OTP_NOT_CONFIGURED": return Failure("This server can't send codes by email. Use your authenticator app or a backup code.")
         case "BANNED_USER": return Failure("This account is blocked. Ask whoever runs this server.")
+        case "DEMO_LIMIT": return Failure("Too many people on your network tried the demo. Try again in an hour.")
+        case "DEMO_FULL": return Failure("The demo is full for today. Come back tomorrow.")
         case "EMAIL_NOT_VERIFIED": return Failure("Confirm your email address first, with the link you were sent.")
         default: break
         }

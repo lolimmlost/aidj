@@ -54,6 +54,7 @@ const ROUTE_TITLES: ReadonlyArray<[RegExp, string]> = [
   [/^\/tasks/, 'Tasks'],
   [/^\/login/, 'Sign in'],
   [/^\/signup/, 'Sign up'],
+  [/^\/credits/, 'Music credits'],
   [/^\/forgot-password/, 'Forgot password'],
   [/^\/reset-password/, 'Reset password'],
   [/^\/two-factor/, 'Two-step verification'],

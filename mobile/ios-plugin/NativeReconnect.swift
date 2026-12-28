@@ -49,6 +49,14 @@ final class Connection: ObservableObject {
         run()
     }
 
+    /// Another server from here on. Load its page next.
+    func move(to server: URL) {
+        self.server = server
+        state = Reconnect(now: Date())
+        showedSongs = false
+        follow()
+    }
+
     // MARK: What happens
 
     func network(up: Bool) {

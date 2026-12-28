@@ -24,6 +24,7 @@ struct NativeSignIn: View {
         let host = UIHostingController(rootView: NativeSignIn(model: model))
         host.rootView.close = { [weak host] in host?.dismiss(animated: true) }
         model.done = { [weak host] in host?.dismiss(animated: true); done() }
+        model.closed = { [weak host] then in host?.dismiss(animated: true, completion: then) }
         return host
     }
 
@@ -33,12 +34,13 @@ struct NativeSignIn: View {
         NavigationView {
             Form {
                 switch model.page {
+                case .password where ServerChoice.inDemo: demoPage
                 case .password: passwordPage
                 case let .code(challenge, method): codePage(challenge, method)
                 }
             }
             .disabled(model.busy)
-            .navigationTitle(model.isPassword ? "Sign in" : "Two-step verification")
+            .navigationTitle(!model.isPassword ? "Two-step verification" : ServerChoice.inDemo ? "Demo" : "Sign in")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.cancel(); close() } }
@@ -47,7 +49,7 @@ struct NativeSignIn: View {
         }
         .navigationViewStyle(.stack)
         .interactiveDismissDisabled(model.busy)
-        .onAppear { typing = model.email.isEmpty ? .email : .password }
+        .onAppear { if !ServerChoice.inDemo { typing = model.email.isEmpty ? .email : .password } }
         .onChange(of: model.isPassword) { typing = $0 ? .password : .code } // VoiceOver goes along
         .onChange(of: model.busy) { busy in
             // A field that can't be used loses the cursor, and SwiftUI doesn't notice: let go of it first.
@@ -82,6 +84,19 @@ struct NativeSignIn: View {
             NavigationLink("Forgot your password?") { ForgotPasswordView(model: model) }
             NavigationLink("Create an account") { NewAccountView(model: model) }
         }
+        if ServerChoice.demo != nil {
+            Section { Button("Try the demo") { model.startDemo() } } header: { Text("No invite?").textCase(nil) } footer: {
+                Text("Listen with songs by TOPSHELF BEATZ. You need no account.")
+            }
+        }
+    }
+
+    /// In the demo, when its guest is gone.
+    @ViewBuilder private var demoPage: some View {
+        Section { Button("Start the demo again") { model.startDemo() } } footer: {
+            VStack(alignment: .leading, spacing: 8) { problem; Text("Your guest account has ended. You get a new one.") }
+        }
+        Section { Button("I have an account") { model.leaveDemo() } }
     }
 
     @ViewBuilder private func codePage(_ challenge: SignInClient.Challenge, _ method: SignInClient.Method) -> some View {
@@ -192,6 +207,8 @@ extension NativeSignIn {
         /// Whose sign-in ended, when it's a second time.
         let again: String?
         var done: () -> Void = {}
+        /// Close the sheet, and then something.
+        var closed: (@escaping () -> Void) -> Void = { _ in }
 
         private let session: AIDJSession, client: SignInClient, web: WebCookieJar?
         private var task: Task<Void, Never>?
@@ -257,6 +274,18 @@ extension NativeSignIn {
 
         func createAccount(_ name: String, _ password: String) {
             run { [self] in await finish(try await client.createAccount(name: name, email: email, password: password)) }
+        }
+
+        // The app goes to the other server.
+        func startDemo() { run { [self] in try await NativeAudioPlugin.shared?.startDemo(); closed {} } }
+        func leaveDemo() {
+            closed {
+                Task { @MainActor in
+                    guard let p = NativeAudioPlugin.shared else { return }
+                    await p.leaveDemo()
+                    if p.signIn?.credential == nil { p.showSignIn() }
+                }
+            }
         }
 
         func forgetProblem() { problem = nil }

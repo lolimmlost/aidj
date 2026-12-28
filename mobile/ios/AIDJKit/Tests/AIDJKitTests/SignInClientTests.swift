@@ -74,6 +74,16 @@ final class SignInClientTests: XCTestCase {
 
     override func setUp() { FakeAuthServer.reset() }
 
+    func testAGuestOfTheDemo() async throws {
+        FakeAuthServer.replies["guest"] = .init(headers: ["Set-Auth-Token": token], body: #"{"ok":true,"user":\#(FakeAuthServer.user("g1"))}"#)
+        let s = try await client.guest()
+        XCTAssertEqual([s.account.id, s.token], ["g1", token])
+        XCTAssertEqual(FakeAuthServer.asked.map { $0.url!.path }, ["/api/demo/guest"])
+        XCTAssertEqual(FakeAuthServer.asked[0].httpMethod, "POST")
+        FakeAuthServer.replies["guest"] = .init(status: 503, body: #"{"code":"DEMO_FULL","error":"x"}"#)
+        do { _ = try await client.guest(); XCTFail("no guest") } catch { XCTAssertEqual((error as? SignInClient.Failure)?.words, "The demo is full for today. Come back tomorrow.") }
+    }
+
     private func failure(_ run: () async throws -> Void) async -> SignInClient.Failure? {
         do { try await run(); return nil } catch { return error as? SignInClient.Failure }
     }

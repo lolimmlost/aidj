@@ -34,7 +34,7 @@ export function isAppRequest(headers: Headers | undefined): boolean {
  * doesn't send that one, and two kinds of pages would pass above. An old Safari has no Sec-Fetch-* on a
  * GET, and inside the app a script can send requests through Capacitor's HTTP plugin.
  */
-function mayGetToken(headers: Headers | undefined): boolean {
+export function mayGetToken(headers: Headers | undefined): boolean {
   return isAppRequest(headers) && !getSessionCookie(headers!);
 }
 

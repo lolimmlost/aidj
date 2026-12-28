@@ -124,6 +124,25 @@ struct AccountView: View {
     }
 }
 
+/// Instead of the account, for a guest of the demo.
+@available(iOS 15.0, *)
+struct DemoView: View {
+    var close: () -> Void
+
+    var body: some View {
+        Form {
+            Section {
+                Text("You are listening as a guest, with songs by TOPSHELF BEATZ.")
+            } footer: { Text("What you like and your playlists stay as long as you use the app now and then.") }
+            Section {
+                Button("Leave the demo") { Task { await NativeAudioPlugin.shared?.leaveDemo(); close() } }
+            } footer: { Text("To sign in with your own account. The music stops; the demo is still there when you come back.") }
+        }
+        .navigationTitle("Demo")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 /// A password field that can show what is typed.
 @available(iOS 15.0, *)
 struct PasswordField: View {

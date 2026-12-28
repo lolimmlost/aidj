@@ -2,10 +2,10 @@
  * Demo guest accounts (server only): create one per visitor, delete them once they expire.
  * See demo-mode.ts for why each visitor gets their own account.
  */
-import { and, gte, inArray, like, lt, sql } from 'drizzle-orm';
+import { and, gt, gte, inArray, like, lt, notExists, sql } from 'drizzle-orm';
 import { getConfig } from '~/lib/config/config';
 import { db } from '~/lib/db';
-import { navidromeUsers, playlistSongs, user, userPlaylists, userPreferences } from '~/lib/db/schema';
+import { navidromeUsers, playlistSongs, session, user, userPlaylists, userPreferences } from '~/lib/db/schema';
 import { createDefaultPreferences } from '~/lib/utils/preference-merge';
 import { formatArtistTitle } from '~/lib/utils/song-artist-title';
 import topshelf from './topshelf-playlist.json';
@@ -127,15 +127,20 @@ async function deleteNavidromeAccounts(usernames: string[]): Promise<void> {
 }
 
 /**
- * Delete guests older than GUEST_TTL_MS: their Navidrome accounts, rows in tables that keep a
+ * Delete guests older than GUEST_TTL_MS, but not somebody who uses the iPhone app: a browser's session has a
+ * day at most, the app's has 90 from its last use, so one with more than two days left is the app's. Gone are their Navidrome accounts, rows in tables that keep a
  * user_id without a foreign key, then the users themselves (everything else cascades).
  */
 export async function deleteExpiredGuests(now = Date.now()): Promise<number> {
   const cutoff = new Date(now - GUEST_TTL_MS);
+  const inTheApp = db
+    .select({ id: session.id })
+    .from(session)
+    .where(and(sql`${session.userId} = ${user.id}`, gt(session.expiresAt, new Date(now + 2 * 24 * 60 * 60 * 1000))));
   const expired = await db
     .select({ id: user.id })
     .from(user)
-    .where(and(like(user.email, `%@${GUEST_EMAIL_DOMAIN}`), lt(user.createdAt, cutoff), sql`coalesce(${user.role}, 'user') <> 'admin'`));
+    .where(and(like(user.email, `%@${GUEST_EMAIL_DOMAIN}`), lt(user.createdAt, cutoff), notExists(inTheApp), sql`coalesce(${user.role}, 'user') <> 'admin'`));
   if (expired.length === 0) return 0;
   const ids = expired.map((u) => u.id);
 

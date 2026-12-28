@@ -159,7 +159,9 @@ struct SettingsView: View {
             Form {
                 notice
                 if NativeAudioPlugin.shared?.signIn?.credential != nil {
-                    Section { NavigationLink { AccountView(close: dismiss) } label: { Label("Account", systemImage: "person.crop.circle") } }
+                    Section { NavigationLink { if ServerChoice.inDemo { DemoView(close: dismiss) } else { AccountView(close: dismiss) } } label: {
+                        Label(ServerChoice.inDemo ? "Demo" : "Account", systemImage: "person.crop.circle")
+                    } }
                 }
                 onThisPhone
                 playback

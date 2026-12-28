@@ -6,6 +6,7 @@
 #
 # Settings (environment):
 #   CAP_SERVER_URL  required: the AIDJ server the app loads (your deployment)
+#   AIDJ_DEMO_URL   optional: the public demo's address. The sign-in sheet then has "Try the demo"
 #   BUILD_DIR       checkout that has the Capacitor CLI (default ~/src/aidj): a
 #                   branch without main's tar override, e.g. spike/capacitor-native-audio
 #                   (see mobile/README.md for why)
@@ -62,6 +63,8 @@ import UIKit
 import Capacitor
 
 class MainViewController: CAPBridgeViewController {
+    override func instanceDescriptor() -> InstanceDescriptor { ServerChoice.apply(to: super.instanceDescriptor()) }
+
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(NativeAudioPlugin())
     }
@@ -103,6 +106,7 @@ COMMIT=$(git -C "$NATIVE_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown
 plutil -replace AIDJBuild -string "${BUILD_NAME:-$COMMIT} · $(date '+%b %-d %H:%M')" "$PL"
 plutil -replace AIDJCommit -string "$COMMIT" "$PL"
 plutil -extract AIDJBuild raw "$PL"
+[ -z "${AIDJ_DEMO_URL:-}" ] || { plutil -replace AIDJDemoServer -string "$AIDJ_DEMO_URL" "$PL"; echo "demo: $AIDJ_DEMO_URL"; }
 
 step "cap sync ios"
 npx cap sync ios
