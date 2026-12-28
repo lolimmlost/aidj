@@ -212,7 +212,22 @@ function replays() {
   });
 }
 
+/** Where the two aren't the same. The last digits of a sine depend on the machine: a billionth is no difference. */
+function differences(a: unknown, b: unknown, at = ''): string[] {
+  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) <= 1e-9 ? [] : [`${at}: ${a}, in the file ${b}`];
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return a === b ? [] : [`${at}: ${JSON.stringify(a)}, in the file ${JSON.stringify(b)}`];
+  if (Array.isArray(a) !== Array.isArray(b)) return [`${at}: a list and not a list`];
+  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].flatMap((k) => differences(x[k], y[k], `${at}/${k}`));
+}
+
 describe("the iPhone app's Lab", () => {
+  it('sees a difference, but not one of the machine', () => {
+    expect(differences({ a: [1, 0.1 + 0.2] }, { a: [1, 0.3] })).toEqual([]);
+    expect(differences({ a: [1, 2], b: null }, { a: [1, 2.001, 3], b: 0 })).toHaveLength(3);
+    expect(differences([], {})).toHaveLength(1);
+  });
+
   it('goes by the same rules as this one', () => {
     const made = JSON.parse(JSON.stringify(make()));
     if (process.env.LAB_FIXTURE === 'write') {
@@ -220,6 +235,6 @@ describe("the iPhone app's Lab", () => {
       const lines = Object.entries(made).map(([k, v]) => `"${k}": [\n${(v as unknown[]).map((x) => JSON.stringify(x)).join(',\n')}\n]`);
       writeFileSync(FILE, `{\n${lines.join(',\n')}\n}\n`);
     }
-    expect(made).toEqual(JSON.parse(readFileSync(FILE, 'utf8')));
+    expect(differences(made, JSON.parse(readFileSync(FILE, 'utf8')))).toEqual([]);
   });
 });
