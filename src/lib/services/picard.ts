@@ -9,6 +9,7 @@ import { getConfig } from '@/lib/config/config';
 import { db } from '@/lib/db';
 import { user } from '@/lib/db/schema';
 import { parseRealArtistTitle } from '@/lib/utils/song-artist-title';
+import { catchUp } from './library-catch-up';
 import { findInLidarr, tellLidarr, wasWrongArtist, type LidarrFile } from './lidarr-correct';
 import { apiFetch, buildSubsonicUrl, getAuthToken } from './navidrome/core';
 import { getNavidromeUserCreds } from './navidrome-users';
@@ -178,8 +179,11 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Several saves in a row share a scan. Runs after the answer went out, so nobody waits for it. */
 let moves: Move[] = [];
 let running: Promise<void> | null = null;
+let lastOne: ReturnType<typeof setTimeout> | undefined;
+let catchingUp: Promise<void> = Promise.resolve();
 function follow(move: Move): void {
   moves.push(move);
+  clearTimeout(lastOne);
   running ??= (async () => {
     while (moves.length) {
       await wait(SETTLE_MS);
@@ -187,24 +191,30 @@ function follow(move: Move): void {
       moves = [];
       await afterMoves(batch).catch((e) => console.error('[picard] following moved songs failed:', e));
     }
-  })().finally(() => { running = null; });
+  })().finally(() => {
+    running = null;
+    clearTimeout(lastOne);
+    lastOne = setTimeout(() => { catchingUp = catchingUp.then(() => catchUp(scanIsDone)); }, QUIET_MS);
+  });
 }
 const SETTLE_MS = 5_000;
+const QUIET_MS = 2 * 60_000; // nothing saved for this long: that was the last one
+
+/** A scan that is running may be past a changed folder already, so what follows a change waits for it to end. */
+async function scanIsDone(pause = 3_000): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if ((await subsonic('getScanStatus'))?.scanStatus?.scanning === false) return;
+    await wait(pause);
+  }
+  throw new Error('Navidrome did not finish scanning');
+}
 
 /** Exported for the tests. */
 export async function afterMoves(batch: Move[], pause = 3_000): Promise<void> {
-  // A scan that is running may be past these folders already, so it has to end first.
-  const idle = async () => {
-    for (let i = 0; i < 200; i++) {
-      if ((await subsonic('getScanStatus'))?.scanStatus?.scanning === false) return;
-      await wait(pause);
-    }
-    throw new Error('Navidrome did not finish scanning');
-  };
-  await idle();
+  await scanIsDone(pause);
   await subsonic('startScan');
   await wait(pause);
-  await idle();
+  await scanIsDone(pause);
   for (const { oldId, fans, path, artist, title } of batch) {
     if (!oldId) continue; // it was never in the library
     try {

@@ -1,7 +1,7 @@
 /** Takes a deleted song out of everybody's likes and playlists. Plays stay: they happened. */
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
-import { likedSongsSync, playlistSongs, userPlaylists } from '@/lib/db/schema';
+import { likedSongsSync, playlistSongs, recommendationFeedback, userPlaylists } from '@/lib/db/schema';
 import { unstarSong } from './navidrome';
 import { getNavidromeUserCreds } from './navidrome-users';
 import { mirrorRemoveSong } from './playlist-navidrome-mirror';
@@ -10,6 +10,8 @@ import { mirrorRemoveSong } from './playlist-navidrome-mirror';
 export async function removeSongReferences(songId: string, fans: string[]): Promise<void> {
   const playlists = await db.transaction(async (tx) => {
     await tx.update(likedSongsSync).set({ isActive: 0 }).where(eq(likedSongsSync.songId, songId));
+    // The rating stays by artist and title. With the id, the reconciliation would move it to another copy of the song.
+    await tx.update(recommendationFeedback).set({ songId: null }).where(eq(recommendationFeedback.songId, songId));
     const rows = await tx.select({ id: userPlaylists.id, userId: userPlaylists.userId, navidromeId: userPlaylists.navidromeId }).from(playlistSongs)
       .innerJoin(userPlaylists, eq(playlistSongs.playlistId, userPlaylists.id)).where(eq(playlistSongs.songId, songId));
     const ids = [...new Set(rows.map((r) => r.id))];

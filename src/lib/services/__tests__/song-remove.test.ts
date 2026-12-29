@@ -29,5 +29,6 @@ it('takes the stars off, and one failing account does not stop the next', async 
   await removeSongReferences('s', ['ana', 'none', 'bo']);
   expect(m.unstar.mock.calls).toEqual([['s', { username: 'ana' }], ['s', { username: 'bo' }]]);
   expect(m.updated).toHaveBeenCalledWith({ isActive: 0 });
+  expect(m.updated).toHaveBeenCalledWith({ songId: null }); // the thumbs keep their artist and title
   expect(m.deleted).not.toHaveBeenCalled(); // it was in no playlist
 });

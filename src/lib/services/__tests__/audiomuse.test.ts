@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAudioFeatures, getSonicArtists, getSonicNeighbours, isAudioMuseConfigured, resetAudioMuseSession, sonicMatchScore, toMusicalKey } from '../audiomuse';
+import { getAudioFeatures, getSonicArtists, getSonicNeighbours, isAudioMuseConfigured, refreshAudioMuse, resetAudioMuseSession, sonicMatchScore, toMusicalKey } from '../audiomuse';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const loginOk = () => new Response(null, { status: 302, headers: { 'set-cookie': 'session=abc; HttpOnly; Path=/', location: '/' } });
@@ -23,6 +23,30 @@ describe('AudioMuse client', () => {
     const f = vi.fn();
     expect(await getSonicNeighbours({ title: 'x', artist: 'y' }, 5, f as unknown as typeof fetch)).toEqual([]);
     expect(f).not.toHaveBeenCalled();
+  });
+
+  it('aligns, waits for that, and starts an analysis of all albums once nothing else runs', async () => {
+    const states = ['PROGRESS', 'SUCCESS'], starts = [409, 409, 202], asked: string[] = [];
+    const f = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/auth')) return loginOk();
+      asked.push(new URL(url).pathname);
+      if (url.endsWith('/align')) return json({ task_id: 't1' }, 202);
+      if (url.includes('/status/')) return json({ state: states.shift() });
+      expect(JSON.parse(String(init?.body))).toEqual({ num_recent_albums: 0 });
+      return json({}, starts.shift());
+    });
+    expect(await refreshAudioMuse(0, f as unknown as typeof fetch)).toBe('started');
+    expect(asked).toEqual(['/api/servers/align', '/api/status/t1', '/api/status/t1', ...Array(3).fill('/api/analysis/start')]);
+  });
+
+  it('starts the analysis on a version without align, and gives up on an error', async () => {
+    let start = 202;
+    const f = vi.fn(async (url: string) => (url.endsWith('/auth') ? loginOk() : url.endsWith('/align') ? json({}, 404) : json({}, start)));
+    expect(await refreshAudioMuse(0, f as unknown as typeof fetch)).toBe('started');
+    start = 500;
+    await expect(refreshAudioMuse(0, f as unknown as typeof fetch)).rejects.toThrow('HTTP 500');
+    delete process.env.AUDIOMUSE_URL;
+    expect(await refreshAudioMuse(0, f as unknown as typeof fetch)).toBe('off');
   });
 
   it('logs in once, sends the cookie, and maps neighbours by Navidrome id (minus the seed)', async () => {

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ apiFetch: vi.fn(), creds: vi.fn(), stars: vi.fn(), repoint: vi.fn(), find: vi.fn(), tell: vi.fn(), remove: vi.fn() }));
+const m = vi.hoisted(() => ({ apiFetch: vi.fn(), creds: vi.fn(), stars: vi.fn(), repoint: vi.fn(), find: vi.fn(), tell: vi.fn(), remove: vi.fn(), catchUp: vi.fn() }));
 vi.mock('@/lib/db', () => ({ db: { select: () => ({ from: async () => [{ id: 'admin' }, { id: 'ana' }, { id: 'new' }] }) } }));
 vi.mock('../navidrome/core', () => ({ apiFetch: m.apiFetch, getAuthToken: async () => 't', buildSubsonicUrl: (e: string) => new URL(`http://nd/rest/${e}`) }));
 vi.mock('../navidrome-users', () => ({ getNavidromeUserCreds: m.creds }));
 vi.mock('../song-repoint', () => ({ loadStarState: m.stars, repointSongId: m.repoint }));
 
+vi.mock('../library-catch-up', () => ({ catchUp: m.catchUp }));
 vi.mock('../song-remove', () => ({ removeSongReferences: m.remove }));
 vi.mock('../lidarr-correct', () => ({ findInLidarr: m.find, tellLidarr: m.tell, wasWrongArtist: (a: string, b: string) => a !== b }));
 vi.mock('@/lib/config/config', () => ({ getConfig: () => ({ lidarrUrl: 'http://lidarr' }) }));
@@ -43,6 +44,19 @@ describe('saving a download', () => {
     m.stars.mockImplementation(async () => ({ starred: new Set(), ghosts: new Set() })); // Navidrome hides Ana's star now
     await vi.advanceTimersByTimeAsync(20_000);
     expect(m.repoint.mock.calls.map(([i]) => [i.userId, i.oldId, i.newId, i.navidrome, i.stars?.starred.has('old')])).toEqual([['admin', 'old', 'fresh', true, false], ['ana', 'old', 'fresh', true, true], ['new', 'old', 'fresh', false, undefined]]);
+  });
+
+  it('catches up once, after the last of several saves', async () => {
+    vi.useFakeTimers();
+    m.apiFetch.mockResolvedValue([]);
+    m.catchUp.mockResolvedValue(undefined);
+    await vi.advanceTimersByTimeAsync(600_000); // nothing left of the other tests
+    m.catchUp.mockClear();
+    const save = () => saveDownload('_metube/a.mp3', 'a', { title: 'Glow', artist: 'Nova Kite' });
+    for (let i = 0; i < 3; i++) { await save(); await vi.advanceTimersByTimeAsync(100_000); }
+    expect(m.catchUp).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(m.catchUp).toHaveBeenCalledTimes(1);
   });
 
   it('changes nothing when Navidrome does not answer', async () => {

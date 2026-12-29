@@ -78,24 +78,59 @@ async function session(fetchImpl: typeof fetch, renew = false): Promise<string |
   return cookie;
 }
 
-async function getJson(path: string, params: Record<string, string>, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+/** Null when there is no AudioMuse, or it refuses the login. */
+async function call(path: string, init: RequestInit, fetchImpl: typeof fetch): Promise<Response | null> {
   const s = settings();
   if (!s) return null;
-  const qs = new URLSearchParams(params).toString();
   for (let attempt = 0; attempt < 2; attempt++) {
     const c = await session(fetchImpl, attempt > 0);
     if (c === null) return null;
-    const res = await fetchImpl(`${s.url}${path}?${qs}`, {
-      headers: c ? { Cookie: c } : {},
+    const res = await fetchImpl(`${s.url}${path}`, {
+      ...init,
+      headers: { ...init.headers, ...(c && { Cookie: c }) },
       redirect: 'manual',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (res.status === 401 || (res.status >= 300 && res.status < 400)) continue; // session expired: log in again
-    if (res.status === 404) return null; // a song or artist it hasn't analysed (yet)
-    if (!res.ok) throw new Error(`AudioMuse ${path} HTTP ${res.status}`);
-    return res.json();
+    return res;
   }
   return null;
+}
+
+async function getJson(path: string, params: Record<string, string>, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+  const res = await call(`${path}?${new URLSearchParams(params)}`, {}, fetchImpl);
+  if (!res || res.status === 404) return null; // a song or artist it hasn't analysed (yet)
+  if (!res.ok) throw new Error(`AudioMuse ${path} HTTP ${res.status}`);
+  return res.json();
+}
+
+const post = (path: string, body: unknown, fetchImpl: typeof fetch) =>
+  call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, fetchImpl);
+
+const UNFINISHED = new Set(['PENDING', 'STARTED', 'PROGRESS', 'QUEUED']);
+
+/**
+ * Has AudioMuse match moved songs to what it knows ("Align"), then analyse the songs that are new to it. Its other
+ * work goes first: it takes one big task at a time, so this asks again for up to six hours.
+ */
+export async function refreshAudioMuse(pause = 60_000, fetchImpl: typeof fetch = fetch): Promise<'started' | 'busy' | 'off'> {
+  if (!isAudioMuseConfigured()) return 'off';
+  const wait = () => new Promise((r) => setTimeout(r, pause));
+  const align = await post('/api/servers/align', {}, fetchImpl); // older versions don't have it, and the analysis finds the songs too
+  const id = align?.status === 202 ? ((await align.json()) as { task_id?: string }).task_id : undefined;
+  for (let i = 0; id && i < 60; i++) {
+    await wait();
+    const task = (await getJson(`/api/status/${encodeURIComponent(id)}`, {}, fetchImpl).catch(() => ({ state: 'PENDING' }))) as { state?: string } | null;
+    if (!UNFINISHED.has(String(task?.state).toUpperCase())) break;
+  }
+  for (let i = 0; i < 360; i++) {
+    const res = await post('/api/analysis/start', { num_recent_albums: 0 }, fetchImpl); // 0: every album. It skips what it knows.
+    if (!res) throw new Error('AudioMuse refused the login');
+    if (res.ok) return 'started';
+    if (res.status !== 409) throw new Error(`AudioMuse did not start the analysis: HTTP ${res.status}`);
+    await wait();
+  }
+  return 'busy';
 }
 
 const asList = (data: unknown): Record<string, unknown>[] => {
