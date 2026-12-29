@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import type { LibrarySong, TagMatch, TagPick } from '@/lib/services/tag-fix';
+import { SongRow } from './SongRow';
 
 const ROOT_KEY = 'aidj-picard-music-folder';
 const savedRoot = () => (typeof window === 'undefined' ? '' : window.localStorage.getItem(ROOT_KEY) ?? '');
@@ -19,14 +20,16 @@ const get = async <T,>(params: Record<string, string>): Promise<T> => (await (aw
 export const length = (s: number) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '');
 export const line = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' · ');
 
+export interface Now { album: string; genre: string; year: string }
 /** `source: 'you'` is what was typed. */
 export type Choice = Omit<TagMatch, 'source'> & { source: TagMatch['source'] | 'you' };
-const typed = (artist: string, title: string): Choice => ({ source: 'you', artist, title, albumArtist: '', album: '', date: '', genre: '', duration: 0, sure: false, link: `${artist}\n${title}` });
+const typed = (artist: string, title: string, { album, genre, year }: Now): Choice => ({ source: 'you', artist, title, albumArtist: '', album: album.trim(), date: year.trim(), genre: genre.trim(), duration: 0, sure: false, link: `${artist}\n${title}` });
 export const pickOf = (songId: string, { title, artist, albumArtist, album, date, genre, isrc, recordingId, releaseId }: Choice): TagPick => ({ songId, title, artist, albumArtist, album, date, genre, isrc, recordingId, releaseId });
 
-/** With `save` a tap does it right away, instead of picking it for the file. */
-export function Matches({ song, chosen, onPick, save, busy }: { song: Pick<LibrarySong, 'search' | 'duration'>; chosen?: Choice; onPick: (m: Choice) => void; save?: boolean; busy?: boolean }) {
-  const [verb, done] = save ? ['Save', 'Saved'] : ['Pick', 'Picked'];
+/** With `now`, the song's other tags, a tap saves right away, instead of picking it for the file. */
+export function Matches({ song, chosen, onPick, now, busy }: { song: Pick<LibrarySong, 'search' | 'duration'>; chosen?: Choice; onPick: (m: Choice) => void; now?: Now; busy?: boolean }) {
+  const [rest, setRest] = useState<Now>(now ?? { album: '', genre: '', year: '' });
+  const [verb, done] = now ? ['Save', 'Saved'] : ['Pick', 'Picked'];
   const [artist, setArtist] = useState(song.search.artist);
   const [title, setTitle] = useState(song.search.title);
   const [wanted, setWanted] = useState(song.search);
@@ -41,8 +44,11 @@ export function Matches({ song, chosen, onPick, save, busy }: { song: Pick<Libra
       <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim()) setWanted({ artist: artist.trim(), title: title.trim() }); }}>
         <Input className="flex-1 min-w-36" aria-label="Artist to look for" placeholder="Artist" value={artist} onChange={(e) => setArtist(e.target.value)} />
         <Input className="flex-1 min-w-36" aria-label="Title to look for" placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
+        {now && (['album', 'genre', 'year'] as const).map((k) => (
+          <Input key={k} className={k === 'album' ? 'flex-1 min-w-36' : 'w-28'} aria-label={`${k[0].toUpperCase()}${k.slice(1)}`} placeholder={`${k[0].toUpperCase()}${k.slice(1)}`} value={rest[k]} onChange={(e) => setRest({ ...rest, [k]: e.target.value })} />
+        ))}
         <Button type="submit" variant="outline">Look again</Button>
-        <Button type="button" variant="outline" disabled={busy || !artist.trim() || !title.trim()} onClick={() => onPick(typed(artist.trim(), title.trim()))}>{save ? 'Save what I typed' : 'Use what I typed'}</Button>
+        <Button type="button" variant="outline" disabled={busy || !artist.trim() || !title.trim()} onClick={() => onPick(typed(artist.trim(), title.trim(), rest))}>{now ? 'Save what I typed' : 'Use what I typed'}</Button>
       </form>
       {found.isPending && <p role="status" className="text-sm text-muted-foreground">Looking… MusicBrainz can take 15 seconds.</p>}
       {found.error && <p role="alert" className="text-sm text-destructive">{found.error.message}</p>}
@@ -78,7 +84,8 @@ export function FixTags() {
   const [open, setOpen] = useState<string | null>(null);
   const [picks, setPicks] = useState<Map<string, Choice>>(new Map());
   const [root, setRoot] = useState(savedRoot);
-  const list = useQuery({ queryKey: ['tag-songs', q], queryFn: () => get<{ songs: LibrarySong[] }>({ q }) });
+  const list = useQuery({ queryKey: ['tag-songs', q], queryFn: () => get<{ songs: LibrarySong[]; picard: boolean }>({ q }), refetchOnWindowFocus: false });
+  const direct = !!list.data?.picard;
 
   const save = useMutation({
     mutationFn: async () => {
@@ -102,7 +109,7 @@ export function FixTags() {
 
   return (
     <div className="space-y-4">
-      <Card className="px-4 sm:px-6 py-4 space-y-3">
+      {list.data && !direct && <Card className="px-4 sm:px-6 py-4 space-y-3">
         <h2 className="font-semibold text-sm">{picks.size === 1 ? '1 song picked' : `${picks.size} songs picked`}</h2>
         <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
           <Input className="flex-1 min-w-52" aria-label="Your music folder, as Picard's computer sees it" placeholder="Music folder on Picard's computer, like /Volumes/music" value={root} onChange={(e) => setRoot(e.target.value)} required />
@@ -113,9 +120,10 @@ export function FixTags() {
         </p>
         {save.error && <p role="alert" className="text-sm text-destructive">{save.error.message}</p>}
         {save.isSuccess && <p role="status" className="text-sm">The file is in your downloads.{save.data > 0 && ` ${save.data} of the songs left the library and are not in it.`}</p>}
-      </Card>
+      </Card>}
 
       <Card className="overflow-hidden">
+        <h2 className="px-4 sm:px-6 pt-4 font-semibold text-sm">Your library</h2>
         <form className="flex gap-2 px-4 sm:px-6 py-4 border-b border-border" onSubmit={(e) => { e.preventDefault(); setOpen(null); setQ(words.trim()); }}>
           <Input type="search" aria-label="Find a song" placeholder="Find a song. Empty: the newest that need a look" value={words} onChange={(e) => setWords(e.target.value)} />
           <Button type="submit" variant="outline">Find</Button>
@@ -125,6 +133,7 @@ export function FixTags() {
         {list.data?.songs.length === 0 && <p className="px-4 sm:px-6 py-4 text-sm text-muted-foreground">{q ? 'No song has these words.' : 'The newest songs all look fine.'}</p>}
         <ul>
           {list.data?.songs.map((s) => {
+            if (direct) return <SongRow key={s.id} which={{ songId: s.id }} heading={`${s.artist} – ${s.title}`} detail={line(s.album, s.year, length(s.duration), ...s.problems)} song={s} />;
             const m = picks.get(s.id);
             return (
               <li key={s.id} className="border-b border-border/50">

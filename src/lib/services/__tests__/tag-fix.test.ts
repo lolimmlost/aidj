@@ -99,7 +99,7 @@ describe('the file for Picard', () => {
       apiFetch.mockResolvedValue([{ id: '1', path: 'a.mp3', title: 'Glow', artist: 'Nova Kite', album }]);
       return read((await sessionFor('/m', [pick])).file).items[0].metadata.tags;
     };
-    expect(await tags('LP')).toEqual({ title: ['Glow'], artist: ['Nova Kite'], albumartist: ['Nova Kite'], album: ['LP'], genre: ['House'] });
+    expect(await tags('LP')).toEqual({ title: ['Glow'], artist: ['Nova Kite'], album: ['LP'], genre: ['House'] });
     expect(await tags('Hits')).toMatchObject({ tracknumber: [] });
   });
 

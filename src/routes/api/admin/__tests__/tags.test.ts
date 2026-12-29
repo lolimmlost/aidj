@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({ getSession: vi.fn(), songsToFix: vi.fn(), findMatches: vi.fn(), sessionFor: vi.fn() }));
 vi.mock('~/lib/auth/auth', () => ({ auth: { api: { getSession: m.getSession } } }));
 vi.mock('~/lib/services/tag-fix', () => ({ songsToFix: m.songsToFix, findMatches: m.findMatches, sessionFor: m.sessionFor }));
+vi.mock('~/lib/services/picard', () => ({ picardIsSetUp: () => true }));
 
 import { GET, POST } from '../tags';
 

@@ -14,7 +14,7 @@ import { apiFetch } from './navidrome/core';
 import type { RawSong } from './navidrome/types';
 
 export interface LibrarySong {
-  id: string; title: string; artist: string; album: string; genre: string; duration: number;
+  id: string; title: string; artist: string; album: string; genre: string; year: string; duration: number;
   /** What to look for: the title of a YouTube download often holds the artist as well. */
   search: { artist: string; title: string };
   /** Why it is in the list. */
@@ -45,7 +45,7 @@ export function toLibrarySong(s: NativeSong): LibrarySong {
   if (!genre) problems.push('no genre');
   else if (!normalizeGenre(genre)) problems.push(`genre "${genre}"`);
   if (!s.mbzRecordingID) problems.push('not matched to MusicBrainz');
-  return { id: s.id, title, artist, album: s.album ?? '', genre, duration: s.duration ?? 0, search: parseRealArtistTitle(/unknown artist/i.test(artist) ? '' : artist, title), problems };
+  return { id: s.id, title, artist, album: s.album ?? '', genre, year: s.year ? String(s.year) : '', duration: s.duration ?? 0, search: parseRealArtistTitle(/unknown artist/i.test(artist) ? '' : artist, title), problems };
 }
 
 /** Songs by words, or without any the newest ones that need a look. */
@@ -61,6 +61,16 @@ export async function songsToFix(words: string): Promise<LibrarySong[]> {
 // --- Looking a song up ---
 
 const plain = (s: string) => s.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[([](?:feat|ft|with)\b.*?[)\]]/g, '').replace(/\s(?:feat|ft)\..*$/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+
+/** Whether two credits name an artist in common: "A" and "A feat. B" do. */
+export const artistsMatch = (a: string, b: string) => creditedArtists(a).some((name) => creditsArtist(b, name));
+
+/** Compares names without case, accents and punctuation. */
+export const sameName = (a: string, b: string) => plain(a) === plain(b);
+
+/** The same song on the same album, whatever else its tags say. */
+export const isSameSong = (pick: Omit<TagPick, 'songId'>, song: { title?: string; name?: string; artist?: string; album?: string }) =>
+  ([[pick.title, song.title || song.name], [pick.artist, song.artist], [pick.album || pick.title, song.album]] as const).every(([a, b]) => plain(a) === plain(b ?? ''));
 
 interface Wanted { artist: string; title: string; duration: number }
 
@@ -176,7 +186,7 @@ export function pathForPicard(root: string, path: string): string {
 export function newTags(pick: Omit<TagPick, 'songId'>, same = false): Record<string, string[]> {
   const tags: Record<string, string[]> = Object.fromEntries(same ? [] : OF_THE_OLD_SONG.map((k) => [k, []]));
   const set = {
-    title: pick.title, artist: pick.artist, albumartist: pick.albumArtist || pick.artist, album: pick.album || pick.title, date: pick.date, genre: pick.genre, isrc: pick.isrc,
+    title: pick.title, artist: pick.artist, albumartist: pick.albumArtist || (same ? '' : pick.artist), album: pick.album || pick.title, date: pick.date, genre: pick.genre, isrc: pick.isrc,
     musicbrainz_recordingid: pick.recordingId, musicbrainz_albumid: pick.releaseId,
   };
   for (const [k, v] of Object.entries(set)) if (v) tags[k] = [v];
@@ -200,8 +210,7 @@ export async function sessionFor(root: string, picks: TagPick[]): Promise<{ file
   const files = picks.flatMap((pick) => {
     const song = songs.get(pick.songId);
     if (!song?.path || song.missing) return [];
-    const same = ([[pick.title, song.title || song.name], [pick.artist, song.artist], [pick.album || pick.title, song.album]] as const).every(([a, b]) => plain(a) === plain(b ?? ''));
-    return [{ path: pathForPicard(root, song.path), pick, same }];
+    return [{ path: pathForPicard(root, song.path), pick, same: isSameSong(pick, song) }];
   });
   return { file: picardSession(files), gone: picks.length - files.length };
 }
