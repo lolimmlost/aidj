@@ -56,6 +56,7 @@ import { Route as PlaylistsIdRouteImport } from './routes/playlists/$id'
 import { Route as PlaylistsRecentRouteImport } from './routes/playlists/recent'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as TasksIndexRouteImport } from './routes/tasks/index'
+import { Route as ApiAdminDownloadsRouteImport } from './routes/api/admin/downloads'
 import { Route as ApiAdminInvitesRouteImport } from './routes/api/admin/invites'
 import { Route as ApiAdminStatsRouteImport } from './routes/api/admin/stats'
 import { Route as ApiAdminTagsRouteImport } from './routes/api/admin/tags'
@@ -452,6 +453,11 @@ const SettingsIndexRoute = SettingsIndexRouteImport.update({
 const TasksIndexRoute = TasksIndexRouteImport.update({
   id: '/tasks/',
   path: '/tasks/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAdminDownloadsRoute = ApiAdminDownloadsRouteImport.update({
+  id: '/api/admin/downloads',
+  path: '/api/admin/downloads',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAdminInvitesRoute = ApiAdminInvitesRouteImport.update({
@@ -1372,6 +1378,7 @@ export interface FileRoutesByFullPath {
   '/playlists/': typeof PlaylistsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/tasks/': typeof TasksIndexRoute
+  '/api/admin/downloads': typeof ApiAdminDownloadsRoute
   '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/admin/tags': typeof ApiAdminTagsRoute
@@ -1580,6 +1587,7 @@ export interface FileRoutesByTo {
   '/playlists': typeof PlaylistsIndexRoute
   '/settings': typeof SettingsIndexRoute
   '/tasks': typeof TasksIndexRoute
+  '/api/admin/downloads': typeof ApiAdminDownloadsRoute
   '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/admin/tags': typeof ApiAdminTagsRoute
@@ -1792,6 +1800,7 @@ export interface FileRoutesById {
   '/playlists/': typeof PlaylistsIndexRoute
   '/settings/': typeof SettingsIndexRoute
   '/tasks/': typeof TasksIndexRoute
+  '/api/admin/downloads': typeof ApiAdminDownloadsRoute
   '/api/admin/invites': typeof ApiAdminInvitesRoute
   '/api/admin/stats': typeof ApiAdminStatsRoute
   '/api/admin/tags': typeof ApiAdminTagsRoute
@@ -2004,6 +2013,7 @@ export interface FileRouteTypes {
     | '/playlists/'
     | '/settings/'
     | '/tasks/'
+    | '/api/admin/downloads'
     | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/admin/tags'
@@ -2212,6 +2222,7 @@ export interface FileRouteTypes {
     | '/playlists'
     | '/settings'
     | '/tasks'
+    | '/api/admin/downloads'
     | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/admin/tags'
@@ -2423,6 +2434,7 @@ export interface FileRouteTypes {
     | '/playlists/'
     | '/settings/'
     | '/tasks/'
+    | '/api/admin/downloads'
     | '/api/admin/invites'
     | '/api/admin/stats'
     | '/api/admin/tags'
@@ -2622,6 +2634,7 @@ export interface RootRouteChildren {
   PlaylistsIndexRoute: typeof PlaylistsIndexRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
   TasksIndexRoute: typeof TasksIndexRoute
+  ApiAdminDownloadsRoute: typeof ApiAdminDownloadsRoute
   ApiAdminInvitesRoute: typeof ApiAdminInvitesRoute
   ApiAdminStatsRoute: typeof ApiAdminStatsRoute
   ApiAdminTagsRoute: typeof ApiAdminTagsRoute
@@ -3090,6 +3103,13 @@ declare module '@tanstack/react-router' {
       path: '/tasks'
       fullPath: '/tasks/'
       preLoaderRoute: typeof TasksIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/admin/downloads': {
+      id: '/api/admin/downloads'
+      path: '/api/admin/downloads'
+      fullPath: '/api/admin/downloads'
+      preLoaderRoute: typeof ApiAdminDownloadsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/admin/invites': {
@@ -4444,6 +4464,7 @@ const rootRouteChildren: RootRouteChildren = {
   PlaylistsIndexRoute: PlaylistsIndexRoute,
   SettingsIndexRoute: SettingsIndexRoute,
   TasksIndexRoute: TasksIndexRoute,
+  ApiAdminDownloadsRoute: ApiAdminDownloadsRoute,
   ApiAdminInvitesRoute: ApiAdminInvitesRoute,
   ApiAdminStatsRoute: ApiAdminStatsRoute,
   ApiAdminTagsRoute: ApiAdminTagsRoute,

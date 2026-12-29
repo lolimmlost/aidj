@@ -1,6 +1,7 @@
 import { createFileRoute, redirect } from '@tanstack/react-router';
 import { Tags } from 'lucide-react';
 import { FixTags } from '@/components/admin/FixTags';
+import { NewDownloads } from '@/components/admin/NewDownloads';
 import { PageLayout } from '@/components/ui/page-layout';
 import { loginRedirect } from '~/lib/auth/login-redirect';
 
@@ -11,7 +12,10 @@ export const Route = createFileRoute('/admin/tags')({
   },
   component: () => (
     <PageLayout title="Fix tags" description="Say what a song really is, and let Picard save it" icon={<Tags className="h-5 w-5" />} backLink="/admin" backLabel="Admin">
-      <FixTags />
+      <div className="space-y-4">
+        <NewDownloads />
+        <FixTags />
+      </div>
     </PageLayout>
   ),
 });

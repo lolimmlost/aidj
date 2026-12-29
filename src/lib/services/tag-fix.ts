@@ -172,17 +172,20 @@ export function pathForPicard(root: string, path: string): string {
   return windows ? `${base}\\${path.replace(/\//g, '\\')}` : `${base}/${path}`;
 }
 
+/** The tags a pick stands for. An empty list takes a tag away. */
+export function newTags(pick: Omit<TagPick, 'songId'>, same = false): Record<string, string[]> {
+  const tags: Record<string, string[]> = Object.fromEntries(same ? [] : OF_THE_OLD_SONG.map((k) => [k, []]));
+  const set = {
+    title: pick.title, artist: pick.artist, albumartist: pick.albumArtist || pick.artist, album: pick.album || pick.title, date: pick.date, genre: pick.genre, isrc: pick.isrc,
+    musicbrainz_recordingid: pick.recordingId, musicbrainz_albumid: pick.releaseId,
+  };
+  for (const [k, v] of Object.entries(set)) if (v) tags[k] = [v];
+  return tags;
+}
+
 /** `same`: the file is this song on this album already, and only lacks things. Its track number and the like stay. */
 export function picardSession(files: { path: string; pick: TagPick; same?: boolean }[]): Buffer {
-  const items = files.map(({ path, pick, same }) => {
-    const tags: Record<string, string[]> = Object.fromEntries(same ? [] : OF_THE_OLD_SONG.map((k) => [k, []]));
-    const set = {
-      title: pick.title, artist: pick.artist, albumartist: pick.albumArtist || pick.artist, album: pick.album || pick.title, date: pick.date, genre: pick.genre, isrc: pick.isrc,
-      musicbrainz_recordingid: pick.recordingId, musicbrainz_albumid: pick.releaseId,
-    };
-    for (const [k, v] of Object.entries(set)) if (v) tags[k] = [v];
-    return { file_path: path, location: { type: 'unclustered' }, metadata: { tags } };
-  });
+  const items = files.map(({ path, pick, same }) => ({ file_path: path, location: { type: 'unclustered' }, metadata: { tags: newTags(pick, same) } }));
   // No options: they would overwrite Picard's own settings for renaming, moving and saving.
   const session = { version: 1, items, album_track_overrides: {}, album_overrides: {}, unmatched_albums: [], expanded_albums: [] };
   // JSON lets through a few characters that YAML doesn't.

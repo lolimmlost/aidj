@@ -9,22 +9,24 @@ import type { LibrarySong, TagMatch, TagPick } from '@/lib/services/tag-fix';
 const ROOT_KEY = 'aidj-picard-music-folder';
 const savedRoot = () => (typeof window === 'undefined' ? '' : window.localStorage.getItem(ROOT_KEY) ?? '');
 
-async function ask(query: string, init?: RequestInit): Promise<Response> {
-  const res = await fetch(`/api/admin/tags${query}`, { credentials: 'include', ...init });
+export async function ask(path: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(`/api/admin/${path}`, { credentials: 'include', ...init });
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.message ?? `The server refused this (${res.status}).`);
   return res;
 }
-const get = async <T,>(params: Record<string, string>): Promise<T> => (await (await ask(`?${new URLSearchParams(params)}`)).json()).data;
+const get = async <T,>(params: Record<string, string>): Promise<T> => (await (await ask(`tags?${new URLSearchParams(params)}`)).json()).data;
 
-const length = (s: number) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '');
-const line = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' · ');
+export const length = (s: number) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '');
+export const line = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' · ');
 
 /** `source: 'you'` is what was typed. */
-type Choice = Omit<TagMatch, 'source'> & { source: TagMatch['source'] | 'you' };
+export type Choice = Omit<TagMatch, 'source'> & { source: TagMatch['source'] | 'you' };
 const typed = (artist: string, title: string): Choice => ({ source: 'you', artist, title, albumArtist: '', album: '', date: '', genre: '', duration: 0, sure: false, link: `${artist}\n${title}` });
-const pickOf = (songId: string, { title, artist, albumArtist, album, date, genre, isrc, recordingId, releaseId }: Choice): TagPick => ({ songId, title, artist, albumArtist, album, date, genre, isrc, recordingId, releaseId });
+export const pickOf = (songId: string, { title, artist, albumArtist, album, date, genre, isrc, recordingId, releaseId }: Choice): TagPick => ({ songId, title, artist, albumArtist, album, date, genre, isrc, recordingId, releaseId });
 
-function Matches({ song, chosen, onPick }: { song: LibrarySong; chosen?: Choice; onPick: (m: Choice) => void }) {
+/** With `save` a tap does it right away, instead of picking it for the file. */
+export function Matches({ song, chosen, onPick, save, busy }: { song: Pick<LibrarySong, 'search' | 'duration'>; chosen?: Choice; onPick: (m: Choice) => void; save?: boolean; busy?: boolean }) {
+  const [verb, done] = save ? ['Save', 'Saved'] : ['Pick', 'Picked'];
   const [artist, setArtist] = useState(song.search.artist);
   const [title, setTitle] = useState(song.search.title);
   const [wanted, setWanted] = useState(song.search);
@@ -40,7 +42,7 @@ function Matches({ song, chosen, onPick }: { song: LibrarySong; chosen?: Choice;
         <Input className="flex-1 min-w-36" aria-label="Artist to look for" placeholder="Artist" value={artist} onChange={(e) => setArtist(e.target.value)} />
         <Input className="flex-1 min-w-36" aria-label="Title to look for" placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
         <Button type="submit" variant="outline">Look again</Button>
-        <Button type="button" variant="outline" disabled={!artist.trim() || !title.trim()} onClick={() => onPick(typed(artist.trim(), title.trim()))}>Use what I typed</Button>
+        <Button type="button" variant="outline" disabled={busy || !artist.trim() || !title.trim()} onClick={() => onPick(typed(artist.trim(), title.trim()))}>{save ? 'Save what I typed' : 'Use what I typed'}</Button>
       </form>
       {found.isPending && <p role="status" className="text-sm text-muted-foreground">Looking… MusicBrainz can take 15 seconds.</p>}
       {found.error && <p role="alert" className="text-sm text-destructive">{found.error.message}</p>}
@@ -61,7 +63,7 @@ function Matches({ song, chosen, onPick }: { song: LibrarySong; chosen?: Choice;
                   {line(m.album, m.date.slice(0, 4), m.genre, length(m.duration))} · <a className="underline" href={m.link} target="_blank" rel="noreferrer">{m.source}</a>{m.sure && ' · fits'}
                 </span>
               </span>
-              <Button size="sm" variant={on ? 'default' : 'outline'} aria-pressed={on} aria-label={`${on ? 'Picked' : 'Pick'} ${m.artist} – ${m.title} from ${m.source}`} onClick={() => onPick(m)}>{on ? 'Picked' : 'Pick'}</Button>
+              <Button size="sm" variant={on ? 'default' : 'outline'} aria-pressed={on} disabled={busy} aria-label={`${on ? done : verb} ${m.artist} – ${m.title} from ${m.source}`} onClick={() => onPick(m)}>{on ? done : verb}</Button>
             </li>
           );
         })}
@@ -80,7 +82,7 @@ export function FixTags() {
 
   const save = useMutation({
     mutationFn: async () => {
-      const res = await ask('', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ root, picks: [...picks].map(([id, m]) => pickOf(id, m)) }) });
+      const res = await ask('tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ root, picks: [...picks].map(([id, m]) => pickOf(id, m)) }) });
       const url = URL.createObjectURL(await res.blob());
       const a = Object.assign(document.createElement('a'), { href: url, download: `aidj-tags-${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')}.mbps.gz` });
       a.click();
