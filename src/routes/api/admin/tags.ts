@@ -1,13 +1,14 @@
 /**
  * Fix tags (Admin page). Admins only, as the files are everybody's. Changes nothing.
  *
- * GET  ?q=                           songs by words, or the newest that need a look: { data: { songs } }
+ * GET  ?q=                           songs by words, or the newest that need a look: { data: { songs, picard } }, `picard`: songs can be saved right away
  * GET  ?title=&artist=&duration=     what the song could be: { data: { matches, silent } }
  * POST { root, picks }               the choices as a session file for MusicBrainz Picard
  */
 import { createFileRoute } from '@tanstack/react-router';
 import { z } from 'zod';
 import { auth } from '~/lib/auth/auth';
+import { picardIsSetUp } from '~/lib/services/picard';
 import { findMatches, sessionFor, songsToFix } from '~/lib/services/tag-fix';
 
 const no = (status: number, message: string) => Response.json({ message }, { status });
@@ -34,7 +35,7 @@ async function GET({ request }: { request: Request }) {
   const title = p.get('title')?.trim();
   try {
     if (title) return Response.json({ data: await findMatches({ title, artist: p.get('artist')?.trim() ?? '', duration: Number(p.get('duration')) || 0 }) });
-    return Response.json({ data: { songs: await songsToFix(p.get('q') ?? '') } });
+    return Response.json({ data: { songs: await songsToFix(p.get('q') ?? ''), picard: picardIsSetUp() } });
   } catch {
     return no(502, "The music library didn't answer. Try again.");
   }

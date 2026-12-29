@@ -1287,3 +1287,20 @@ export async function refreshArtist(artistId: number): Promise<void> {
     body: JSON.stringify({ name: 'RefreshArtist', artistId }),
   });
 }
+
+/** Every artist, as far as it takes to find a file's. 10 MB on a big library: not for a page load. */
+export async function listArtistsForFiles(): Promise<LidarrArtistRecord[]> {
+  return reqFetch<LidarrArtistRecord[]>('/artist');
+}
+
+export async function listTrackFiles(artistId: number): Promise<Array<{ id: number; albumId: number; path: string }>> {
+  return reqFetch(`/trackfile?artistId=${artistId}`);
+}
+
+/** Ask Lidarr to look at one artist's folder: it forgets files that are gone, and adds no artists. */
+export async function rescanArtistFolder(artistId: number, path: string): Promise<void> {
+  await reqFetch('/command', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'RescanFolders', folders: [path], filter: 'known', addNewArtists: false, artistIds: [artistId] }),
+  });
+}

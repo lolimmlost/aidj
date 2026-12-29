@@ -1,6 +1,6 @@
 uuid = "6c1b7c1e-3f0a-4f0e-9a55-2d3f1b7a9e10"
 name = "AIDJ Save"
-description = "Lets AIDJ tag new downloads and move them into the music folder"
+description = "Lets AIDJ tag, move and delete songs"
 api = ["3.0"]
-version = "1.0.0"
+version = "1.1.0"
 license = "MIT"

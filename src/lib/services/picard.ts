@@ -1,17 +1,20 @@
 /**
- * New MeTube downloads, tagged and moved into the music folder by Picard: the plugin in tools/picard-plugin, inside the
- * Picard container. On with PICARD_URL and PICARD_KEY.
+ * Songs tagged, moved and deleted by Picard: the plugin in tools/picard-plugin, inside the Picard container. New MeTube
+ * downloads go into the music folder; songs in the library can stay where they are. On with PICARD_URL and PICARD_KEY.
  *
  * A moved file is a new song to Navidrome, with a new id. So after a save this has Navidrome scan, finds the song by its
  * new place, and moves everybody's likes, plays and playlist rows to it.
  */
+import { getConfig } from '@/lib/config/config';
 import { db } from '@/lib/db';
 import { user } from '@/lib/db/schema';
 import { parseRealArtistTitle } from '@/lib/utils/song-artist-title';
+import { findInLidarr, tellLidarr, wasWrongArtist, type LidarrFile } from './lidarr-correct';
 import { apiFetch, buildSubsonicUrl, getAuthToken } from './navidrome/core';
 import { getNavidromeUserCreds } from './navidrome-users';
 import { loadStarState, repointSongId } from './song-repoint';
-import { newTags, type TagPick } from './tag-fix';
+import { removeSongReferences } from './song-remove';
+import { isSameSong, newTags, type TagPick } from './tag-fix';
 
 export interface Download {
   path: string; added: number; title: string; artist: string; album: string; genre: string; duration: number;
@@ -38,6 +41,7 @@ async function picard<T>(path: string, body?: unknown): Promise<T> {
     throw new PicardError((e as Error).name === 'TimeoutError' ? "Picard didn't answer in time. Load the list again to see what it did." : "Picard isn't running, or AIDJ can't reach it.");
   }
   const answer = (await res.json().catch(() => null)) as (T & { message?: string }) | null;
+  if (res.status === 404 && answer?.message === 'Unknown.') throw new PicardError('The plugin in Picard is too old for this. Update it: tools/picard-plugin/README.md.');
   if (res.status === 401) throw new PicardError("Picard refused AIDJ's key. PICARD_KEY and AIDJ_PICARD_KEY must be the same.");
   if (!res.ok || !answer) throw new PicardError(answer?.message ?? `Picard answered with an error (${res.status}).`, res.status === 404 || res.status === 409 ? res.status : 502);
   return answer;
@@ -53,10 +57,11 @@ export async function newDownloads(): Promise<Download[]> {
 
 type Pick = Omit<TagPick, 'songId'>;
 
+const asTags = (pick: Pick, same = false) => Object.fromEntries(Object.entries(newTags(pick, same)).map(([k, v]) => [k, v[0] ?? '']));
+
 export async function saveDownload(path: string, title: string, pick: Pick): Promise<{ id: string; path: string }> {
-  const tags = Object.fromEntries(Object.entries(newTags(pick)).map(([k, v]) => [k, v[0] ?? '']));
   const before = await songBefore(path, title);
-  const saved = await picard<{ id: string; path: string }>('/save', { path, tags });
+  const saved = await picard<{ id: string; path: string }>('/save', { path, tags: asTags(pick) });
   follow({ ...before, path: saved.path, artist: pick.artist, title: pick.title });
   return saved;
 }
@@ -65,6 +70,56 @@ export async function undoDownload(id: string, moved: { path: string; artist: st
   const before = await songBefore(moved.path, moved.title);
   const back = await picard<{ path: string }>('/undo', { id });
   follow({ ...before, path: back.path, artist: moved.artist, title: moved.title });
+  return back;
+}
+
+// --- Songs in the library ---
+
+type LibraryRow = { id: string; path?: string; title?: string; name?: string; artist?: string; album?: string; missing?: boolean };
+
+async function librarySong(id: string) {
+  const [song] = (await apiFetch<LibraryRow[]>(`/api/song?id=${encodeURIComponent(id)}&_start=0&_end=1`).catch(() => { throw new PicardError(NOT_CHANGED); })) ?? [];
+  if (!song?.path || song.missing || song.id !== id) throw new PicardError('This song is no longer in the library. Search again.', 404);
+  return { ...song, path: song.path, title: song.title || song.name || '', artist: song.artist ?? '' };
+}
+
+/** Lidarr only gets told about it, so it never stops a change. What it says is for the person. */
+async function withLidarr(tell: boolean, song: { path: string; artist: string }): Promise<(unwanted: boolean) => Promise<string>> {
+  if (!tell || !getConfig().lidarrUrl) return async () => '';
+  const failed = (e: unknown) => { console.error('[picard] Lidarr:', e); return "Lidarr didn't answer, so it may download the old song again."; };
+  let file: LidarrFile | null = null, problem = '';
+  try { file = await findInLidarr(song.path, song.artist); } catch (e) { problem = failed(e); }
+  return async (unwanted) => problem || (file ? tellLidarr(file, unwanted).catch(failed) : "Lidarr doesn't have this song.");
+}
+
+export async function changeSong(songId: string, pick: Pick, { move, lidarr }: { move: boolean; lidarr: boolean }): Promise<{ id: string; path: string; lidarr: string }> {
+  const song = await librarySong(songId);
+  const wrong = wasWrongArtist(song.artist, pick.artist);
+  const fans = await whoStarred(songId);
+  const tell = await withLidarr(lidarr && (wrong || move), song);
+  const saved = await picard<{ id: string; path: string }>('/change', { path: song.path, tags: asTags(pick, isSameSong(pick, song)), move });
+  follow({ oldId: songId, fans, path: saved.path, artist: pick.artist, title: pick.title });
+  return { ...saved, lidarr: await tell(wrong) };
+}
+
+/** From the library by its id, or a new download by its path. */
+export async function deleteSong(which: { songId: string } | { path: string; title: string }, lidarr: boolean): Promise<{ id: string; lidarr: string }> {
+  const song = 'songId' in which ? await librarySong(which.songId) : { path: which.path, artist: '' };
+  const { oldId, fans } = 'songId' in which ? { oldId: which.songId, fans: await whoStarred(which.songId) } : await songBefore(which.path, which.title);
+  const tell = await withLidarr(lidarr && 'songId' in which, song);
+  const gone = await picard<{ id: string }>('/delete', { path: song.path });
+  if (oldId) await removeSongReferences(oldId, fans).catch((e) => console.error('[picard] taking the song out of likes and playlists failed:', e));
+  follow({ oldId: null, fans: [], path: song.path, artist: '', title: '' }); // only the scan
+  return { id: gone.id, lidarr: await tell(true) };
+}
+
+export interface Deleted { id: string; path: string; at: number }
+export const deletedSongs = async (): Promise<Deleted[]> => (await picard<{ deleted: Deleted[] }>('/deleted')).deleted;
+
+/** Its likes and playlist places don't come back. */
+export async function putBack(id: string): Promise<{ path: string }> {
+  const back = await picard<{ path: string }>('/undo', { id });
+  follow({ oldId: null, fans: [], path: back.path, artist: '', title: '' });
   return back;
 }
 
@@ -88,16 +143,27 @@ async function songAt(path: string, words: string): Promise<string | null> {
 async function songBefore(path: string, words: string): Promise<{ oldId: string | null; fans: string[] }> {
   try {
     const oldId = await songAt(path, words);
-    if (!oldId) return { oldId, fans: [] };
+    return { oldId, fans: oldId ? await whoStarred(oldId) : [] };
+  } catch (e) {
+    if (e instanceof PicardError) throw e;
+    console.error('[picard] looking the song up failed:', e);
+    throw new PicardError(NOT_CHANGED);
+  }
+}
+
+const NOT_CHANGED = "Navidrome didn't answer, so nothing was changed. Try again.";
+
+async function whoStarred(songId: string): Promise<string[]> {
+  try {
     const fans = await Promise.all((await db.select({ id: user.id }).from(user)).map(async ({ id }) => {
       const creds = await getNavidromeUserCreds(id);
       const stars = creds && (await loadStarState(creds).catch(() => null)); // one broken account must not stop everybody
-      return stars?.starred.has(oldId) ? [id] : [];
+      return stars?.starred.has(songId) ? [id] : [];
     }));
-    return { oldId, fans: fans.flat() };
+    return fans.flat();
   } catch (e) {
-    console.error('[picard] looking the song up failed:', e);
-    throw new PicardError("Navidrome didn't answer, so nothing was changed. Try again.");
+    console.error('[picard] looking up who likes the song failed:', e);
+    throw new PicardError(NOT_CHANGED);
   }
 }
 
