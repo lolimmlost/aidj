@@ -128,9 +128,12 @@ class Inbox:
 
     def _tidy(self, folder):
         """Takes away the folders a file leaves empty."""
-        while self._inside(folder, self.root) and folder != self.inbox and not os.listdir(folder):
-            os.rmdir(folder)
-            folder = os.path.dirname(folder)
+        try:
+            while self._inside(folder, self.root) and folder != self.inbox and not os.listdir(folder):
+                os.rmdir(folder)
+                folder = os.path.dirname(folder)
+        except OSError:  # an empty folder does no harm, and the song is done
+            pass
 
     @staticmethod
     def _stamp(path):
@@ -217,8 +220,11 @@ class Inbox:
         notes = []
         for name in os.listdir(self.backups) if os.path.isdir(self.backups) else []:
             if name.endswith('.json'):
-                with open(os.path.join(self.backups, name), encoding='utf-8') as f:
-                    note = json.load(f)
+                try:
+                    with open(os.path.join(self.backups, name), encoding='utf-8') as f:
+                        note = json.load(f)
+                except (OSError, ValueError):  # a full disk can leave half a note
+                    continue
                 note.setdefault('at', int(os.path.getmtime(os.path.join(self.backups, name))))  # from version 1.0
                 notes.append((name[: -len('.json')], note))
         return sorted(notes, key=lambda n: n[1]['at'], reverse=True)
@@ -228,12 +234,15 @@ class Inbox:
         old = [id for id, note in [n for n in notes if n[1]['to'] is not None][KEEP:]]
         old += [id for id, note in notes if note['to'] is None and time.time() - note['at'] > KEEP_DELETED]
         for id in old:
-            os.remove(os.path.join(self.backups, id))
-            os.remove(os.path.join(self.backups, id + '.json'))
+            for name in (id, id + '.json'):
+                try:
+                    os.remove(os.path.join(self.backups, name))
+                except OSError:
+                    pass
 
 
-def _tags(value):
-    if not isinstance(value, dict) or not value.get('title') or not value.get('artist'):
+def _tags(value, whole=True):
+    if not isinstance(value, dict) or (whole and not (value.get('title') and value.get('artist'))):
         raise Refused(400, 'A song needs a title and an artist.')
     if not all(isinstance(k, str) and TAG.match(k) and isinstance(v, str) and len(v) <= 1000 for k, v in value.items()):
         raise Refused(400, 'These are not tags.')
@@ -292,7 +301,7 @@ def _handler(inbox, key, log):
                     if self.path == '/save':
                         return inbox.save(str(body.get('path') or ''), _tags(body.get('tags')))
                     if self.path == '/change':
-                        return inbox.change(str(body.get('path') or ''), _tags(body.get('tags')), body.get('move') is True)
+                        return inbox.change(str(body.get('path') or ''), _tags(body.get('tags'), whole=False), body.get('move') is True)
                     if self.path == '/delete':
                         return inbox.delete(str(body.get('path') or ''))
                     if self.path == '/undo':

@@ -65,6 +65,9 @@ const plain = (s: string) => s.toLowerCase().normalize('NFKD').replace(/\p{M}/gu
 /** Whether two credits name an artist in common: "A" and "A feat. B" do. */
 export const artistsMatch = (a: string, b: string) => creditedArtists(a).some((name) => creditsArtist(b, name));
 
+/** Compares names without case, accents and punctuation. */
+export const sameName = (a: string, b: string) => plain(a) === plain(b);
+
 /** The same song on the same album, whatever else its tags say. */
 export const isSameSong = (pick: Omit<TagPick, 'songId'>, song: { title?: string; name?: string; artist?: string; album?: string }) =>
   ([[pick.title, song.title || song.name], [pick.artist, song.artist], [pick.album || pick.title, song.album]] as const).every(([a, b]) => plain(a) === plain(b ?? ''));
@@ -183,7 +186,7 @@ export function pathForPicard(root: string, path: string): string {
 export function newTags(pick: Omit<TagPick, 'songId'>, same = false): Record<string, string[]> {
   const tags: Record<string, string[]> = Object.fromEntries(same ? [] : OF_THE_OLD_SONG.map((k) => [k, []]));
   const set = {
-    title: pick.title, artist: pick.artist, albumartist: pick.albumArtist || pick.artist, album: pick.album || pick.title, date: pick.date, genre: pick.genre, isrc: pick.isrc,
+    title: pick.title, artist: pick.artist, albumartist: pick.albumArtist || (same ? '' : pick.artist), album: pick.album || pick.title, date: pick.date, genre: pick.genre, isrc: pick.isrc,
     musicbrainz_recordingid: pick.recordingId, musicbrainz_albumid: pick.releaseId,
   };
   for (const [k, v] of Object.entries(set)) if (v) tags[k] = [v];

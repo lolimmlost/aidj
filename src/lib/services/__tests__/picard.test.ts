@@ -8,7 +8,7 @@ vi.mock('../song-repoint', () => ({ loadStarState: m.stars, repointSongId: m.rep
 
 vi.mock('../library-catch-up', () => ({ catchUp: m.catchUp }));
 vi.mock('../song-remove', () => ({ removeSongReferences: m.remove }));
-vi.mock('../lidarr-correct', () => ({ findInLidarr: m.find, tellLidarr: m.tell, wasWrongArtist: (a: string, b: string) => a !== b }));
+vi.mock('../lidarr-correct', () => ({ findInLidarr: m.find, tellLidarr: m.tell, wasWrongArtist: (a: string, b: string) => !b.startsWith(a) }));
 vi.mock('@/lib/config/config', () => ({ getConfig: () => ({ lidarrUrl: 'http://lidarr' }) }));
 
 import { afterMoves, changeSong, deleteSong, newDownloads, saveDownload } from '../picard';
@@ -77,7 +77,7 @@ describe('saving a download', () => {
 });
 
 describe('a song in the library', () => {
-  const row = { id: 'old', path: 'Wrong Band/Old/Glow.mp3', title: 'Glow', artist: 'Wrong Band', album: 'Old' }, inLidarr = { artistId: 1 };
+  const row = { id: 'old', path: 'Wrong Band/Old/Glow.mp3', title: 'Glow', artist: 'Wrong Band', album: 'Old', genre: 'Rock', year: 2017 }, inLidarr = { artistId: 1 };
   beforeEach(() => { vi.useFakeTimers(); m.apiFetch.mockResolvedValue([row]); m.find.mockResolvedValue(inLidarr); m.tell.mockResolvedValue('Told.'); m.remove.mockResolvedValue(undefined); });
   afterEach(() => vi.runAllTimersAsync());
 
@@ -90,7 +90,9 @@ describe('a song in the library', () => {
 
   it('keeps its track number when it is the same song, and Lidarr is left alone', async () => {
     await changeSong('old', { title: 'Glow', artist: 'Wrong Band', album: 'Old', genre: 'House' }, { move: false, lidarr: true });
-    expect(sent.tags).not.toHaveProperty('tracknumber');
+    expect(sent.tags).toEqual({ genre: 'House' }); // not the album artist, a full date or several artists either
+    await changeSong('old', { title: 'Glow (Live)', artist: 'Wrong Band', album: 'Old', genre: 'Rock', date: '2017' }, { move: false, lidarr: true });
+    expect(sent.tags).toEqual({ title: 'Glow (Live)' });
     expect(m.find).not.toHaveBeenCalled();
   });
 

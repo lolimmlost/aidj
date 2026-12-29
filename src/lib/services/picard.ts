@@ -15,7 +15,7 @@ import { apiFetch, buildSubsonicUrl, getAuthToken } from './navidrome/core';
 import { getNavidromeUserCreds } from './navidrome-users';
 import { loadStarState, repointSongId } from './song-repoint';
 import { removeSongReferences } from './song-remove';
-import { isSameSong, newTags, type TagPick } from './tag-fix';
+import { newTags, sameName, type TagPick } from './tag-fix';
 
 export interface Download {
   path: string; added: number; title: string; artist: string; album: string; genre: string; duration: number;
@@ -76,7 +76,7 @@ export async function undoDownload(id: string, moved: { path: string; artist: st
 
 // --- Songs in the library ---
 
-type LibraryRow = { id: string; path?: string; title?: string; name?: string; artist?: string; album?: string; missing?: boolean };
+type LibraryRow = { id: string; path?: string; title?: string; name?: string; artist?: string; album?: string; genre?: string; year?: number; missing?: boolean };
 
 async function librarySong(id: string) {
   const [song] = (await apiFetch<LibraryRow[]>(`/api/song?id=${encodeURIComponent(id)}&_start=0&_end=1`).catch(() => { throw new PicardError(NOT_CHANGED); })) ?? [];
@@ -93,12 +93,24 @@ async function withLidarr(tell: boolean, song: { path: string; artist: string })
   return async (unwanted) => problem || (file ? tellLidarr(file, unwanted).catch(failed) : "Lidarr doesn't have this song.");
 }
 
+/**
+ * A correction on the same album keeps the track number and the like. And what wasn't changed isn't written: Navidrome
+ * shows a year for a full date, and one name for several artists or genres.
+ */
+function correction(pick: Pick, song: LibraryRow & { title: string; artist: string }): Record<string, string> {
+  const same = !!song.album && sameName(pick.album || pick.title, song.album) && !wasWrongArtist(song.artist, pick.artist);
+  const tags = asTags(pick, same);
+  const now = { title: song.title, artist: song.artist, album: song.album, genre: song.genre, date: song.year ? String(song.year) : '' };
+  for (const [k, v] of Object.entries(now)) if ((same || k === 'genre') && tags[k] === v) delete tags[k];
+  return tags;
+}
+
 export async function changeSong(songId: string, pick: Pick, { move, lidarr }: { move: boolean; lidarr: boolean }): Promise<{ id: string; path: string; lidarr: string }> {
   const song = await librarySong(songId);
   const wrong = wasWrongArtist(song.artist, pick.artist);
   const fans = await whoStarred(songId);
   const tell = await withLidarr(lidarr && (wrong || move), song);
-  const saved = await picard<{ id: string; path: string }>('/change', { path: song.path, tags: asTags(pick, isSameSong(pick, song)), move });
+  const saved = await picard<{ id: string; path: string }>('/change', { path: song.path, tags: correction(pick, song), move });
   follow({ oldId: songId, fans, path: saved.path, artist: pick.artist, title: pick.title });
   return { ...saved, lidarr: await tell(wrong) };
 }
