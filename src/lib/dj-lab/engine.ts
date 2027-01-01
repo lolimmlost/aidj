@@ -293,6 +293,29 @@ export class LabEngine {
     return this.ctx;
   }
 
+  /**
+   * What the speakers get, for the visuals, as late as they get it. It only listens: the set's own sound doesn't
+   * pass through it. Null before a set.
+   */
+  tapOutput(): { node: AnalyserNode; release(): void } | null {
+    const { ctx, masterOut } = this;
+    if (!ctx || !masterOut || this.snap.status === 'idle') return null;
+    const late = ctx.createDelay(1);
+    // a picture a moment early is fine, a late one isn't
+    late.delayTime.value = Math.min(1, Math.max(0, (ctx.outputLatency || 0) - 0.03));
+    const node = ctx.createAnalyser();
+    node.fftSize = 2048;
+    masterOut.connect(late);
+    late.connect(node);
+    return {
+      node,
+      release: () => {
+        masterOut.disconnect(late);
+        late.disconnect();
+      },
+    };
+  }
+
   /** Create/resume the AudioContext. Call synchronously inside a tap (iOS). */
   unlockAudio(): AudioContext {
     if (!this.ctx) {

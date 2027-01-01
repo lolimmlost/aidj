@@ -1,6 +1,8 @@
-import { AlertTriangle, Check, Circle, Loader2, Pause, Play, SkipForward } from 'lucide-react';
+import { AlertTriangle, AppWindow, Check, Circle, Loader2, Maximize, Pause, Play, SkipForward } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { openVisuals } from '@/lib/dj-lab/visuals/open';
 import { barTime } from '@/lib/dj-lab/analysis';
 import type { EngineSnapshot, LabEngine } from '@/lib/dj-lab/engine';
 import { fmtTime, useTicker } from './useLab';
@@ -55,6 +57,21 @@ export function LiveBar({ engine, snap }: { engine: LabEngine; snap: EngineSnaps
           <div className={cn('text-sm font-semibold tabular-nums', frozen && 'text-primary')}>{countdown}</div>
           <div className="text-[10px] text-muted-foreground">{next?.state === 'mixing' ? '' : 'to the mix'}</div>
         </div>
+        <Button size="icon" variant="ghost" className="size-8 shrink-0" onClick={() => openVisuals(engine, false)} aria-label="Visuals on the full screen" title="Visuals on the full screen (Esc to leave)">
+          <Maximize className="size-4" />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="hidden size-8 shrink-0 md:inline-flex"
+          onClick={() => {
+            if (!openVisuals(engine, true)) toast.error('The browser blocked the window: allow pop-ups for this site');
+          }}
+          aria-label="Visuals in their own window"
+          title="Visuals in their own window: for a second screen or OBS"
+        >
+          <AppWindow className="size-4" />
+        </Button>
         <RecButton engine={engine} snap={snap} />
         <Button
           size="icon"
