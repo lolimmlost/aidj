@@ -18,11 +18,14 @@ import { labLog, labLogSid, startLabLog } from '@/lib/dj-lab/log';
 import { announceTakeOver, clearResumePoint, onTakeOver, resumeSnapshot, subscribeResume, type ResumePoint } from '@/lib/dj-lab/resume';
 import { planResume } from '@/lib/dj-lab/resume-plan';
 import { watchAppPlayer } from '@/lib/dj-lab/app-player';
+import { overlayUrl, watchOverlay } from '@/lib/dj-lab/stream-overlay';
 import { autoPicker } from '@/lib/dj-lab/pick';
 import { useCrate, useHydrated, useLabEngine, useStarredIds } from '@/components/dj-lab/useLab';
 import { LabMix } from '@/components/dj-lab/LabMix';
 import { LabAB } from '@/components/dj-lab/LabAB';
 import { LabVotes } from '@/components/dj-lab/LabVotes';
+import { LabPads } from '@/components/dj-lab/LabPads';
+import { LabTimeline } from '@/components/dj-lab/LabTimeline';
 import { LiveBar } from '@/components/dj-lab/LiveBar';
 import { RecentSets } from '@/components/dj-lab/RecentSets';
 import { SetReview } from '@/components/dj-lab/SetReview';
@@ -87,6 +90,7 @@ function DJLab() {
   }, []);
 
   useEffect(() => watchAppPlayer(engine), [engine]);
+  useEffect(() => watchOverlay(engine), [engine]);
   // copy this device's analyses to the server once (the queue's beat sync and other devices read them)
   useEffect(() => {
     void syncGridsToServer();
@@ -140,6 +144,20 @@ function DJLab() {
 
   const live = snap.status !== 'idle';
 
+  const copyOverlay = async () => {
+    try {
+      const url = await overlayUrl();
+      try {
+        await navigator.clipboard.writeText(url);
+        toast.success('Address copied', { description: 'In OBS: add a Browser source with it, 1920 x 1080. Don’t share it: it shows what you play.' });
+      } catch {
+        window.prompt('The address for a Browser source in OBS (1920 x 1080)', url);
+      }
+    } catch (e) {
+      toast.error(`No overlay address: ${(e as Error).message}`);
+    }
+  };
+
   // When a set stops, offer to review its transitions (Proven / Needs work, or swipe away).
   const [reviewSet, setReviewSet] = useState<SavedSet | null>(null);
   const wasLiveRef = useRef(false);
@@ -164,6 +182,26 @@ function DJLab() {
   const [setupOpen, setSetupOpen] = useState(false);
   const showSetup = !live || setupOpen;
   const crateName = crates.data?.find((c) => c.id === crateId)?.name;
+  // also mid-set: the set plays on, and the next picks come from the new crate
+  const crateSelect = (
+    <Select value={crateId ?? undefined} onValueChange={chooseCrate}>
+      <SelectTrigger
+        size="sm"
+        aria-label="Crate"
+        className="min-w-0 flex-1 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
+      >
+        <SelectValue placeholder={crates.isLoading ? 'Loading playlists…' : 'Pick a crate (playlist)'} />
+      </SelectTrigger>
+      <SelectContent>
+        {crates.data?.map((c) => (
+          <SelectItem key={c.id} value={c.id}>
+            {c.name}
+            {c.songCount ? ` · ${c.songCount}` : ''}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
   const scanText = crate.loading
     ? 'Loading crate…'
     : crate.error
@@ -284,49 +322,42 @@ function DJLab() {
             </div>
             <div className="hidden md:contents">
               <LiveBar engine={engine} snap={snap} />
+              <LabTimeline engine={engine} snap={snap} />
+              <LabPads engine={engine} snap={snap} />
             </div>
           </>
         ) : (
-          <LiveBar engine={engine} snap={snap} />
+          <>
+            <LiveBar engine={engine} snap={snap} />
+            <LabTimeline engine={engine} snap={snap} />
+            <LabPads engine={engine} snap={snap} />
+          </>
         ))}
         <Card className="space-y-2 p-2.5">
           {live && (
-            <button
-              type="button"
-              onClick={() => setSetupOpen(!setupOpen)}
-              aria-expanded={showSetup}
-              className="flex w-full items-center gap-2 text-left text-xs text-muted-foreground"
-            >
-              <span className="min-w-0 flex-1 truncate tabular-nums">
-                <span className="font-medium text-foreground">{crateName ?? 'Crate'}</span> · {snap.setBpm} BPM ·{' '}
-                {snap.mode === 'dropchain' ? 'drop-chain' : 'classic'} · −{snap.defaults.tempoDown}…+{snap.defaults.tempoUp} %
-                {snap.autoLock ? ' · auto-lock' : ''}
-                {crate.scanning ? ` · ${scanText}` : ''}
-              </span>
-              <Settings2 className="size-3.5 shrink-0" />
-              <ChevronDown className={cn('size-4 shrink-0 transition-transform', showSetup && 'rotate-180')} />
-            </button>
+            <div className="flex items-center gap-2">
+              {!showSetup && crateSelect}
+              <button
+                type="button"
+                onClick={() => setSetupOpen(!setupOpen)}
+                aria-expanded={showSetup}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs text-muted-foreground"
+              >
+                <span className="min-w-0 flex-1 truncate tabular-nums">
+                  {snap.setBpm} BPM ·{' '}
+                  {snap.mode === 'dropchain' ? 'drop-chain' : 'classic'} · −{snap.defaults.tempoDown}…+{snap.defaults.tempoUp} %
+                  {snap.autoLock ? ' · auto-lock' : ''}
+                  {crate.scanning ? ` · ${scanText}` : ''}
+                </span>
+                <Settings2 className="size-3.5 shrink-0" />
+                <ChevronDown className={cn('size-4 shrink-0 transition-transform', showSetup && 'rotate-180')} />
+              </button>
+            </div>
           )}
           {showSetup && (
             <>
               <div className="flex items-center gap-2">
-                <Select value={crateId ?? undefined} onValueChange={chooseCrate}>
-                  <SelectTrigger
-                    size="sm"
-                    aria-label="Crate"
-                    className="min-w-0 flex-1 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
-                  >
-                    <SelectValue placeholder={crates.isLoading ? 'Loading playlists…' : 'Pick a crate (playlist)'} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {crates.data?.map((c) => (
-                      <SelectItem key={c.id} value={c.id}>
-                        {c.name}
-                        {c.songCount ? ` · ${c.songCount}` : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {crateSelect}
                 <Input
                   type="number"
                   inputMode="decimal"
@@ -337,7 +368,7 @@ function DJLab() {
                   placeholder="Auto"
                   disabled={live}
                   aria-label="Set tempo (BPM)"
-                  title="Set tempo: blank = the opener's own tempo"
+                  title={live ? 'While a set plays, only a tempo jump changes its tempo' : "Set tempo: blank = the opener's own tempo"}
                   onChange={(e) => {
                     const v = Number(e.target.value);
                     setTempoManual(true);
@@ -385,6 +416,9 @@ function DJLab() {
                   <Switch checked={snap.defaults.preferFirstDrop} onCheckedChange={(v) => engine.setDefaults({ preferFirstDrop: v })} />
                   1st drops
                 </label>
+                <button type="button" className="text-primary" title="What's playing and what's next, as a picture for OBS" onClick={() => void copyOverlay()}>
+                  Copy OBS overlay address
+                </button>
                 {phone && (
                   <label className="flex items-center gap-1.5" title="Hold the tracks in mono: half the memory, so long sets don't get the page closed. Applies from the next track.">
                     <Switch checked={snap.defaults.phoneMono} onCheckedChange={(v) => engine.setDefaults({ phoneMono: v })} />

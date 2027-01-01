@@ -293,6 +293,29 @@ export class LabEngine {
     return this.ctx;
   }
 
+  /**
+   * What the speakers get, for the visuals, as late as they get it. It only listens: the set's own sound doesn't
+   * pass through it. Null before a set.
+   */
+  tapOutput(): { node: AnalyserNode; release(): void } | null {
+    const { ctx, masterOut } = this;
+    if (!ctx || !masterOut || this.snap.status === 'idle') return null;
+    const late = ctx.createDelay(1);
+    // a picture a moment early is fine, a late one isn't
+    late.delayTime.value = Math.min(1, Math.max(0, (ctx.outputLatency || 0) - 0.03));
+    const node = ctx.createAnalyser();
+    node.fftSize = 2048;
+    masterOut.connect(late);
+    late.connect(node);
+    return {
+      node,
+      release: () => {
+        masterOut.disconnect(late);
+        late.disconnect();
+      },
+    };
+  }
+
   /** Create/resume the AudioContext. Call synchronously inside a tap (iOS). */
   unlockAudio(): AudioContext {
     if (!this.ctx) {
@@ -720,6 +743,20 @@ export class LabEngine {
     const replayed = this.replayQueue.find((e) => e.song.id === songId)?.recipe;
     const known = this.cur ? this.knownTake?.(this.cur.track.song.id, songId) : undefined;
     return { ...this.recipe(), ...known, ...replayed, ...this.snap.choices, ...extra };
+  }
+
+  /** The replayed set's songs still to come after the locked one, in the order auto-lock takes them. Your queue goes first. */
+  replayAhead(): LabSong[] {
+    const { snap } = this;
+    if (!snap.replay || !snap.autoLock) return [];
+    const gone = new Set([...snap.history.map((h) => h.song.id), ...this.skipped, snap.now?.song.id, snap.next?.song.id, ...snap.queue.map((q) => q.id)]);
+    const ahead: LabSong[] = [];
+    for (const { song } of this.replayQueue) {
+      if (gone.has(song.id)) continue;
+      gone.add(song.id);
+      ahead.push(song);
+    }
+    return ahead;
   }
 
   /** Stop following the replayed set: auto-lock goes back to its own picks. */

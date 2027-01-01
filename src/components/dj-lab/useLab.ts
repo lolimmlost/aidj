@@ -1,6 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { getLabEngine } from '@/lib/dj-lab/engine';
+import { getLabEngine, type EngineSnapshot } from '@/lib/dj-lab/engine';
 import { analyseSong, getCachedAnalysis, isPhone, loadCrate, loadStarredIds, MAX_TRACK_SEC, type LabSong } from '@/lib/dj-lab/crate';
 import { labLog } from '@/lib/dj-lab/log';
 import { memTestRunning } from '@/lib/dj-lab/memtest';
@@ -154,6 +154,36 @@ export function useCrate(crateId: string | null): CrateState {
     };
   }, [crateId]);
   return state;
+}
+
+type Pool = { song: LabSong; analysis: TrackAnalysis }[];
+
+/**
+ * The crate plus the queued songs from outside it, so the queue can say how those come in (a tempo jump moves
+ * the whole set). One at a time and never next to a lock; a phone, short of memory mid-set, only reads the cache.
+ */
+export function useQueuePool(pool: Pool, snap: EngineSnapshot): Pool {
+  // null: tried, without a result
+  const [extra, setExtra] = useState<ReadonlyMap<string, TrackAnalysis | null>>(new Map());
+  const inCrate = useMemo(() => new Set(pool.map((p) => p.song.id)), [pool]);
+  const missing = snap.next?.state === 'loading' ? undefined : snap.queue.find((s) => !inCrate.has(s.id) && !extra.has(s.id));
+  useEffect(() => {
+    if (!missing) return;
+    const load = new AbortController();
+    void (isPhone() ? getCachedAnalysis(missing.id) : analyseSong(missing, undefined, undefined, load.signal))
+      .catch(() => null)
+      .then((a) => {
+        if (!load.signal.aborted) setExtra((m) => new Map(m).set(missing.id, a));
+      });
+    return () => load.abort();
+  }, [missing]);
+  return useMemo(() => {
+    const more = snap.queue.flatMap((song) => {
+      const analysis = inCrate.has(song.id) ? null : extra.get(song.id);
+      return analysis ? [{ song, analysis }] : [];
+    });
+    return more.length ? [...pool, ...more] : pool;
+  }, [pool, inCrate, extra, snap.queue]);
 }
 
 export const fmtTime = (s: number) => {
