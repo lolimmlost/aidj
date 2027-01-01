@@ -17,6 +17,7 @@ import { getDeviceInfo } from '../utils/device';
 import { noteServerTime, serverIso, serverTime, stampAfter } from '../utils/server-clock';
 import { labLog, pageId } from '../dj-lab/log';
 import { isReleasedCopy, releaseReplacedCopy } from '../services/replaced-copy';
+import { externalAudioOwner } from '../utils/audio-owner';
 import { songSource } from '../player/song-source';
 import { toSyncSong } from '../types/sync';
 import type { PlaybackStateResponse } from '../types/sync';
@@ -712,7 +713,8 @@ export function handleIncomingMessage(
       // a newer copy of the app opened on this device (#445): a paused old copy lets go of the lock screen
       const byPage = typeof msg.byPage === 'string' ? msg.byPage : '?';
       releaseReplacedCopy(byPage, {
-        isPlaying: () => useAudioStore.getState().isPlaying,
+        // a Lab set plays without the store or an <audio>: reloading this copy would end it
+        isPlaying: () => useAudioStore.getState().isPlaying || externalAudioOwner() === 'lab',
         audios: () => Array.from(document.querySelectorAll('audio')),
         mediaSession: 'mediaSession' in navigator ? navigator.mediaSession : null,
         log: (ev, data) => labLog(ev, data, 'warn'),
