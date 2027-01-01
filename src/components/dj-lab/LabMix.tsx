@@ -13,9 +13,10 @@ import { loadVotes, lockRecord, newId, planRecord, saveVote } from '@/lib/dj-lab
 import { labLog } from '@/lib/dj-lab/log';
 import { splitByThumbs } from '@/lib/dj-lab/pick';
 import { DeckStrip, type StripMarker, type StripRegion } from './DeckStrip';
-import { fmtTime, useStarredIds, useTicker } from './useLab';
+import { fmtTime, useQueuePool, useStarredIds, useTicker } from './useLab';
 import { TransitionPicker } from './TransitionPicker';
 import { QueueCard } from './QueueCard';
+import { AddSong } from './AddSong';
 import { KnownExits, TakeLine, useKnownPair } from './KnownExits';
 import { useGlassUi } from '@/lib/hooks/useGlassUi';
 
@@ -176,6 +177,7 @@ export function LabMix({ engine, snap, pool }: { engine: LabEngine; snap: Engine
   // played, or queued already (#373): Up next leaves both out
   const played = useMemo(() => new Set([...snap.history.map((h) => h.song.id), ...snap.queue.map((q) => q.id)]), [snap.history, snap.queue]);
   const starred = useStarredIds();
+  const queuePool = useQueuePool(pool, snap);
   const glass = useGlassUi();
   const knownPair = useKnownPair(now?.song.id, next?.song.id);
   // thumbs out of the playing song, read when it starts: you can only give them once its successor has played
@@ -320,7 +322,9 @@ export function LabMix({ engine, snap, pool }: { engine: LabEngine; snap: Engine
       {/* glass phones show these in the overview above */}
       <KnownExits engine={engine} snap={snap} pool={pool} className={glass ? 'hidden md:block' : undefined} />
 
-      <QueueCard engine={engine} snap={snap} pool={pool} starred={starred} votes={votes} />
+      <QueueCard engine={engine} snap={snap} pool={queuePool} starred={starred} votes={votes} />
+
+      <AddSong engine={engine} snap={snap} />
 
       {/* candidates, a card per genre family */}
       <section id={UP_NEXT_ID} className="scroll-mt-32 space-y-1.5">

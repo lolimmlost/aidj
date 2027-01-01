@@ -122,6 +122,12 @@ export async function loadCrate(id: string): Promise<LabSong[]> {
   return (r.playlist?.entry ?? []).filter((s) => !s.isDir).map(toSong);
 }
 
+/** Songs anywhere in the library, by title or artist; whole DJ sets are left out as in a crate. */
+export async function searchLibrary(query: string): Promise<LabSong[]> {
+  const r = await subsonic<{ searchResult3?: { song?: SubsonicSong[] } }>(`search3?query=${encodeURIComponent(query)}&songCount=30&artistCount=0&albumCount=0`);
+  return (r.searchResult3?.song ?? []).map(toSong).filter((s) => s.duration <= MAX_TRACK_SEC);
+}
+
 /** Ids of your liked (starred) songs. The flat getStarred: getStarred2 groups and caps. */
 export async function loadStarredIds(): Promise<Set<string>> {
   const r = await subsonic<{ starred?: { song?: { id: string }[] } }>('getStarred');
