@@ -19,6 +19,8 @@ const DEFAULT_PPS = 3.2;
 const MIN_PPS = 1;
 const MAX_PPS = 12;
 const clampPps = (v: number) => Math.min(MAX_PPS, Math.max(MIN_PPS, v));
+/** songs after the next one that get a lane; a whole replayed set would fill the screen */
+const AHEAD_SHOWN = 6;
 /** queued songs aren't planned yet: assume this much overlap per handover */
 const QUEUE_BLEND_SEC = 30;
 
@@ -155,11 +157,11 @@ export function GlassLabOverview({ engine, snap, pool, crateName }: { engine: La
   }, [pps]);
   const plan0 = next?.plan;
   // Scrollable timeline in track-A seconds: A whole, B from where it comes in to
-  // its end, then queued songs (not planned yet: dashed, assumed overlap).
+  // its end, then queued songs and a replay's (not planned yet: dashed, assumed overlap).
   const timeline = useMemo(() => {
     if (!now) return null;
     const A = now.analysis;
-    type Row = { key: string; song: LabSong; start: number; end: number; kind: 'now' | 'next' | 'queued' };
+    type Row = { key: string; song: LabSong; start: number; end: number; kind: 'now' | 'next' | 'queued' | 'replay' };
     const rows: Row[] = [];
     const aEnd = plan0 ? barTime(A, plan0.endA) : A.duration;
     rows.push({ key: 'A', song: now.song, start: 0, end: aEnd, kind: 'now' });
@@ -179,13 +181,17 @@ export function GlassLabOverview({ engine, snap, pool, crateName }: { engine: La
         };
       }
     }
-    for (const q of snap.queue.slice(0, 4)) {
+    const queued = snap.queue.slice(0, 4).map((song) => ({ song, kind: 'queued' as const }));
+    const replayed = engine.replayAhead().map((song) => ({ song, kind: 'replay' as const }));
+    const ahead = [...queued, ...replayed].slice(0, AHEAD_SHOWN);
+    for (const { song, kind } of ahead) {
       const start = Math.max(0, cursor - QUEUE_BLEND_SEC);
-      rows.push({ key: `Q-${q.id}`, song: q, start, end: start + q.duration, kind: 'queued' });
-      cursor = start + q.duration;
+      rows.push({ key: `${kind}-${song.id}`, song, start, end: start + song.duration, kind });
+      cursor = start + song.duration;
     }
-    return { rows, marks, total: cursor + 10 };
-  }, [now, next, plan0, snap.queue]);
+    return { rows, marks, total: cursor + 10, more: snap.queue.length + replayed.length - ahead.length };
+    // replayAhead reads the whole snapshot
+  }, [now, next, plan0, snap, engine]);
   const dur0 = now ? Math.max(1, now.analysis.duration) : 1;
   useEffect(() => {
     let raf = 0;
@@ -424,7 +430,7 @@ export function GlassLabOverview({ engine, snap, pool, crateName }: { engine: La
             <div
               ref={tlScrollRef}
               className="-mx-3 touch-pan-x touch-pan-y overflow-x-auto px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-              aria-label="Timeline: the playing track, the next one and anything queued. Scroll to see all of it."
+              aria-label="Timeline: the playing track, the next one, anything queued and a replay's songs. Scroll to see all of it."
             >
               <div className="relative" style={{ width: timeline.total * pps, height: 16 + timeline.rows.length * 40 }}>
                 {Array.from({ length: Math.floor(timeline.total / 30) + 1 }, (_, i) => (
@@ -454,6 +460,7 @@ export function GlassLabOverview({ engine, snap, pool, crateName }: { engine: La
                       r.kind === 'now' && 'border-primary/45 bg-primary/15',
                       r.kind === 'next' && 'border-success/50 bg-success/15',
                       r.kind === 'queued' && 'border-dashed border-foreground/25 bg-foreground/5',
+                      r.kind === 'replay' && 'border-dashed border-primary/35 bg-primary/5',
                     )}
                     style={{ top: 16 + i * 40, left: r.start * pps, width: Math.max(24, (r.end - r.start) * pps) }}
                   >
@@ -461,7 +468,7 @@ export function GlassLabOverview({ engine, snap, pool, crateName }: { engine: La
                     <span className="sticky left-0 flex min-w-0 max-w-full items-center gap-1.5 px-1">
                       <GlassCover albumId={r.song.albumId} className="size-6 rounded-md" />
                       <span className="truncate text-[11px] font-semibold">
-                        {r.kind === 'now' ? 'A' : r.kind === 'next' ? 'B' : 'Q'} · {r.song.title}
+                        {{ now: 'A', next: 'B', queued: 'Q', replay: 'R' }[r.kind]} · {r.song.title}
                       </span>
                     </span>
                   </div>
@@ -494,6 +501,7 @@ export function GlassLabOverview({ engine, snap, pool, crateName }: { engine: La
               )}
               <TakeLine row={knownPair} plan={plan ?? undefined} />
               <span className="font-mono text-[10px] tracking-[0.1em] text-success">{next.state.toUpperCase()}</span>
+              {timeline.more > 0 && <span className="font-mono text-[10px] text-muted-foreground">+{timeline.more} MORE</span>}
             </div>
           </>
         ) : (

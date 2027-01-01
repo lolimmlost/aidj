@@ -745,6 +745,20 @@ export class LabEngine {
     return { ...this.recipe(), ...known, ...replayed, ...this.snap.choices, ...extra };
   }
 
+  /** The replayed set's songs still to come after the locked one, in the order auto-lock takes them. Your queue goes first. */
+  replayAhead(): LabSong[] {
+    const { snap } = this;
+    if (!snap.replay || !snap.autoLock) return [];
+    const gone = new Set([...snap.history.map((h) => h.song.id), ...this.skipped, snap.now?.song.id, snap.next?.song.id, ...snap.queue.map((q) => q.id)]);
+    const ahead: LabSong[] = [];
+    for (const { song } of this.replayQueue) {
+      if (gone.has(song.id)) continue;
+      gone.add(song.id);
+      ahead.push(song);
+    }
+    return ahead;
+  }
+
   /** Stop following the replayed set: auto-lock goes back to its own picks. */
   endReplay() {
     if (!this.snap.replay) return;
