@@ -18,6 +18,7 @@ import { labLog, labLogSid, startLabLog } from '@/lib/dj-lab/log';
 import { announceTakeOver, clearResumePoint, onTakeOver, resumeSnapshot, subscribeResume, type ResumePoint } from '@/lib/dj-lab/resume';
 import { planResume } from '@/lib/dj-lab/resume-plan';
 import { watchAppPlayer } from '@/lib/dj-lab/app-player';
+import { overlayUrl, watchOverlay } from '@/lib/dj-lab/stream-overlay';
 import { autoPicker } from '@/lib/dj-lab/pick';
 import { useCrate, useHydrated, useLabEngine, useStarredIds } from '@/components/dj-lab/useLab';
 import { LabMix } from '@/components/dj-lab/LabMix';
@@ -88,6 +89,7 @@ function DJLab() {
   }, []);
 
   useEffect(() => watchAppPlayer(engine), [engine]);
+  useEffect(() => watchOverlay(engine), [engine]);
   // copy this device's analyses to the server once (the queue's beat sync and other devices read them)
   useEffect(() => {
     void syncGridsToServer();
@@ -140,6 +142,20 @@ function DJLab() {
   };
 
   const live = snap.status !== 'idle';
+
+  const copyOverlay = async () => {
+    try {
+      const url = await overlayUrl();
+      try {
+        await navigator.clipboard.writeText(url);
+        toast.success('Address copied', { description: 'In OBS: add a Browser source with it, 1920 x 1080. Don’t share it: it shows what you play.' });
+      } catch {
+        window.prompt('The address for a Browser source in OBS (1920 x 1080)', url);
+      }
+    } catch (e) {
+      toast.error(`No overlay address: ${(e as Error).message}`);
+    }
+  };
 
   // When a set stops, offer to review its transitions (Proven / Needs work, or swipe away).
   const [reviewSet, setReviewSet] = useState<SavedSet | null>(null);
@@ -397,6 +413,9 @@ function DJLab() {
                   <Switch checked={snap.defaults.preferFirstDrop} onCheckedChange={(v) => engine.setDefaults({ preferFirstDrop: v })} />
                   1st drops
                 </label>
+                <button type="button" className="text-primary" title="What's playing and what's next, as a picture for OBS" onClick={() => void copyOverlay()}>
+                  Copy OBS overlay address
+                </button>
                 {phone && (
                   <label className="flex items-center gap-1.5" title="Hold the tracks in mono: half the memory, so long sets don't get the page closed. Applies from the next track.">
                     <Switch checked={snap.defaults.phoneMono} onCheckedChange={(v) => engine.setDefaults({ phoneMono: v })} />

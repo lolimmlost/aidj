@@ -92,6 +92,7 @@ import { Route as ApiDjGridsRouteImport } from './routes/api/dj/grids'
 import { Route as ApiDjLabLogRouteImport } from './routes/api/dj/lab-log'
 import { Route as ApiDjLabRecordingRouteImport } from './routes/api/dj/lab-recording'
 import { Route as ApiDjLabSetsRouteImport } from './routes/api/dj/lab-sets'
+import { Route as ApiDjStreamOverlayRouteImport } from './routes/api/dj/stream-overlay'
 import { Route as ApiDownloadsQueueRouteImport } from './routes/api/downloads/queue'
 import { Route as ApiDownloadsYoutubeFallbackRouteImport } from './routes/api/downloads/youtube-fallback'
 import { Route as ApiLastfmBackfillRouteImport } from './routes/api/lastfm/backfill'
@@ -643,6 +644,11 @@ const ApiDjLabRecordingRoute = ApiDjLabRecordingRouteImport.update({
 const ApiDjLabSetsRoute = ApiDjLabSetsRouteImport.update({
   id: '/api/dj/lab-sets',
   path: '/api/dj/lab-sets',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDjStreamOverlayRoute = ApiDjStreamOverlayRouteImport.update({
+  id: '/api/dj/stream-overlay',
+  path: '/api/dj/stream-overlay',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiDownloadsQueueRoute = ApiDownloadsQueueRouteImport.update({
@@ -1413,6 +1419,7 @@ export interface FileRoutesByFullPath {
   '/api/dj/lab-log': typeof ApiDjLabLogRoute
   '/api/dj/lab-recording': typeof ApiDjLabRecordingRoute
   '/api/dj/lab-sets': typeof ApiDjLabSetsRoute
+  '/api/dj/stream-overlay': typeof ApiDjStreamOverlayRoute
   '/api/downloads/queue': typeof ApiDownloadsQueueRoute
   '/api/downloads/youtube-fallback': typeof ApiDownloadsYoutubeFallbackRoute
   '/api/lastfm/backfill': typeof ApiLastfmBackfillRoute
@@ -1622,6 +1629,7 @@ export interface FileRoutesByTo {
   '/api/dj/lab-log': typeof ApiDjLabLogRoute
   '/api/dj/lab-recording': typeof ApiDjLabRecordingRoute
   '/api/dj/lab-sets': typeof ApiDjLabSetsRoute
+  '/api/dj/stream-overlay': typeof ApiDjStreamOverlayRoute
   '/api/downloads/queue': typeof ApiDownloadsQueueRoute
   '/api/downloads/youtube-fallback': typeof ApiDownloadsYoutubeFallbackRoute
   '/api/lastfm/backfill': typeof ApiLastfmBackfillRoute
@@ -1835,6 +1843,7 @@ export interface FileRoutesById {
   '/api/dj/lab-log': typeof ApiDjLabLogRoute
   '/api/dj/lab-recording': typeof ApiDjLabRecordingRoute
   '/api/dj/lab-sets': typeof ApiDjLabSetsRoute
+  '/api/dj/stream-overlay': typeof ApiDjStreamOverlayRoute
   '/api/downloads/queue': typeof ApiDownloadsQueueRoute
   '/api/downloads/youtube-fallback': typeof ApiDownloadsYoutubeFallbackRoute
   '/api/lastfm/backfill': typeof ApiLastfmBackfillRoute
@@ -2048,6 +2057,7 @@ export interface FileRouteTypes {
     | '/api/dj/lab-log'
     | '/api/dj/lab-recording'
     | '/api/dj/lab-sets'
+    | '/api/dj/stream-overlay'
     | '/api/downloads/queue'
     | '/api/downloads/youtube-fallback'
     | '/api/lastfm/backfill'
@@ -2257,6 +2267,7 @@ export interface FileRouteTypes {
     | '/api/dj/lab-log'
     | '/api/dj/lab-recording'
     | '/api/dj/lab-sets'
+    | '/api/dj/stream-overlay'
     | '/api/downloads/queue'
     | '/api/downloads/youtube-fallback'
     | '/api/lastfm/backfill'
@@ -2469,6 +2480,7 @@ export interface FileRouteTypes {
     | '/api/dj/lab-log'
     | '/api/dj/lab-recording'
     | '/api/dj/lab-sets'
+    | '/api/dj/stream-overlay'
     | '/api/downloads/queue'
     | '/api/downloads/youtube-fallback'
     | '/api/lastfm/backfill'
@@ -2669,6 +2681,7 @@ export interface RootRouteChildren {
   ApiDjLabLogRoute: typeof ApiDjLabLogRoute
   ApiDjLabRecordingRoute: typeof ApiDjLabRecordingRoute
   ApiDjLabSetsRoute: typeof ApiDjLabSetsRoute
+  ApiDjStreamOverlayRoute: typeof ApiDjStreamOverlayRoute
   ApiDownloadsQueueRoute: typeof ApiDownloadsQueueRoute
   ApiDownloadsYoutubeFallbackRoute: typeof ApiDownloadsYoutubeFallbackRoute
   ApiLastfmBackfillRoute: typeof ApiLastfmBackfillRoute
@@ -3355,6 +3368,13 @@ declare module '@tanstack/react-router' {
       path: '/api/dj/lab-sets'
       fullPath: '/api/dj/lab-sets'
       preLoaderRoute: typeof ApiDjLabSetsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/dj/stream-overlay': {
+      id: '/api/dj/stream-overlay'
+      path: '/api/dj/stream-overlay'
+      fullPath: '/api/dj/stream-overlay'
+      preLoaderRoute: typeof ApiDjStreamOverlayRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/downloads/queue': {
@@ -4500,6 +4520,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiDjLabLogRoute: ApiDjLabLogRoute,
   ApiDjLabRecordingRoute: ApiDjLabRecordingRoute,
   ApiDjLabSetsRoute: ApiDjLabSetsRoute,
+  ApiDjStreamOverlayRoute: ApiDjStreamOverlayRoute,
   ApiDownloadsQueueRoute: ApiDownloadsQueueRoute,
   ApiDownloadsYoutubeFallbackRoute: ApiDownloadsYoutubeFallbackRoute,
   ApiLastfmBackfillRoute: ApiLastfmBackfillRoute,

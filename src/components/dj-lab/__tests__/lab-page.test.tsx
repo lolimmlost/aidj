@@ -28,6 +28,7 @@ vi.mock('@/components/dj-lab/LabVotes', () => ({ LabVotes: () => null }));
 vi.mock('@/components/dj-lab/RecentSets', () => ({ RecentSets: () => null }));
 vi.mock('@/components/dj-lab/SetReview', () => ({ SetReview: () => null }));
 vi.mock('@/lib/dj-lab/app-player', () => ({ watchAppPlayer: () => undefined }));
+vi.mock('@/lib/dj-lab/stream-overlay', () => ({ watchOverlay: () => undefined, overlayUrl: vi.fn() }));
 vi.mock('@/lib/dj-lab/sets', () => ({ loadSets: () => [], syncSets: vi.fn(), replayRecipe: vi.fn(), setWhen: vi.fn() }));
 vi.mock('@/lib/dj-lab/crate', async (real) => ({
   ...(await real<object>()),
