@@ -22,6 +22,7 @@ vi.mock('@/lib/hooks/useGlassUi', () => ({ useGlassUi: () => lab.glass }));
 vi.mock('@/components/dj-lab/KnownExits', () => ({ useKnownBook: () => ({ data: [] }), useKnownPair: () => undefined }));
 vi.mock('@/components/ui/page-layout', () => ({ PageLayout: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock('@/components/dj-lab/GlassLabOverview', () => ({ GlassLabOverview: () => <div data-testid="phone" /> }));
+vi.mock('@/components/dj-lab/LabTimeline', () => ({ LabTimeline: () => <div data-testid="timeline" /> }));
 vi.mock('@/components/dj-lab/LabMix', () => ({ LabMix: () => null }));
 vi.mock('@/components/dj-lab/LabAB', () => ({ LabAB: () => null }));
 vi.mock('@/components/dj-lab/LabVotes', () => ({ LabVotes: () => null }));
@@ -73,11 +74,12 @@ describe('the Lab page while a set plays', () => {
     expect(screen.getAllByRole('combobox', { name: 'Crate' })).toHaveLength(1);
   });
 
-  it.each([true, false])('has the pads on a wide screen (glass design: %s)', (glass) => {
+  it.each([true, false])('has the pads and the timeline on a wide screen (glass design: %s)', (glass) => {
     lab.glass = glass;
     show();
     const pad = screen.getByRole('button', { name: /^DROP STOP:/ });
     expect(pad).toBeTruthy();
+    expect(screen.getAllByTestId('timeline')).toHaveLength(1);
     // in the glass design the phone has its own overview with the same pads
     expect(!!pad.closest('.hidden.md\\:contents')).toBe(glass);
   });

@@ -25,6 +25,7 @@ import { LabMix } from '@/components/dj-lab/LabMix';
 import { LabAB } from '@/components/dj-lab/LabAB';
 import { LabVotes } from '@/components/dj-lab/LabVotes';
 import { LabPads } from '@/components/dj-lab/LabPads';
+import { LabTimeline } from '@/components/dj-lab/LabTimeline';
 import { LiveBar } from '@/components/dj-lab/LiveBar';
 import { RecentSets } from '@/components/dj-lab/RecentSets';
 import { SetReview } from '@/components/dj-lab/SetReview';
@@ -321,12 +322,14 @@ function DJLab() {
             </div>
             <div className="hidden md:contents">
               <LiveBar engine={engine} snap={snap} />
+              <LabTimeline engine={engine} snap={snap} />
               <LabPads engine={engine} snap={snap} />
             </div>
           </>
         ) : (
           <>
             <LiveBar engine={engine} snap={snap} />
+            <LabTimeline engine={engine} snap={snap} />
             <LabPads engine={engine} snap={snap} />
           </>
         ))}
